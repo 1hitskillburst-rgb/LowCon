@@ -1118,3 +1118,100 @@ test('edit_file strips accidental read_attached_chunk line prefixes, tolerates i
     assert.ok(partialReplacementOnly.error.includes('passed "replacement" without "start_line" or "old_text"'));
   }
 });
+
+test('edit_file supports pure rename, atomic edit + rename, case-only rename, and collision guards', () => {
+  const draft = makeFileArtifact({
+    id: 'art_draft',
+    filename: 'draft_notes.txt',
+    title: 'Draft notes',
+    language: 'text',
+    content: '# Overview\nconst count = 1;\n',
+  });
+  const other = makeFileArtifact({
+    id: 'art_other',
+    filename: 'existing.md',
+    title: 'Existing',
+    language: 'markdown',
+    content: '# Existing\n',
+  });
+
+  // 1. Pure rename without content edits updates filename, title, language, and metadata
+  const pureRename = executeEditFileTool(
+    JSON.stringify({
+      filename: 'draft_notes.txt',
+      new_filename: 'final_report.md',
+    }),
+    [draft, other],
+  );
+  assert.equal(pureRename.ok, true, pureRename.ok ? '' : pureRename.error);
+  if (pureRename.ok) {
+    assert.equal(pureRename.renamedFrom, 'draft_notes.txt');
+    assert.equal(pureRename.linesChanged, 0);
+    assert.equal(pureRename.artifact.filename, 'final_report.md');
+    assert.equal(pureRename.artifact.title, 'Final report');
+    assert.equal(pureRename.artifact.language, 'markdown');
+    assert.equal(pureRename.artifact.content, draft.content);
+    const json = JSON.parse(pureRename.toolResultJson) as Record<string, unknown>;
+    assert.equal(json.renamed_from, 'draft_notes.txt');
+    assert.equal(json.filename, 'final_report.md');
+  }
+
+  // 2. Simultaneous edit + rename via alias (`rename_to`)
+  const editAndRename = executeEditFileTool(
+    JSON.stringify({
+      filename: 'draft_notes.txt',
+      rename_to: 'counter.ts',
+      old_text: 'const count = 1;',
+      new_text: 'const count: number = 2;',
+    }),
+    [draft, other],
+  );
+  assert.equal(editAndRename.ok, true, editAndRename.ok ? '' : editAndRename.error);
+  if (editAndRename.ok) {
+    assert.equal(editAndRename.renamedFrom, 'draft_notes.txt');
+    assert.equal(editAndRename.linesChanged, 1);
+    assert.equal(editAndRename.artifact.filename, 'counter.ts');
+    assert.equal(editAndRename.artifact.language, 'typescript');
+    assert.ok(editAndRename.artifact.content.includes('const count: number = 2;'));
+  }
+
+  // 3. Case-only rename succeeds on the same file
+  const caseOnly = executeEditFileTool(
+    JSON.stringify({
+      filename: 'existing.md',
+      newFilename: 'Existing.md',
+    }),
+    [draft, other],
+  );
+  assert.equal(caseOnly.ok, true, caseOnly.ok ? '' : caseOnly.error);
+  if (caseOnly.ok) {
+    assert.equal(caseOnly.renamedFrom, 'existing.md');
+    assert.equal(caseOnly.artifact.filename, 'Existing.md');
+  }
+
+  // 4. Collision with another existing file is rejected clearly (case-insensitive)
+  const collision = executeEditFileTool(
+    JSON.stringify({
+      filename: 'draft_notes.txt',
+      new_filename: 'EXISTING.MD',
+    }),
+    [draft, other],
+  );
+  assert.equal(collision.ok, false);
+  if (!collision.ok) {
+    assert.ok(collision.error.includes('already exists'));
+  }
+
+  // 5. Empty new_filename is rejected clearly
+  const emptyRename = executeEditFileTool(
+    JSON.stringify({
+      filename: 'draft_notes.txt',
+      new_filename: '   ',
+    }),
+    [draft],
+  );
+  assert.equal(emptyRename.ok, false);
+  if (!emptyRename.ok) {
+    assert.ok(emptyRename.error.includes('"new_filename" must be a non-empty'));
+  }
+});

@@ -106,7 +106,11 @@ function renderToolActivityBadge(label: string, idx: number): React.ReactNode {
   if (lower.startsWith('failed ')) {
     icon = <AlertCircle className="h-3 w-3 shrink-0" />;
     tone = 'border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 text-[var(--lc-danger)]';
-  } else if (lower.startsWith('updated ') || lower.startsWith('editing ')) {
+  } else if (
+    lower.startsWith('updated ') ||
+    lower.startsWith('editing ') ||
+    lower.startsWith('renamed ')
+  ) {
     icon = <FilePenLine className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
     tone = 'border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/8 text-[var(--lc-ink2)]';
   } else if (lower.startsWith('calculated') || lower.startsWith('calculating')) {

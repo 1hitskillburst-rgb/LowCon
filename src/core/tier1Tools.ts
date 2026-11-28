@@ -5,7 +5,10 @@ import {
   countLines,
   CREATE_FILE_TOOL_DEFINITION,
   CREATE_FILE_TOOL_NAME,
+  formatTitleFromFilename,
+  inferLanguageFromFilename,
   parseToolArgumentsJson,
+  sanitizeGeneratedFilename,
   TOOL_CALL_POLICY_INSTRUCTION,
 } from './tools';
 import type {
@@ -61,6 +64,7 @@ export type EditFileToolResult =
   | {
       ok: true;
       artifact: GeneratedFileArtifact;
+      renamedFrom?: string;
       linesChanged: number;
       totalLines: number;
       previewDiff: string;
@@ -178,11 +182,12 @@ export const EDIT_FILE_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: EDIT_FILE_TOOL_NAME,
     description:
-      'Patch an existing file (attached, Files-tab, or generated). Preferred: {filename, old_text, new_text} (never include "12: " line prefixes). Also supports 1-indexed {filename, start_line, end_line, replacement}, edits[], or {filename, content}.',
+      'Patch or rename an existing file (attached, Files-tab, or generated). Preferred: {filename, old_text, new_text} (never include "12: " line prefixes). Also supports {filename, start_line, end_line, replacement}, edits[], {filename, content}, or optional new_filename to rename (with or without edits).',
     parameters: {
       type: 'object',
       properties: {
         filename: { type: 'string' },
+        new_filename: { type: 'string' },
         old_text: { type: 'string' },
         new_text: { type: 'string' },
         replace_all: { type: 'boolean' },
@@ -302,7 +307,7 @@ export const ALL_WORKSPACE_TOOLS: ToolDefinition[] = [
 
 export const TIER1_TOOL_POLICY_INSTRUCTION = `[Tier 1 Tools]
 - \`${CALCULATE_TOOL_NAME}\`: Exact math, json_validate, regex_test, or date_diff.
-- \`${EDIT_FILE_TOOL_NAME}\`: Patch existing session or Files-tab files (inspect lines with \`${READ_ATTACHED_CHUNK_TOOL_NAME}\` first if needed); never echo the full file.
+- \`${EDIT_FILE_TOOL_NAME}\`: Patch or rename existing session or Files-tab files (pass \`new_filename\` to rename; inspect lines with \`${READ_ATTACHED_CHUNK_TOOL_NAME}\` first if needed); never echo the full file.
 - \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`: Read attached, Files-tab, or generated session files in <=${MAX_ATTACHED_CHUNK_LINES}-line chunks.
 - \`${SEARCH_MEMORY_TOOL_NAME}\` / \`${SAVE_MEMORY_TOOL_NAME}\`: Recall prior facts or save durable rules/decisions.`;
 
@@ -312,7 +317,7 @@ export const FULL_TOOL_CALL_POLICY_INSTRUCTION = buildToolPolicyInstruction(
 
 const TIER1_POLICY_BULLETS: Record<string, string> = {
   [CALCULATE_TOOL_NAME]: `- \`${CALCULATE_TOOL_NAME}\`: Exact math, json_validate, regex_test, or date_diff.`,
-  [EDIT_FILE_TOOL_NAME]: `- \`${EDIT_FILE_TOOL_NAME}\`: Patch existing session or Files-tab files (inspect with \`${READ_ATTACHED_CHUNK_TOOL_NAME}\` first if needed); never echo the full file.`,
+  [EDIT_FILE_TOOL_NAME]: `- \`${EDIT_FILE_TOOL_NAME}\`: Patch or rename existing session or Files-tab files (pass \`new_filename\` to rename; inspect with \`${READ_ATTACHED_CHUNK_TOOL_NAME}\` first if needed); never echo the full file.`,
   [READ_ATTACHED_CHUNK_TOOL_NAME]: `- \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`: Read attached, Files-tab, or generated session files in <=${MAX_ATTACHED_CHUNK_LINES}-line chunks.`,
   [SEARCH_MEMORY_TOOL_NAME]: `- \`${SEARCH_MEMORY_TOOL_NAME}\`: Search saved local memory notes.`,
   [SAVE_MEMORY_TOOL_NAME]: `- \`${SAVE_MEMORY_TOOL_NAME}\`: Save durable facts, preferences, or rules.`,
@@ -1534,6 +1539,17 @@ const FILENAME_ALIAS_KEYS = [
   'name',
 ] as const;
 
+const NEW_FILENAME_ALIAS_KEYS = [
+  'new_filename',
+  'newFilename',
+  'rename_to',
+  'renameTo',
+  'new_name',
+  'newName',
+  'target_filename',
+  'targetFilename',
+] as const;
+
 const OLD_TEXT_ALIAS_KEYS = [
   'old_text',
   'old_string',
@@ -1579,6 +1595,23 @@ export function extractEditTargetFilename(args: Record<string, unknown> | null):
   if (!args) return '';
   const hit = pickFirstNonEmptyStringField(args, FILENAME_ALIAS_KEYS);
   return hit ? hit.value.trim() : '';
+}
+
+function hasExplicitContentEditFields(rec: Record<string, unknown>): boolean {
+  const opKeys: readonly string[] = [
+    ...OLD_TEXT_ALIAS_KEYS,
+    ...NEW_TEXT_ALIAS_KEYS,
+    ...REPLACEMENT_ALIAS_KEYS,
+    ...START_LINE_ALIAS_KEYS,
+    ...END_LINE_ALIAS_KEYS,
+    'patch',
+    'diff',
+    'unified_diff',
+    'content',
+    'new_content',
+    'full_content',
+  ];
+  return pickFirstDefinedField(rec, opKeys) !== null;
 }
 
 function parseSingleEditOp(raw: unknown, indexLabel: string): ParsedEditOp | string {
@@ -2342,6 +2375,36 @@ export function executeEditFileTool(
   }
 
   const target = match.item;
+  const newFilenameField = pickFirstDefinedField(args, NEW_FILENAME_ALIAS_KEYS);
+  const explicitLanguage =
+    typeof args.language === 'string' && args.language.trim() ? args.language.trim() : undefined;
+  const explicitTitle =
+    typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+
+  let nextFilename = target.filename;
+  let renamedFrom: string | undefined;
+  if (newFilenameField !== null) {
+    if (typeof newFilenameField.value !== 'string' || !newFilenameField.value.trim()) {
+      return makeEditFileError('edit_file "new_filename" must be a non-empty filename string.');
+    }
+    const candidateFilename = sanitizeGeneratedFilename(
+      newFilenameField.value,
+      explicitLanguage ?? target.language,
+    );
+    const collision = existingFiles.find(
+      (f) => f !== target && f.filename.toLowerCase() === candidateFilename.toLowerCase(),
+    );
+    if (collision) {
+      return makeEditFileError(
+        `Cannot rename '${target.filename}' to '${candidateFilename}': another file named '${collision.filename}' already exists.`,
+      );
+    }
+    nextFilename = candidateFilename;
+    if (nextFilename !== target.filename) {
+      renamedFrom = target.filename;
+    }
+  }
+
   const parsedOps: ParsedEditOp[] = [];
 
   if (args.edits !== undefined && args.edits !== null) {
@@ -2371,7 +2434,7 @@ export function executeEditFileTool(
       }
       parsedOps.push(op);
     }
-  } else {
+  } else if (newFilenameField === null || hasExplicitContentEditFields(args)) {
     const singleOp = parseSingleEditOp(args, 'edit_file');
     if (typeof singleOp === 'string') {
       return makeEditFileError(singleOp);
@@ -2609,27 +2672,47 @@ export function executeEditFileTool(
     }
   }
 
+  const nextTitle =
+    explicitTitle ?? (renamedFrom ? formatTitleFromFilename(nextFilename) : target.title);
+  const nextLanguage = renamedFrom
+    ? inferLanguageFromFilename(nextFilename, explicitLanguage)
+    : explicitLanguage
+      ? inferLanguageFromFilename(nextFilename, explicitLanguage)
+      : target.language;
+
   const updatedArtifact: GeneratedFileArtifact = {
     ...target,
+    filename: nextFilename,
+    title: nextTitle,
+    language: nextLanguage,
     content: updatedContent,
   };
 
-  const { linesChanged, previewDiff } = computeLineDiff(target.content, updatedContent);
+  const { linesChanged, previewDiff: rawDiff } = computeLineDiff(target.content, updatedContent);
+  const previewDiff =
+    renamedFrom && linesChanged === 0 ? `(renamed ${renamedFrom} -> ${nextFilename})` : rawDiff;
   const totalLines = countLines(updatedContent);
+  const resultMessage = renamedFrom
+    ? linesChanged > 0
+      ? `Renamed '${renamedFrom}' to '${updatedArtifact.filename}' and updated ${linesChanged} line(s) (${totalLines} total lines). Do NOT paste the full file contents in your reply—only summarize the changes made.`
+      : `Renamed '${renamedFrom}' to '${updatedArtifact.filename}' (${totalLines} total lines). Do NOT paste the full file contents in your reply.`
+    : `Updated '${updatedArtifact.filename}' (${linesChanged} line(s) changed, ${totalLines} total lines). Do NOT paste the full file contents in your reply—only summarize the changes made.`;
 
   return {
     ok: true,
     artifact: updatedArtifact,
+    ...(renamedFrom ? { renamedFrom } : {}),
     linesChanged,
     totalLines,
     previewDiff,
     toolResultJson: JSON.stringify({
       status: 'ok',
       filename: updatedArtifact.filename,
+      ...(renamedFrom ? { renamed_from: renamedFrom } : {}),
       linesChanged,
       totalLines,
       previewDiff,
-      message: `Updated '${updatedArtifact.filename}' (${linesChanged} line(s) changed, ${totalLines} total lines). Do NOT paste the full file contents in your reply—only summarize the changes made.`,
+      message: resultMessage,
     }),
   };
 }

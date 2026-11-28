@@ -1752,12 +1752,28 @@ export const App: React.FC = () => {
               Array.from(mergedEditableByLower.values()),
             );
             if (candidateExec.ok) {
-              const editedFilenameLower = candidateExec.artifact.filename.toLowerCase();
+              const previousFilenameLower = (
+                candidateExec.renamedFrom ?? candidateExec.artifact.filename
+              ).toLowerCase();
               const targetWorkspaceFile = liveWorkspaceFiles.find(
-                (wf) => wf.filename.toLowerCase() === editedFilenameLower,
+                (wf) => wf.filename.toLowerCase() === previousFilenameLower,
               );
+              const renamedCollisionWorkspaceFile = candidateExec.renamedFrom
+                ? liveWorkspaceFiles.find(
+                    (wf) =>
+                      wf.filename.toLowerCase() === candidateExec.artifact.filename.toLowerCase() &&
+                      wf.id !== targetWorkspaceFile?.id,
+                  )
+                : undefined;
               if (targetWorkspaceFile?.lockedByUser) {
                 const error = `File '${targetWorkspaceFile.filename}' is locked against LLM edits in the Files tab.`;
+                exec = {
+                  ok: false,
+                  error,
+                  toolResultJson: JSON.stringify({ status: 'error', error }),
+                };
+              } else if (renamedCollisionWorkspaceFile) {
+                const error = `Cannot rename '${targetWorkspaceFile?.filename ?? candidateExec.renamedFrom}' to '${candidateExec.artifact.filename}': another file with that name already exists in the Files tab.`;
                 exec = {
                   ok: false,
                   error,
@@ -1773,13 +1789,19 @@ export const App: React.FC = () => {
 
           if (exec.ok) {
             const sourceArtifactId = exec.artifact.id;
+            const previousFilenameLower = (
+              exec.renamedFrom ?? exec.artifact.filename
+            ).toLowerCase();
             const matchingWorkspaceFile = turnWorkspaceFiles.find(
-              (wf) => wf.filename.toLowerCase() === exec.artifact.filename.toLowerCase(),
+              (wf) => wf.filename.toLowerCase() === previousFilenameLower,
             );
             const nowMs = Date.now();
             if (matchingWorkspaceFile) {
               const updatedWf: WorkspaceFile = {
                 ...matchingWorkspaceFile,
+                filename: exec.artifact.filename,
+                title: exec.artifact.title,
+                language: exec.artifact.language,
                 content: exec.artifact.content,
                 sizeBytes: computeUtf8Bytes(exec.artifact.content),
                 updatedAt: nowMs,
@@ -1793,6 +1815,9 @@ export const App: React.FC = () => {
                   wf.id === matchingWorkspaceFile.id
                     ? {
                         ...wf,
+                        filename: exec.artifact.filename,
+                        title: exec.artifact.title,
+                        language: exec.artifact.language,
                         content: exec.artifact.content,
                         sizeBytes: computeUtf8Bytes(exec.artifact.content),
                         updatedAt: nowMs,
@@ -1807,8 +1832,22 @@ export const App: React.FC = () => {
               );
             }
 
+            if (exec.renamedFrom) {
+              for (let attIdx = 0; attIdx < sessionAttachedFiles.length; attIdx++) {
+                if (sessionAttachedFiles[attIdx].name.toLowerCase() === previousFilenameLower) {
+                  sessionAttachedFiles[attIdx] = {
+                    name: exec.artifact.filename,
+                    content: exec.artifact.content,
+                  };
+                }
+              }
+            }
+
             const inTurnMatch = collectedFiles.find(
-              (f) => f.filename.toLowerCase() === exec.artifact.filename.toLowerCase(),
+              (f) =>
+                f.id === sourceArtifactId ||
+                f.filename.toLowerCase() === previousFilenameLower ||
+                f.filename.toLowerCase() === exec.artifact.filename.toLowerCase(),
             );
             const updatedArtifact: GeneratedFileArtifact = {
               ...exec.artifact,
@@ -1829,6 +1868,7 @@ export const App: React.FC = () => {
                       const hasMatch = m.generatedFiles.some(
                         (f) =>
                           f.id === sourceArtifactId ||
+                          f.filename.toLowerCase() === previousFilenameLower ||
                           f.filename.toLowerCase() === updatedArtifact.filename.toLowerCase(),
                       );
                       if (!hasMatch) return m;
@@ -1836,9 +1876,13 @@ export const App: React.FC = () => {
                         ...m,
                         generatedFiles: m.generatedFiles.map((f) =>
                           f.id === sourceArtifactId ||
+                          f.filename.toLowerCase() === previousFilenameLower ||
                           f.filename.toLowerCase() === updatedArtifact.filename.toLowerCase()
                             ? {
                                 ...f,
+                                filename: updatedArtifact.filename,
+                                title: updatedArtifact.title,
+                                language: updatedArtifact.language,
                                 content: updatedArtifact.content,
                                 updatedAt: nowMs,
                                 isEdited: true,
@@ -1861,6 +1905,9 @@ export const App: React.FC = () => {
                   ...curr,
                   file: workspaceFileToArtifact({
                     ...matchingWorkspaceFile,
+                    filename: exec.artifact.filename,
+                    title: exec.artifact.title,
+                    language: exec.artifact.language,
                     content: exec.artifact.content,
                     sizeBytes: computeUtf8Bytes(exec.artifact.content),
                     updatedAt: nowMs,
@@ -1871,6 +1918,7 @@ export const App: React.FC = () => {
                 curr.sessionId === targetSessionId &&
                 (curr.file.id === sourceArtifactId ||
                   curr.file.id === updatedArtifact.id ||
+                  curr.file.filename.toLowerCase() === previousFilenameLower ||
                   curr.file.filename.toLowerCase() === updatedArtifact.filename.toLowerCase())
               ) {
                 return { ...curr, file: updatedArtifact };
@@ -1878,18 +1926,23 @@ export const App: React.FC = () => {
               return curr;
             });
             toolActivityLabels.push(
-              `Updated ${updatedArtifact.filename} (${exec.linesChanged} ${exec.linesChanged === 1 ? 'line' : 'lines'})`,
+              exec.renamedFrom
+                ? exec.linesChanged > 0
+                  ? `Renamed ${exec.renamedFrom} → ${updatedArtifact.filename} (${exec.linesChanged} ${exec.linesChanged === 1 ? 'line' : 'lines'})`
+                  : `Renamed ${exec.renamedFrom} → ${updatedArtifact.filename}`
+                : `Updated ${updatedArtifact.filename} (${exec.linesChanged} ${exec.linesChanged === 1 ? 'line' : 'lines'})`,
             );
             logger.info(
               'chat',
-              `Tool edit_file updated file (${exec.linesChanged} line(s) changed)`,
+              `Tool edit_file ${exec.renamedFrom ? 'renamed/' : ''}updated file (${exec.linesChanged} line(s) changed)`,
             );
             compactCallsForBudget.push({
               ...tc,
               function: {
                 name: tc.function.name,
                 arguments: JSON.stringify({
-                  filename: requestedEditName || updatedArtifact.filename,
+                  filename: requestedEditName || previousFilenameLower,
+                  ...(exec.renamedFrom ? { new_filename: updatedArtifact.filename } : {}),
                   summary: '[edit payload omitted to fit context budget]',
                 }),
               },

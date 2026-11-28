@@ -672,10 +672,19 @@ export function generateDeterministicMockReply(
 
     if (lastMsg.name === EDIT_FILE_TOOL_NAME) {
       const filename = typeof parsed?.filename === 'string' ? parsed.filename : 'file';
+      const renamedFrom = typeof parsed?.renamed_from === 'string' ? parsed.renamed_from : '';
       const linesChanged = typeof parsed?.linesChanged === 'number' ? parsed.linesChanged : 0;
       const totalLines = typeof parsed?.totalLines === 'number' ? parsed.totalLines : 0;
       const previewDiff = typeof parsed?.previewDiff === 'string' ? parsed.previewDiff : '';
-      const diffSection = previewDiff ? `\n\n\`\`\`diff\n${previewDiff}\n\`\`\`` : '';
+      const diffSection =
+        previewDiff && !(renamedFrom && linesChanged === 0)
+          ? `\n\n\`\`\`diff\n${previewDiff}\n\`\`\``
+          : '';
+      if (renamedFrom) {
+        return linesChanged > 0
+          ? `Renamed \`${renamedFrom}\` to \`${filename}\` and updated ${linesChanged} line(s) (${totalLines} total lines).${diffSection}\n\nOpen the updated file card below to review the changes.`
+          : `Renamed \`${renamedFrom}\` to \`${filename}\` (${totalLines} total lines).\n\nOpen the file card below to review.`;
+      }
       return `Updated \`${filename}\` (${linesChanged} line(s) changed, ${totalLines} total lines).${diffSection}\n\nOpen the updated file card below to review the changes.`;
     }
 
@@ -1075,7 +1084,7 @@ function detectMockToolCallRequest(
   }
 
   // 5. edit_file
-  const hasEditVerb = /\b(edit|modify|update|patch|change|replace|fix|refactor)\b/i.test(
+  const hasEditVerb = /\b(edit|modify|update|patch|change|replace|fix|refactor|rename)\b/i.test(
     userInstruction,
   );
   const hasFileOrCodeTarget =
@@ -1087,6 +1096,25 @@ function detectMockToolCallRequest(
       (Boolean(explicitFilenameMatch) || (knownFiles.length > 0 && hasFileOrCodeTarget)));
 
   if (availableNames.has(EDIT_FILE_TOOL_NAME) && wantsEdit) {
+    const renameMatch =
+      /\brename\s+(?:the\s+file\s+)?[`"']?([A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]{1,8})[`"']?\s+to\s+[`"']?([A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]{1,8})[`"']?/i.exec(
+        userInstruction,
+      ) ??
+      /\brename\b[^.\n]*?\bto\s+[`"']?([A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]{1,8})[`"']?/i.exec(
+        userInstruction,
+      );
+    if (renameMatch) {
+      const targetFilename =
+        renameMatch.length >= 3 && renameMatch[2]
+          ? renameMatch[1]
+          : explicitFilenameMatch?.[1] ?? knownFiles[knownFiles.length - 1] ?? 'example.ts';
+      const newFilename = renameMatch.length >= 3 && renameMatch[2] ? renameMatch[2] : renameMatch[1];
+      return makeMockToolCall(EDIT_FILE_TOOL_NAME, {
+        filename: targetFilename,
+        new_filename: newFilename,
+      });
+    }
+
     const targetFilename =
       explicitFilenameMatch?.[1] ?? knownFiles[knownFiles.length - 1] ?? 'example.ts';
     const replaceMatch = /\breplace\s+[`"']([^`"']+)[`"']\s+with\s+[`"']([^`"']*)[`"']/i.exec(
