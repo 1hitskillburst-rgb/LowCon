@@ -8,6 +8,7 @@ import {
   buildContinuationInstruction,
   buildEmptyReplyFallbackSummary,
   buildEmptyVisibleAnswerNudge,
+  buildReadToolSignature,
   buildThinkingHandoffInstruction,
   computeTurnMaxTokens,
   dedupeContinuationOverlap,
@@ -62,10 +63,32 @@ test('buildThinkingHandoffInstruction and buildContinuationInstruction preserve 
   );
   assert.match(handoff, /thinkingNotes|Reasoning/i);
   assert.match(handoff, /Final plan: emit clean TypeScript/);
+  assert.match(handoff, /still directly in your context above/i);
+  assert.match(handoff, /do NOT call any tools/i);
+
+  const handoffAllowTools = buildThinkingHandoffInstruction('Need to check file B', true);
+  assert.match(handoffAllowTools, /next unexecuted tool call/i);
+  assert.match(handoffAllowTools, /without re-reading files/i);
 
   const cont = buildContinuationInstruction('Step 1 done. Step 2 starts here: process each item');
   assert.match(cont, /Continue seamlessly/i);
   assert.match(cont, /Step 2 starts here: process each item/);
+});
+
+test('buildReadToolSignature canonicalizes equivalent read calls and ignores mutating tools', () => {
+  assert.equal(
+    buildReadToolSignature('read_file_lines', JSON.stringify({ path: ' index.html ', start_line: 1 })),
+    buildReadToolSignature('read_file_lines', JSON.stringify({ filename: 'index.html' })),
+  );
+  assert.notEqual(
+    buildReadToolSignature('read_file_lines', JSON.stringify({ path: 'index.html', start_line: 1, end_line: 50 })),
+    buildReadToolSignature('read_file_lines', JSON.stringify({ path: 'index.html', start_line: 51, end_line: 100 })),
+  );
+  assert.equal(
+    buildReadToolSignature('list_files', JSON.stringify({ subdir: ' ' })),
+    buildReadToolSignature('list_files', '{}'),
+  );
+  assert.equal(buildReadToolSignature('write_project_file', JSON.stringify({ path: 'a.py', content: 'x' })), null);
 });
 
 test('distillOlderToolTurns compacts older tool groups while keeping the latest tool group intact', () => {
@@ -233,6 +256,7 @@ test('buildEmptyVisibleAnswerNudge and buildEmptyReplyFallbackSummary prevent em
   );
   assert.match(nudge, /Wrote inventory_manager\.py \(created\)/);
   assert.match(nudge, /Checked requirements and wrote the CLI module/);
+  assert.match(nudge, /remain intact in context above/i);
   assert.match(nudge, /do NOT call any tools/i);
 
   assert.equal(

@@ -41,9 +41,88 @@ export function summarizeThinkingForHandoff(thinkingContent: string, maxChars = 
   return `${head}\n\n[...earlier reasoning condensed...]\n\n${tail}`;
 }
 
-export function buildThinkingHandoffInstruction(thinkingContent: string): string {
+export function buildThinkingHandoffInstruction(
+  thinkingContent: string,
+  allowToolCalls = false,
+): string {
   const summary = summarizeThinkingForHandoff(thinkingContent);
-  return `[Prior Reasoning Summary]\n${summary}\n\nYour reasoning is complete. Do NOT re-open <think> or re-derive steps from scratch—emit your final answer or required tool call directly now.`;
+  const base = `[Reasoning Notes — same conversation context]\n${summary}\n\nAll prior messages and tool outputs earlier in this conversation are still directly in your context above.`;
+  if (allowToolCalls) {
+    return `${base} Continue immediately without re-opening <think> and without re-reading files you already inspected above—emit your answer or the next unexecuted tool call now.`;
+  }
+  return `${base} Your analysis is ready—do NOT re-open <think> and do NOT call any tools. Write your complete final answer for the user directly now.`;
+}
+
+const READ_ONLY_TOOL_NAMES = new Set([
+  'list_files',
+  'read_file_lines',
+  'search_in_files',
+  'read_attached_chunk',
+  'search_memory',
+]);
+
+/**
+ * Returns a canonical signature for read-only tool calls so duplicate identical reads
+ * inside the same uncompacted turn can be short-circuited without context bloat.
+ */
+export function buildReadToolSignature(toolName: string, rawArguments: string): string | null {
+  if (!READ_ONLY_TOOL_NAMES.has(toolName)) {
+    return null;
+  }
+  let parsed: Record<string, unknown> = {};
+  try {
+    const candidate = JSON.parse(rawArguments) as unknown;
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      parsed = candidate as Record<string, unknown>;
+    }
+  } catch {
+    return `${toolName}:raw:${rawArguments.trim()}`;
+  }
+  if (toolName === 'list_files') {
+    return `${toolName}:${JSON.stringify({
+      subdir: typeof parsed.subdir === 'string' ? parsed.subdir.trim() : '',
+      maxEntries: typeof parsed.max_entries === 'number' ? parsed.max_entries : null,
+      maxDepth: typeof parsed.max_depth === 'number' ? parsed.max_depth : null,
+    })}`;
+  }
+  if (toolName === 'read_file_lines') {
+    const targetPath =
+      typeof parsed.path === 'string'
+        ? parsed.path.trim()
+        : typeof parsed.filename === 'string'
+          ? parsed.filename.trim()
+          : '';
+    return `${toolName}:${JSON.stringify({
+      path: targetPath,
+      startLine: typeof parsed.start_line === 'number' ? parsed.start_line : 1,
+      endLine: typeof parsed.end_line === 'number' ? parsed.end_line : null,
+    })}`;
+  }
+  if (toolName === 'search_in_files') {
+    return `${toolName}:${JSON.stringify({
+      query: typeof parsed.query === 'string' ? parsed.query : '',
+      subdir: typeof parsed.subdir === 'string' ? parsed.subdir.trim() : '',
+      filePattern: typeof parsed.file_pattern === 'string' ? parsed.file_pattern.trim() : '',
+      caseSensitive: parsed.case_sensitive === true,
+      maxMatches: typeof parsed.max_matches === 'number' ? parsed.max_matches : null,
+    })}`;
+  }
+  if (toolName === 'read_attached_chunk') {
+    const filename =
+      typeof parsed.filename === 'string'
+        ? parsed.filename.trim()
+        : typeof parsed.path === 'string'
+          ? parsed.path.trim()
+          : '';
+    return `${toolName}:${JSON.stringify({
+      filename,
+      startLine: typeof parsed.start_line === 'number' ? parsed.start_line : 1,
+      endLine: typeof parsed.end_line === 'number' ? parsed.end_line : null,
+    })}`;
+  }
+  return `${toolName}:${JSON.stringify({
+    query: typeof parsed.query === 'string' ? parsed.query.trim() : '',
+  })}`;
 }
 
 export function buildContinuationInstruction(partialContent: string, tailChars = 1000): string {
@@ -142,13 +221,13 @@ export function buildEmptyVisibleAnswerNudge(
   const parts: string[] = [];
   const trimmedThinking = summarizeThinkingForHandoff(thinkingContent, 1000);
   if (trimmedThinking) {
-    parts.push(`[Prior Reasoning Summary]\n${trimmedThinking}`);
+    parts.push(`[Reasoning Notes — same conversation context]\n${trimmedThinking}`);
   }
   if (toolActivityLabels.length > 0) {
     parts.push(`[Completed Tool Actions]\n- ${toolActivityLabels.join('\n- ')}`);
   }
   parts.push(
-    'You finished running your steps without writing a visible reply to the user. Provide a concise, clear summary of what you created, changed, or verified—do NOT call any tools and do NOT re-open <think>.',
+    'All earlier messages and tool results from this turn remain intact in context above. You finished running your steps without writing a visible reply to the user. Provide a concise, clear final answer summarizing what you found, created, changed, or verified—do NOT call any tools and do NOT re-open <think>.',
   );
   return parts.join('\n\n');
 }

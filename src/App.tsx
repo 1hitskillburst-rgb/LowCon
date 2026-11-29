@@ -22,6 +22,7 @@ import {
   buildContinuationInstruction,
   buildEmptyReplyFallbackSummary,
   buildEmptyVisibleAnswerNudge,
+  buildReadToolSignature,
   buildThinkingHandoffInstruction,
   computeTurnMaxTokens,
   dedupeContinuationOverlap,
@@ -1392,6 +1393,8 @@ export const App: React.FC = () => {
       | { status: 'cancelled' }
       | { status: 'error'; message: string };
 
+    const executedReadSignatures = new Set<string>();
+
     const assembleWithCompaction = (
       turnCandidates: ConversationTurnCandidate[],
       compactedCandidateTurns?: ConversationTurnCandidate[],
@@ -1412,6 +1415,7 @@ export const App: React.FC = () => {
         baseOptions,
       );
       if (!next.ok && next.code === 'MANDATORY_EXCEEDS_BUDGET' && compactedCandidateTurns) {
+        executedReadSignatures.clear();
         next = assembleContext(
           {
             ...baseAssemblyCandidates,
@@ -1422,6 +1426,7 @@ export const App: React.FC = () => {
         );
       }
       if (!next.ok && next.code === 'MANDATORY_EXCEEDS_BUDGET') {
+        executedReadSignatures.clear();
         const distilled = distillOlderToolTurns(compactedCandidateTurns ?? turnCandidates, 2);
         next = assembleContext(
           {
@@ -1495,24 +1500,28 @@ export const App: React.FC = () => {
               (workspaceRef.current.settings.promptEffortEnabled
                 ? undefined
                 : workspaceRef.current.settings.effortLevel),
-            tools: stepInspection.tools,
-            toolChoice: stepInspection.tools?.length
-              ? isFinalRound
-                ? 'none'
-                : 'auto'
-              : undefined,
+            tools: isFinalRound ? undefined : stepInspection.tools,
+            toolChoice:
+              !isFinalRound && stepInspection.tools?.length ? 'auto' : undefined,
           },
           {
             onThinkingToken: (token) => {
-              if (dripStopped || guardAborted) return;
+              if (dripStopped || guardAborted || !token) return;
               if (thinkingStartedAt === null) {
                 thinkingStartedAt = performance.now();
               }
-              stepThinkingText += token;
-              currentTurnThinkingText += token;
+              const normalizedToken =
+                stepThinkingText.length === 0 &&
+                currentTurnThinkingText.trim().length > 0 &&
+                !/\s$/.test(currentTurnThinkingText) &&
+                !/^\s/.test(token)
+                  ? `\n\n${token}`
+                  : token;
+              stepThinkingText += normalizedToken;
+              currentTurnThinkingText += normalizedToken;
               updateAssistantMessage((m) => ({
                 ...m,
-                thinkingContent: (m.thinkingContent ?? '') + token,
+                thinkingContent: (m.thinkingContent ?? '') + normalizedToken,
               }));
 
               if (
@@ -1637,10 +1646,13 @@ export const App: React.FC = () => {
         ? existingVisibleText
         : undefined;
 
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const maxTotalSteps = MAX_TOOL_ROUNDS + MAX_AUTO_CONTINUATION_HOPS + 1;
+
+    for (let round = 0; round < maxTotalSteps; round++) {
+      const isFinalTextRound = forceFinalTextRound || round >= MAX_TOOL_ROUNDS - 1;
       const outcome = await runStep(
         currentInspection,
-        forceFinalTextRound || round === MAX_TOOL_ROUNDS - 1,
+        isFinalTextRound,
         {
           reasoningEffortOverride: currentStepReasoningOverride,
           allowThinkingGuard:
@@ -1686,10 +1698,16 @@ export const App: React.FC = () => {
           `Live thinking guard interrupted long reasoning (round=${round + 1}); handing off to concise answer.`,
         );
         autoContinuationHops += 1;
+        if (toolActivityLabels.length > 0 || autoContinuationHops >= MAX_AUTO_CONTINUATION_HOPS) {
+          forceFinalTextRound = true;
+        }
         inTurnToolTurns.push({
           id: `handoff_guard_${round}_${createUuid().slice(0, 6)}`,
           role: 'user',
-          content: buildThinkingHandoffInstruction(currentTurnThinkingText || outcome.rawThinking),
+          content: buildThinkingHandoffInstruction(
+            currentTurnThinkingText || outcome.rawThinking,
+            !forceFinalTextRound && toolActivityLabels.length === 0,
+          ),
         });
         currentStepReasoningOverride = 'low';
         currentStepOverlapPrefix = undefined;
@@ -1732,10 +1750,10 @@ export const App: React.FC = () => {
       }
 
       const hasToolCalls =
+        !isFinalTextRound &&
         outcome.stopReason === 'tool_calls' &&
         outcome.toolCalls &&
-        outcome.toolCalls.length > 0 &&
-        round < MAX_TOOL_ROUNDS - 1;
+        outcome.toolCalls.length > 0;
 
       if (!hasToolCalls) {
         const autoContinueEnabled =
@@ -1744,7 +1762,7 @@ export const App: React.FC = () => {
           autoContinueEnabled &&
           outcome.stopReason === 'max_tokens' &&
           autoContinuationHops < MAX_AUTO_CONTINUATION_HOPS &&
-          round < MAX_TOOL_ROUNDS - 1 &&
+          round < maxTotalSteps - 1 &&
           (accumulatedVisibleText.trim().length > 0 || currentTurnThinkingText.trim().length > 0);
 
         if (canAutoContinue) {
@@ -1771,10 +1789,16 @@ export const App: React.FC = () => {
             currentStepOverlapPrefix = accumulatedVisibleText;
             currentStepReasoningOverride = undefined;
           } else {
+            if (toolActivityLabels.length > 0 || autoContinuationHops >= MAX_AUTO_CONTINUATION_HOPS) {
+              forceFinalTextRound = true;
+            }
             inTurnToolTurns.push({
               id: `handoff_inst_${round}_${createUuid().slice(0, 6)}`,
               role: 'user',
-              content: buildThinkingHandoffInstruction(currentTurnThinkingText),
+              content: buildThinkingHandoffInstruction(
+                currentTurnThinkingText,
+                !forceFinalTextRound && toolActivityLabels.length === 0,
+              ),
             });
             currentStepOverlapPrefix = undefined;
             currentStepReasoningOverride = 'low';
@@ -1796,11 +1820,11 @@ export const App: React.FC = () => {
         }
 
         // If the model executed tools (or thought silently) and then stopped cleanly with 0 visible text,
-        // issue one final text-only nudge (`toolChoice: 'none'`, low reasoning effort) so the user gets an actual answer.
+        // issue one final text-only nudge (tools omitted, low reasoning effort) so the user gets an actual answer.
         const shouldNudgeEmptyAnswer =
           !didEmptyAnswerNudge &&
           autoContinueEnabled &&
-          round < MAX_TOOL_ROUNDS - 1 &&
+          round < maxTotalSteps - 1 &&
           accumulatedVisibleText.trim().length === 0 &&
           (toolActivityLabels.length > 0 || currentTurnThinkingText.trim().length > 0);
 
@@ -1880,10 +1904,31 @@ export const App: React.FC = () => {
         toolCalls: normalizedRoundToolCalls,
       });
 
+      let duplicateReadCount = 0;
+
       for (const tc of roundToolCalls) {
+        const readSig = buildReadToolSignature(tc.function.name, tc.function.arguments);
+        if (readSig && executedReadSignatures.has(readSig)) {
+          duplicateReadCount += 1;
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: JSON.stringify({
+              status: 'already_in_context',
+              message:
+                'Exact output was already returned earlier in this turn above. Do not re-read; use that existing content and respond directly.',
+            }),
+          });
+          continue;
+        }
+
         if (tc.function.name === CREATE_FILE_TOOL_NAME) {
           const exec = executeCreateFileTool(tc.function.arguments, createUuid);
           if (exec.ok) {
+            executedReadSignatures.clear();
             upsertCollectedFile(exec.artifact);
             toolActivityLabels.push(`Created ${exec.artifact.filename}`);
             logger.info(
@@ -2170,6 +2215,7 @@ export const App: React.FC = () => {
                   : `Renamed ${exec.renamedFrom} → ${updatedArtifact.filename}`
                 : `Updated ${updatedArtifact.filename} (${exec.linesChanged} ${exec.linesChanged === 1 ? 'line' : 'lines'})`,
             );
+            executedReadSignatures.clear();
             logger.info(
               'chat',
               `Tool edit_file ${exec.renamedFrom ? 'renamed/' : ''}updated file (${exec.linesChanged} line(s) changed)`,
@@ -2277,6 +2323,7 @@ export const App: React.FC = () => {
             Array.from(readableByLower.values()),
           );
           if (exec.ok) {
+            if (readSig) executedReadSignatures.add(readSig);
             toolActivityLabels.push(
               `Read ${exec.filename} L${exec.startLine}-${exec.endLine}`,
             );
@@ -2303,6 +2350,7 @@ export const App: React.FC = () => {
             targetSessionId,
           );
           if (exec.ok) {
+            if (readSig) executedReadSignatures.add(readSig);
             toolActivityLabels.push(
               `Searched memory (${exec.count} ${exec.count === 1 ? 'hit' : 'hits'})`,
             );
@@ -2327,6 +2375,7 @@ export const App: React.FC = () => {
             targetSessionId,
           );
           if (exec.ok) {
+            executedReadSignatures.clear();
             sessionMemoryNotes = [exec.note, ...sessionMemoryNotes];
             setWorkspace((prev) => ({
               ...prev,
@@ -2381,6 +2430,7 @@ export const App: React.FC = () => {
             { allowAiFileEdits: workspaceRef.current.settings.allowAiFileEdits },
           );
           if (exec.ok) {
+            executedReadSignatures.clear();
             turnWorkspaceFiles = exec.files;
             setWorkspace((prev) => ({
               ...prev,
@@ -2454,6 +2504,9 @@ export const App: React.FC = () => {
                 maxDepth: typeof args?.max_depth === 'number' ? args.max_depth : undefined,
               });
               toolJson = JSON.stringify(res);
+              if (res.ok && readSig) {
+                executedReadSignatures.add(readSig);
+              }
               toolActivityLabels.push(
                 res.ok
                   ? `Listed ${res.entries?.length ?? 0} path(s)`
@@ -2501,6 +2554,9 @@ export const App: React.FC = () => {
                 endLine: typeof args?.end_line === 'number' ? args.end_line : undefined,
               });
               toolJson = JSON.stringify(res);
+              if (res.ok && readSig) {
+                executedReadSignatures.add(readSig);
+              }
               toolActivityLabels.push(
                 res.ok
                   ? `Read ${res.path} L${res.startLine}-${res.endLine}`
@@ -2545,6 +2601,9 @@ export const App: React.FC = () => {
                 maxMatches: typeof args?.max_matches === 'number' ? args.max_matches : undefined,
               });
               toolJson = JSON.stringify(res);
+              if (res.ok && readSig) {
+                executedReadSignatures.add(readSig);
+              }
               toolActivityLabels.push(
                 res.ok
                   ? `Searched project (${res.matches?.length ?? 0} match${(res.matches?.length ?? 0) === 1 ? '' : 'es'})`
@@ -2615,6 +2674,7 @@ export const App: React.FC = () => {
                 });
                 toolJson = JSON.stringify(res);
                 if (res.ok) {
+                  executedReadSignatures.clear();
                   setAgentTreeRefreshSeq((n) => n + 1);
                   toolActivityLabels.push(`Wrote ${res.path} (${res.action})`);
                   logger.info('files', `Tool write_project_file ${res.action} ${res.path}`);
@@ -2718,6 +2778,7 @@ export const App: React.FC = () => {
                   toolJson = JSON.stringify(res);
                   toolActivityLabels.push(`Failed run_check: ${res.error ?? 'error'}`);
                 } else {
+                  executedReadSignatures.clear();
                   toolJson = JSON.stringify({
                     status: res.passed ? 'passed' : 'failed',
                     exit_code: res.exitCode,
@@ -2793,6 +2854,7 @@ export const App: React.FC = () => {
               ...(res.error ? { error: res.error } : {}),
             });
             if (res.ok && !res.isError) {
+              executedReadSignatures.clear();
               toolActivityLabels.push(`MCP ${mcpEntry.server.name}: ${mcpEntry.tool.name}`);
             } else {
               toolActivityLabels.push(
@@ -2823,6 +2885,15 @@ export const App: React.FC = () => {
             content: errJson,
           });
         }
+      }
+
+      if (duplicateReadCount === roundToolCalls.length) {
+        forceFinalTextRound = true;
+        currentStepReasoningOverride = 'low';
+        logger.info(
+          'chat',
+          `Round ${round + 1} repeated only already-read calls; switching next step to text-only answer.`,
+        );
       }
 
       updateAssistantMessage((m) => ({
