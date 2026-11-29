@@ -159,12 +159,21 @@ export interface PromptInspection {
   includedMemoryIds: string[];
 }
 
+export type AgentPlanStepStatus = 'pending' | 'in_progress' | 'done' | 'failed' | 'skipped';
+
+export interface AgentPlanStep {
+  title: string;
+  status: AgentPlanStepStatus;
+}
+
 export interface ChatMessage {
   id: string;
   role: MessageRole;
   authorName: string;
   createdAt: number;
   modelInfo?: string;
+  modelName?: string;
+  modelOrigin?: ModelOrigin;
   content: string;
   thinkingContent?: string;
   thinkingDurationMs?: number;
@@ -176,6 +185,7 @@ export interface ChatMessage {
   generatedFiles?: GeneratedFileArtifact[];
   attachedFiles?: AttachedFileAttachment[];
   toolActivity?: string[];
+  planSteps?: AgentPlanStep[];
   isError?: boolean;
   tokenCount?: number;
 }
@@ -188,6 +198,7 @@ export interface Session {
   createdAt: number;
   updatedAt: number;
   taskGoal?: string;
+  activePlan?: AgentPlanStep[];
   messages: ChatMessage[];
 }
 

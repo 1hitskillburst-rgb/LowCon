@@ -1,6 +1,8 @@
 import { isLocalEndpoint } from './privacy';
 import { parseToolArgumentsJson } from './tools';
 import type {
+  AgentPlanStep,
+  AgentPlanStepStatus,
   AppSettings,
   McpServerConfig,
   McpToolDescriptor,
@@ -13,6 +15,7 @@ export const READ_FILE_LINES_TOOL_NAME = 'read_file_lines';
 export const SEARCH_IN_FILES_TOOL_NAME = 'search_in_files';
 export const WRITE_PROJECT_FILE_TOOL_NAME = 'write_project_file';
 export const RUN_CHECK_TOOL_NAME = 'run_check';
+export const UPDATE_PLAN_TOOL_NAME = 'update_plan';
 
 export const SCOPED_FOLDER_TOOL_NAMES = new Set([
   LIST_FILES_TOOL_NAME,
@@ -115,6 +118,39 @@ export const RUN_CHECK_TOOL_DEFINITION: ToolDefinition = {
   },
 };
 
+export const UPDATE_PLAN_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: UPDATE_PLAN_TOOL_NAME,
+    description:
+      'Create or update your visible multi-step Agent execution plan (3-8 short imperative steps). Call at the start of non-trivial tasks and update step statuses (pending, in_progress, done, failed, skipped) as you progress.',
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 10,
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              status: {
+                type: 'string',
+                enum: ['pending', 'in_progress', 'done', 'failed', 'skipped'],
+              },
+            },
+            required: ['title', 'status'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['steps'],
+      additionalProperties: false,
+    },
+  },
+};
+
 export interface RegisteredMcpTool {
   functionName: string;
   server: McpServerConfig;
@@ -202,6 +238,9 @@ export function selectOptInLocalAndMcpTools(
       WRITE_PROJECT_FILE_TOOL_DEFINITION,
     );
   }
+  if (sessionKind === 'agent') {
+    definitions.push(UPDATE_PLAN_TOOL_DEFINITION);
+  }
   if (sessionKind === 'agent' || project?.runCheckEnabled) {
     definitions.push(RUN_CHECK_TOOL_DEFINITION);
   }
@@ -216,8 +255,16 @@ export function buildLocalToolsPolicySection(
   mcpEntries: RegisteredMcpTool[],
   hasRunCheck: boolean,
   hasScopedFolderTools = Boolean(projectTools?.enabled && projectTools?.rootDir?.trim()),
+  hasUpdatePlan = false,
 ): string {
   const sections: string[] = [];
+
+  if (hasUpdatePlan) {
+    sections.push(
+      `[Agent Execution Plan]
+- \`update_plan\`: Track your visible task checklist (\`pending\`, \`in_progress\`, \`done\`, \`failed\`, \`skipped\`). For multi-step work, set an initial 3-6 step plan first, keep the active step \`in_progress\`, and mark steps \`done\` as they finish so your current step remains anchored.`,
+    );
+  }
 
   if (hasScopedFolderTools && projectTools?.rootDir?.trim()) {
     sections.push(
@@ -243,6 +290,86 @@ Root folder: ${projectTools.rootDir.trim()}
   }
 
   return sections.join('\n\n');
+}
+
+function normalizePlanStepStatus(raw: unknown): AgentPlanStepStatus {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (val === 'in_progress' || val === 'in-progress' || val === 'active' || val === 'running' || val === 'working') {
+    return 'in_progress';
+  }
+  if (val === 'done' || val === 'completed' || val === 'complete' || val === 'finished') {
+    return 'done';
+  }
+  if (val === 'failed' || val === 'error') {
+    return 'failed';
+  }
+  if (val === 'skipped' || val === 'skip') {
+    return 'skipped';
+  }
+  return 'pending';
+}
+
+export function executeUpdatePlanTool(rawArgs: string):
+  | { ok: true; steps: AgentPlanStep[]; completedCount: number; guidance: string; toolResultJson: string }
+  | { ok: false; error: string; toolResultJson: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed || !Array.isArray(parsed.steps)) {
+    const error = 'update_plan requires a "steps" array of { title, status } items.';
+    return { ok: false, error, toolResultJson: JSON.stringify({ status: 'error', error }) };
+  }
+
+  const steps: AgentPlanStep[] = [];
+  for (const item of parsed.steps.slice(0, 10)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rawTitle =
+      typeof obj.title === 'string'
+        ? obj.title
+        : typeof obj.step === 'string'
+          ? obj.step
+          : typeof obj.label === 'string'
+            ? obj.label
+            : '';
+    const title = rawTitle.trim();
+    if (!title) continue;
+    steps.push({
+      title: title.slice(0, 180),
+      status: normalizePlanStepStatus(obj.status),
+    });
+  }
+
+  if (steps.length === 0) {
+    const error = 'update_plan requires at least 1 step with a non-empty "title".';
+    return { ok: false, error, toolResultJson: JSON.stringify({ status: 'error', error }) };
+  }
+
+  const completedCount = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+  const activeStep = steps.find((s) => s.status === 'in_progress');
+  const nextPendingStep = steps.find((s) => s.status === 'pending');
+
+  let guidance: string;
+  if (activeStep) {
+    guidance = `Plan active (${completedCount}/${steps.length} done). Focus on current step: "${activeStep.title}".${nextPendingStep ? ` Next pending: "${nextPendingStep.title}".` : ''}`;
+  } else if (nextPendingStep) {
+    guidance = `Plan recorded (${completedCount}/${steps.length} done). Begin "${nextPendingStep.title}" next and update it to in_progress when working through steps.`;
+  } else {
+    guidance = `All ${steps.length} plan steps are finished. Deliver a concise, accurate final summary to the user now.`;
+  }
+
+  return {
+    ok: true,
+    steps,
+    completedCount,
+    guidance,
+    toolResultJson: JSON.stringify({
+      status: 'ok',
+      completed_count: completedCount,
+      total_count: steps.length,
+      current_step: activeStep?.title ?? null,
+      next_pending_step: nextPendingStep?.title ?? null,
+      guidance,
+    }),
+  };
 }
 
 export function parseWriteProjectFileArgs(rawArgs: string):

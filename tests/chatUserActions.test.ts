@@ -78,6 +78,8 @@ test('ChatView renders Copy and Retry buttons under user messages', () => {
 
   assert.ok(html.includes('data-testid="copy-user-message-u_1"'));
   assert.ok(html.includes('data-testid="retry-user-message-u_1"'));
+  assert.ok(html.includes('data-testid="message-model-attribution-a_1"'));
+  assert.ok(html.indexOf('data-testid="message-model-attribution-a_1"') < html.lastIndexOf('>Copy<'));
   assert.ok(html.includes('>Copy<'));
   assert.ok(html.includes('>Retry<'));
 });

@@ -6,8 +6,11 @@ import {
   Brain,
   Calculator,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Circle,
+  ClipboardList,
   Clock,
   Code2,
   Copy,
@@ -17,6 +20,7 @@ import {
   FolderOpen,
   Globe,
   Image,
+  MinusCircle,
   Paperclip,
   Plug,
   RotateCcw,
@@ -40,6 +44,7 @@ import { getTpsColorVar } from '../../core/theme';
 import { shouldIndexAttachedFile } from '../../core/tier1Tools';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import type {
+  AgentPlanStep,
   ChatWidthPreset,
   ContextSegmentKey,
   EffortLevel,
@@ -140,6 +145,9 @@ function renderToolActivityBadge(label: string, idx: number): React.ReactNode {
     tone = 'border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 text-[var(--lc-danger)]';
   } else if (lower.startsWith('listed ') || lower.startsWith('searched project')) {
     icon = <Search className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
+  } else if (lower.startsWith('plan: ')) {
+    icon = <ClipboardList className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
+    tone = 'border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/8 text-[var(--lc-ink2)]';
   } else if (lower.startsWith('mcp ')) {
     icon = <Plug className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
   } else if (lower.startsWith('waiting for ') || lower.startsWith('running check')) {
@@ -157,6 +165,77 @@ function renderToolActivityBadge(label: string, idx: number): React.ReactNode {
     </span>
   );
 }
+
+interface AgentPlanCardProps {
+  messageId: string;
+  steps: AgentPlanStep[];
+  isStreaming: boolean;
+}
+
+const AgentPlanCard: React.FC<AgentPlanCardProps> = ({ messageId, steps, isStreaming }) => (
+  <div
+    data-testid={`agent-plan-card-${messageId}`}
+    className="overflow-hidden rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)]"
+  >
+    <div className="flex items-center gap-2 border-b border-[var(--lc-surf-line)] px-3.5 py-2.5">
+      <ClipboardList className="h-4 w-4 shrink-0 text-[var(--lc-surf-ink2)]" />
+      <span className="text-[13.5px] font-semibold text-[var(--lc-surf-ink)]">Plan</span>
+    </div>
+    <ul className="space-y-2.5 px-3.5 py-3">
+      {steps.map((step, idx) => (
+        <li key={`${messageId}-plan-${idx}`} className="flex items-start gap-2.5">
+          <span className="mt-[2px] flex h-4 w-4 shrink-0 items-center justify-center">
+            {step.status === 'in_progress' ? (
+              <svg
+                viewBox="0 0 16 16"
+                aria-label="In progress"
+                className={`h-4 w-4 text-[#3b82f6] ${isStreaming ? 'animate-spin' : ''}`}
+                fill="none"
+              >
+                <circle
+                  cx="8"
+                  cy="8"
+                  r="5.75"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  strokeDasharray="26 12"
+                />
+              </svg>
+            ) : step.status === 'done' ? (
+              <CheckCircle2 className="h-4 w-4 text-[var(--lc-success)]" aria-label="Done" />
+            ) : step.status === 'failed' ? (
+              <AlertCircle className="h-4 w-4 text-[var(--lc-danger)]" aria-label="Failed" />
+            ) : step.status === 'skipped' ? (
+              <MinusCircle className="h-4 w-4 text-[var(--lc-mute)]" aria-label="Skipped" />
+            ) : (
+              <Circle
+                className="h-4 w-4 text-[var(--lc-surf-ink2)]/75"
+                strokeWidth={2}
+                aria-label="Pending"
+              />
+            )}
+          </span>
+          <span
+            className={`text-[13.5px] leading-snug ${
+              step.status === 'in_progress'
+                ? 'font-medium text-[var(--lc-surf-ink)]'
+                : step.status === 'done'
+                  ? 'text-[var(--lc-surf-mute)] line-through decoration-[var(--lc-surf-mute)]/60'
+                  : step.status === 'failed'
+                    ? 'text-[var(--lc-danger)]'
+                    : step.status === 'skipped'
+                      ? 'text-[var(--lc-surf-mute)] line-through'
+                      : 'text-[var(--lc-surf-ink)]/90'
+            }`}
+          >
+            {step.title}
+          </span>
+        </li>
+      ))}
+    </ul>
+  </div>
+);
 
 interface ThinkingProcessBoxProps {
   messageId: string;
@@ -686,6 +765,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 const outputReserveTokens = msg.turnBudget?.segments.find(
                   (s) => s.key === 'out',
                 )?.tokens;
+                const msgModelName =
+                  msg.modelName?.trim() ||
+                  msg.modelInfo?.split(' · ')[0]?.trim() ||
+                  activeModelDisplayName;
+                const msgModelOrigin =
+                  msg.modelOrigin ??
+                  (msg.modelName || msg.modelInfo
+                    ? resolveModelOrigin({ profileName: msgModelName }, modelIconOverrides)
+                    : activeModelOrigin);
 
                 return (
                   <article key={msg.id} className="space-y-1.5">
@@ -776,6 +864,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       );
                     })() : (
                       <div className="space-y-3 pt-0.5">
+                        {msg.planSteps && msg.planSteps.length > 0 && (
+                          <AgentPlanCard
+                            messageId={msg.id}
+                            steps={msg.planSteps}
+                            isStreaming={isMsgStreaming}
+                          />
+                        )}
+
                         {msg.toolActivity && msg.toolActivity.length > 0 && (
                           <div
                             data-testid={`tool-activity-${msg.id}`}
@@ -973,6 +1069,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         {/* Message Action Row */}
                         {hasVisibleContent && !msg.isError && (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {msgModelName && (
+                              <span
+                                data-testid={`message-model-attribution-${msg.id}`}
+                                className="inline-flex items-center gap-1.5 pr-1 text-[12px] text-[var(--lc-mute)]"
+                              >
+                                <span>by</span>
+                                <ModelOriginIcon origin={msgModelOrigin} size={13} />
+                                <span className="font-medium text-[var(--lc-ink2)]">
+                                  {msgModelName}
+                                </span>
+                              </span>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => {

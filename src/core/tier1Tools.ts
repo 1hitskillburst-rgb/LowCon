@@ -455,6 +455,8 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Waiting for write confirmation...';
     case 'run_check':
       return 'Waiting for check approval...';
+    case 'update_plan':
+      return 'Updating execution plan...';
     default:
       return toolName.startsWith('mcp_') ? `Running MCP ${toolName}...` : `Running ${toolName}...`;
   }

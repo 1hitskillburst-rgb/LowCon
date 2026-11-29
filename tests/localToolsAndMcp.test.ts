@@ -17,6 +17,7 @@ import { assembleContext, buildTurnContextBudget } from '../src/core/context.ts'
 import { buildProjectTree, filterProjectTree, getBasenameFromPath } from '../src/core/projectTree.ts';
 import {
   buildMcpToolRegistry,
+  executeUpdatePlanTool,
   LIST_FILES_TOOL_NAME,
   parseRunCheckArgs,
   parseWriteProjectFileArgs,
@@ -24,6 +25,7 @@ import {
   RUN_CHECK_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   selectOptInLocalAndMcpTools,
+  UPDATE_PLAN_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
 } from '../src/core/localTools.ts';
 import { createDefaultWorkspace } from '../src/core/storage.ts';
@@ -609,4 +611,132 @@ test('Agent tab renders Agent nav under Chat, dedicated directory explorer sideb
   assert.equal(agentBaseToolNames.includes(EDIT_FILE_TOOL_NAME), false);
   assert.equal(agentBaseToolNames.includes(SAVE_WORKSPACE_FILE_TOOL_NAME), false);
   assert.ok(agentBaseToolNames.includes(CALCULATE_TOOL_NAME));
+});
+
+test('Agent update_plan guides prompt state, renders Plan card, and shows footer model attribution before Copy', () => {
+  const ws = createDefaultWorkspace();
+  const agentTools = selectOptInLocalAndMcpTools(ws.settings, 'agent').definitions.map(
+    (d) => d.function.name,
+  );
+  const chatTools = selectOptInLocalAndMcpTools(ws.settings, 'chat').definitions.map(
+    (d) => d.function.name,
+  );
+  assert.ok(agentTools.includes(UPDATE_PLAN_TOOL_NAME));
+  assert.equal(chatTools.includes(UPDATE_PLAN_TOOL_NAME), false);
+
+  const planResult = executeUpdatePlanTool(
+    JSON.stringify({
+      steps: [
+        { title: 'Inspect project layout', status: 'completed' },
+        { title: 'Implement gameplay loop', status: 'in_progress' },
+        { title: 'Run production build', status: 'pending' },
+      ],
+    }),
+  );
+  assert.equal(planResult.ok, true);
+  if (planResult.ok) {
+    assert.equal(planResult.steps[0].status, 'done');
+    assert.equal(planResult.completedCount, 1);
+    assert.match(planResult.guidance, /Implement gameplay loop/);
+
+    const assembled = assembleContext(
+      {
+        coreInstruction: 'Agent core',
+        currentUserMessage: 'Continue working',
+        pinnedFacts: [],
+        taskState: { planSteps: planResult.steps },
+        retrievedMemories: [],
+        conversationTurns: [],
+        summaries: [],
+      },
+      {
+        modelContextLimit: 8192,
+        outputReservePct: 15,
+        safetyMarginPct: 5,
+        templateType: 'ChatML',
+      },
+    );
+    assert.equal(assembled.ok, true);
+    if (assembled.ok) {
+      assert.match(assembled.inspection.exactRenderedPrompt, /Execution Plan:/);
+      assert.match(assembled.inspection.exactRenderedPrompt, /1\. \[x\] Inspect project layout/);
+      assert.match(assembled.inspection.exactRenderedPrompt, /2\. \[>\] Implement gameplay loop/);
+      assert.match(assembled.inspection.exactRenderedPrompt, /3\. \[ \] Run production build/);
+    }
+
+    const agentSession = {
+      ...ws.sessions[0],
+      kind: 'agent' as const,
+      messages: [
+        {
+          id: 'u_plan',
+          role: 'user' as const,
+          authorName: 'You',
+          createdAt: 1000,
+          content: 'Build the game',
+          sources: [],
+        },
+        {
+          id: 'a_plan',
+          role: 'assistant' as const,
+          authorName: 'LowCon',
+          createdAt: 2000,
+          modelName: 'Qwen 2.5 Coder',
+          modelOrigin: 'qwen' as const,
+          planSteps: planResult.steps,
+          content: 'Working through the implementation.',
+          sources: [],
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(ChatView, {
+        mode: 'agent',
+        session: agentSession,
+        models: ws.models,
+        activeModelId: ws.activeModelId,
+        onSelectActiveModel: () => {},
+        connectedLmModels: [],
+        selectedLmModel: '',
+        onSelectLmModel: () => {},
+        effortLevel: 'medium',
+        onChangeEffortLevel: () => {},
+        backendLabel: 'LM Studio',
+        workerStatus: {
+          state: 'loaded',
+          modelId: ws.models[0].id,
+          modelName: ws.models[0].name,
+          backend: 'lm_studio',
+          contextLimit: 8192,
+        },
+        composerText: '',
+        onComposerTextChange: () => {},
+        attachedFile: null,
+        onAttachFile: () => {},
+        memoryRetrievalEnabled: true,
+        onToggleMemoryRetrieval: () => {},
+        isGenerating: false,
+        hoveredSegment: null,
+        onHoverSegment: () => {},
+        onSendMessage: () => {},
+        onStopGeneration: () => {},
+        onNewSession: () => {},
+        onSummarizeSession: () => true,
+        onReviewSummaries: () => {},
+        onOpenSources: () => {},
+        onSaveAsNote: () => {},
+        onOpenFilePreview: () => {},
+      }),
+    );
+
+    assert.match(html, /data-testid="agent-plan-card-a_plan"/);
+    assert.match(html, />Plan</);
+    assert.match(html, /Implement gameplay loop/);
+    const attrIdx = html.indexOf('data-testid="message-model-attribution-a_plan"');
+    const copyIdx = html.lastIndexOf('>Copy<');
+    assert.ok(attrIdx > 0);
+    assert.ok(copyIdx > attrIdx);
+    assert.match(html, /Qwen 2\.5 Coder/);
+  }
 });

@@ -1,5 +1,6 @@
 import {
   THEME_COLORS,
+  type AgentPlanStep,
   type BudgetPartition,
   type ChatTemplateType,
   type ContextSegment,
@@ -23,8 +24,9 @@ export interface PinnedFactCandidate {
 }
 
 export interface TaskStateCandidate {
-  goal: string;
+  goal?: string;
   constraints?: string[];
+  planSteps?: AgentPlanStep[];
 }
 
 export interface MemoryExcerptCandidate {
@@ -313,6 +315,34 @@ export function stopSequencesForTemplate(templateType: ChatTemplateType): string
   }
 }
 
+function formatTaskStateLines(taskState: TaskStateCandidate | undefined): string {
+  if (!taskState) return '';
+  const parts: string[] = [];
+  if (taskState.goal?.trim()) {
+    parts.push(`Goal: ${taskState.goal.trim()}`);
+  }
+  if (taskState.constraints && taskState.constraints.length > 0) {
+    parts.push(`Constraints: ${taskState.constraints.join('; ')}`);
+  }
+  if (taskState.planSteps && taskState.planSteps.length > 0) {
+    parts.push('Execution Plan:');
+    taskState.planSteps.forEach((step, idx) => {
+      const marker =
+        step.status === 'done'
+          ? '[x]'
+          : step.status === 'in_progress'
+            ? '[>]'
+            : step.status === 'failed'
+              ? '[!]'
+              : step.status === 'skipped'
+                ? '[-]'
+                : '[ ]';
+      parts.push(`${idx + 1}. ${marker} ${step.title}`);
+    });
+  }
+  return parts.join('\n');
+}
+
 function buildSystemText(
   coreInstruction: string,
   pinnedFacts: PinnedFactCandidate[],
@@ -330,11 +360,9 @@ function buildSystemText(
     }
   }
 
-  if (taskState && taskState.goal.trim()) {
-    systemText += `\n\n[Active Task State]\nGoal: ${taskState.goal.trim()}`;
-    if (taskState.constraints && taskState.constraints.length > 0) {
-      systemText += `\nConstraints: ${taskState.constraints.join('; ')}`;
-    }
+  const formattedTask = formatTaskStateLines(taskState);
+  if (formattedTask) {
+    systemText += `\n\n[Active Task State]\n${formattedTask}`;
   }
 
   if (memories.length > 0) {
@@ -732,14 +760,17 @@ export function assembleContext(
       });
     }
   }
-  if (taskState && taskState.goal.trim()) {
-    const tTok = estimateTokensConservative(taskState.goal);
+  const formattedTaskState = formatTaskStateLines(taskState);
+  if (formattedTaskState) {
+    const tTok = estimateTokensConservative(formattedTaskState);
     pinnedAndTaskTokens += tTok;
     pinnedAndTaskParts += 1;
     includedItems.push({
       id: 'task_state',
       kind: 'task_state',
-      label: `Task goal: ${safeTruncateChars(taskState.goal, 40)}`,
+      label: taskState?.goal?.trim()
+        ? `Task goal: ${safeTruncateChars(taskState.goal, 40)}`
+        : `Execution plan (${taskState?.planSteps?.length ?? 0} steps)`,
       tokens: tTok,
     });
   }

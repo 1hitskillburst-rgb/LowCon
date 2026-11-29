@@ -43,7 +43,7 @@ import {
   retrieveMemoryNotes,
 } from './core/memory';
 import { DiagnosticLogger, safeTruncateChars } from './core/privacy';
-import { resolveModelDisplayName } from './core/modelNames';
+import { resolveModelDisplayName, resolveModelOrigin } from './core/modelNames';
 import {
   clampLeftSidebarWidth,
   clampRightSidebarWidth,
@@ -107,6 +107,7 @@ import {
   buildLocalToolsPolicySection,
   buildMcpToolRegistry,
   callMcpToolApi,
+  executeUpdatePlanTool,
   LIST_FILES_TOOL_NAME,
   listProjectFilesApi,
   parseRunCheckArgs,
@@ -118,11 +119,13 @@ import {
   SEARCH_IN_FILES_TOOL_NAME,
   searchInProjectFilesApi,
   selectOptInLocalAndMcpTools,
+  UPDATE_PLAN_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
   writeProjectFileApi,
 } from './core/localTools';
 import {
   getEffectiveContextLimit,
+  type AgentPlanStep,
   type AppSettings,
   type AttachedFileAttachment,
   type BackendType,
@@ -150,7 +153,7 @@ const CORE_SYSTEM_INSTRUCTION =
   'You are LowCon, a private, deterministic assistant running on this device. Respect all pinned project rules, cite local memory when relevant, and keep responses accurate and concise.';
 
 const AGENT_CORE_SYSTEM_INSTRUCTION =
-  'You are LowCon Agent, a focused coding assistant operating strictly inside the user\'s opened local project directory. Treat ONLY the opened directory (via list_files, search_in_files, read_file_lines, write_project_file) as the workspace file system. Emit tool calls directly without narrating intermediate "let me check" preambles, inspect before editing, propose disk writes via write_project_file (which confirms per-write with the user), verify with run_check when helpful, and deliver one concise final answer grounded in exact observed paths, lines, and outputs.';
+  'You are LowCon Agent, a focused coding assistant operating strictly inside the user\'s opened local project directory. Treat ONLY the opened directory (via list_files, search_in_files, read_file_lines, write_project_file) as the workspace file system. For multi-step coding or debugging tasks, start with update_plan (3-6 short steps, step 1 in_progress) and update step statuses as you advance so every step stays anchored. Emit tool calls directly without narrating intermediate "let me check" preambles, inspect before editing, propose disk writes via write_project_file (which confirms per-write with the user), verify with run_check when helpful, mark completed plan steps done, and deliver one concise final answer grounded in exact observed paths, lines, and outputs.';
 
 export function buildEffectiveCoreInstruction(
   settings: AppSettings,
@@ -182,6 +185,7 @@ export function buildEffectiveCoreInstruction(
     activeMcpEntries,
     activeToolNames.has(RUN_CHECK_TOOL_NAME),
     activeToolNames.has(LIST_FILES_TOOL_NAME),
+    activeToolNames.has(UPDATE_PLAN_TOOL_NAME),
   );
   if (localPolicy) parts.push(localPolicy);
   const filesCatalog =
@@ -1064,7 +1068,17 @@ export const App: React.FC = () => {
           setPendingToolApproval(approval);
         });
 
-      const baseAssemblyCandidates = {
+      const initialTaskPlan =
+        sessionKind === 'agent' &&
+        targetSession.activePlan?.some((s) => s.status === 'pending' || s.status === 'in_progress')
+          ? targetSession.activePlan
+          : undefined;
+      let activePlanSteps: AgentPlanStep[] = initialTaskPlan ? [...initialTaskPlan] : [];
+
+      const baseAssemblyCandidates: Omit<
+        AssemblyCandidates,
+        'currentUserMessage' | 'conversationTurns'
+      > = {
         coreInstruction: buildEffectiveCoreInstruction(
           currentWs.settings,
           selectedTools,
@@ -1077,7 +1091,13 @@ export const App: React.FC = () => {
           content: n.content,
           sourceReference: n.sourceReference,
         })),
-        taskState: targetSession.taskGoal ? { goal: targetSession.taskGoal } : undefined,
+        taskState:
+          targetSession.taskGoal || initialTaskPlan
+            ? {
+                ...(targetSession.taskGoal ? { goal: targetSession.taskGoal } : {}),
+                ...(initialTaskPlan ? { planSteps: initialTaskPlan } : {}),
+              }
+            : undefined,
         retrievedMemories: retrievedScored.map((s) => ({
           id: s.note.id,
           title: s.note.title,
@@ -1144,10 +1164,26 @@ export const App: React.FC = () => {
       const now = Date.now();
       const userMsgId = createUuid();
       const assistantMsgId = continueTargetMsg?.id ?? createUuid();
-      const modelDisplayLabel =
+      const cleanModelName =
         currentModel.backendType === 'lm_studio' && currentWs.settings.selectedLmModel
-          ? `${resolveModelDisplayName(currentWs.settings.selectedLmModel, currentWs.settings.modelDisplayAliases)} · ${currentModel.chatTemplate}`
-          : `${currentModel.name} · ${currentModel.chatTemplate}`;
+          ? resolveModelDisplayName(
+              currentWs.settings.selectedLmModel,
+              currentWs.settings.modelDisplayAliases,
+            )
+          : currentModel.name;
+      const resolvedModelOrigin = resolveModelOrigin(
+        {
+          modelId:
+            currentModel.backendType === 'lm_studio'
+              ? currentWs.settings.selectedLmModel
+              : undefined,
+          profileName: currentModel.name,
+          architecture: currentModel.architecture,
+          backendType: currentModel.backendType,
+        },
+        currentWs.settings.modelIconOverrides,
+      );
+      const modelDisplayLabel = `${cleanModelName} · ${currentModel.chatTemplate}`;
 
       if (continueTargetMsg) {
         setWorkspace((prev) => ({
@@ -1161,6 +1197,9 @@ export const App: React.FC = () => {
                 m.id === assistantMsgId
                   ? {
                       ...m,
+                      modelInfo: modelDisplayLabel,
+                      modelName: cleanModelName,
+                      modelOrigin: resolvedModelOrigin,
                       stopReason: undefined,
                       turnBudget,
                     }
@@ -1186,6 +1225,9 @@ export const App: React.FC = () => {
           authorName: 'LowCon',
           createdAt: now + 1,
           modelInfo: modelDisplayLabel,
+          modelName: cleanModelName,
+          modelOrigin: resolvedModelOrigin,
+          ...(activePlanSteps.length > 0 ? { planSteps: activePlanSteps } : {}),
           content: '',
           sources,
           turnBudget,
@@ -1698,7 +1740,8 @@ export const App: React.FC = () => {
           `Live thinking guard interrupted long reasoning (round=${round + 1}); handing off to concise answer.`,
         );
         autoContinuationHops += 1;
-        if (toolActivityLabels.length > 0 || autoContinuationHops >= MAX_AUTO_CONTINUATION_HOPS) {
+        const hasNonPlanToolWork = toolActivityLabels.some((l) => !l.startsWith('Plan:'));
+        if (hasNonPlanToolWork || autoContinuationHops >= MAX_AUTO_CONTINUATION_HOPS) {
           forceFinalTextRound = true;
         }
         inTurnToolTurns.push({
@@ -1706,7 +1749,7 @@ export const App: React.FC = () => {
           role: 'user',
           content: buildThinkingHandoffInstruction(
             currentTurnThinkingText || outcome.rawThinking,
-            !forceFinalTextRound && toolActivityLabels.length === 0,
+            !forceFinalTextRound && !hasNonPlanToolWork,
           ),
         });
         currentStepReasoningOverride = 'low';
@@ -1789,7 +1832,8 @@ export const App: React.FC = () => {
             currentStepOverlapPrefix = accumulatedVisibleText;
             currentStepReasoningOverride = undefined;
           } else {
-            if (toolActivityLabels.length > 0 || autoContinuationHops >= MAX_AUTO_CONTINUATION_HOPS) {
+            const hasNonPlanToolWork = toolActivityLabels.some((l) => !l.startsWith('Plan:'));
+            if (hasNonPlanToolWork || autoContinuationHops >= MAX_AUTO_CONTINUATION_HOPS) {
               forceFinalTextRound = true;
             }
             inTurnToolTurns.push({
@@ -1797,7 +1841,7 @@ export const App: React.FC = () => {
               role: 'user',
               content: buildThinkingHandoffInstruction(
                 currentTurnThinkingText,
-                !forceFinalTextRound && toolActivityLabels.length === 0,
+                !forceFinalTextRound && !hasNonPlanToolWork,
               ),
             });
             currentStepOverlapPrefix = undefined;
@@ -2870,6 +2914,44 @@ export const App: React.FC = () => {
             name: tc.function.name,
             content: toolJson,
           });
+        } else if (tc.function.name === UPDATE_PLAN_TOOL_NAME) {
+          const exec = executeUpdatePlanTool(tc.function.arguments);
+          if (exec.ok) {
+            activePlanSteps = exec.steps;
+            baseAssemblyCandidates.taskState = {
+              ...(baseAssemblyCandidates.taskState ?? {}),
+              planSteps: exec.steps,
+            };
+            const planBadge = `Plan: ${exec.completedCount}/${exec.steps.length} done`;
+            const existingPlanBadgeIdx = toolActivityLabels.findIndex((l) => l.startsWith('Plan: '));
+            if (existingPlanBadgeIdx >= 0) {
+              toolActivityLabels[existingPlanBadgeIdx] = planBadge;
+            } else {
+              toolActivityLabels.push(planBadge);
+            }
+            setWorkspace((prev) => ({
+              ...prev,
+              sessions: prev.sessions.map((s) =>
+                s.id === targetSessionId ? { ...s, activePlan: exec.steps } : s,
+              ),
+            }));
+            updateAssistantMessage((m) => ({
+              ...m,
+              planSteps: exec.steps,
+            }));
+            logger.info('chat', `Tool update_plan set ${exec.steps.length} step(s) (${exec.completedCount} done)`);
+          } else {
+            toolActivityLabels.push(`Failed update_plan: ${exec.error}`);
+            logger.warn('chat', `Tool update_plan error: ${exec.error}`);
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: exec.toolResultJson,
+          });
         } else {
           const availableList = selectedTools.map((t) => t.function.name).join(', ');
           const errJson = JSON.stringify({
@@ -2900,6 +2982,7 @@ export const App: React.FC = () => {
         ...m,
         generatedFiles: collectedFiles.length > 0 ? [...collectedFiles] : m.generatedFiles,
         toolActivity: toolActivityLabels.length > 0 ? [...toolActivityLabels] : m.toolActivity,
+        planSteps: activePlanSteps.length > 0 ? activePlanSteps : m.planSteps,
       }));
 
       const lastToolTurnStartIdx = inTurnToolTurns.findIndex(
