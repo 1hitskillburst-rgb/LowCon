@@ -27,6 +27,13 @@ import {
   WRITE_PROJECT_FILE_TOOL_NAME,
 } from '../src/core/localTools.ts';
 import { createDefaultWorkspace } from '../src/core/storage.ts';
+import {
+  CALCULATE_TOOL_NAME,
+  EDIT_FILE_TOOL_NAME,
+  SAVE_WORKSPACE_FILE_TOOL_NAME,
+  selectToolsForPromptBudget,
+} from '../src/core/tier1Tools.ts';
+import { CREATE_FILE_TOOL_NAME } from '../src/core/tools.ts';
 
 const require = createRequire(import.meta.url);
 const projectTools = require('../desktop/projectTools.cjs') as {
@@ -587,4 +594,19 @@ test('Agent tab renders Agent nav under Chat, dedicated directory explorer sideb
   assert.match(explorerHtml, /data-testid="right-tab-explorer"/);
   assert.match(explorerHtml, /data-testid="project-explorer-panel"/);
   assert.match(explorerHtml, /sample-rust/);
+
+  // Agent mode with opened directory hides Chat's virtual file / Files-tab tools to prevent confusion
+  const agentBaseToolNames = selectToolsForPromptBudget(8192, {
+    hasAttachments: false,
+    hasGeneratedFiles: true,
+    hasWorkspaceFiles: true,
+    includeWorkspaceFileTool: true,
+    allowAiFileEdits: true,
+    sessionKind: 'agent',
+    hasScopedProjectFolder: true,
+  }).map((t) => t.function.name);
+  assert.equal(agentBaseToolNames.includes(CREATE_FILE_TOOL_NAME), false);
+  assert.equal(agentBaseToolNames.includes(EDIT_FILE_TOOL_NAME), false);
+  assert.equal(agentBaseToolNames.includes(SAVE_WORKSPACE_FILE_TOOL_NAME), false);
+  assert.ok(agentBaseToolNames.includes(CALCULATE_TOOL_NAME));
 });

@@ -149,7 +149,7 @@ const CORE_SYSTEM_INSTRUCTION =
   'You are LowCon, a private, deterministic assistant running on this device. Respect all pinned project rules, cite local memory when relevant, and keep responses accurate and concise.';
 
 const AGENT_CORE_SYSTEM_INSTRUCTION =
-  'You are LowCon Agent, a coding assistant operating strictly inside the opened local project directory. Inspect directory layout and file contents (list_files, search_in_files, read_file_lines) before modifying files; propose disk writes via write_project_file (which requires per-write user confirmation) and verify code changes using run_check when tests or builds apply. Keep responses concise and grounded in exact observed paths, lines, and command outputs.';
+  'You are LowCon Agent, a focused coding assistant operating strictly inside the user\'s opened local project directory. Treat ONLY the opened directory (via list_files, search_in_files, read_file_lines, write_project_file) as the workspace file system. Emit tool calls directly without narrating intermediate "let me check" preambles, inspect before editing, propose disk writes via write_project_file (which confirms per-write with the user), verify with run_check when helpful, and deliver one concise final answer grounded in exact observed paths, lines, and outputs.';
 
 export function buildEffectiveCoreInstruction(
   settings: AppSettings,
@@ -183,10 +183,10 @@ export function buildEffectiveCoreInstruction(
     activeToolNames.has(LIST_FILES_TOOL_NAME),
   );
   if (localPolicy) parts.push(localPolicy);
-  const filesCatalog = formatWorkspaceFilesCatalogForPrompt(
-    workspaceFiles,
-    settings.allowAiFileEdits,
-  );
+  const filesCatalog =
+    sessionKind === 'agent'
+      ? ''
+      : formatWorkspaceFilesCatalogForPrompt(workspaceFiles, settings.allowAiFileEdits);
   if (filesCatalog) parts.push(filesCatalog);
   if (settings.promptEffortEnabled) {
     const effortPrompt = settings.promptEffortPrompts?.[settings.effortLevel]?.trim();
@@ -218,11 +218,24 @@ function mapSessionHistoryTurns(messages: ChatMessage[]): ConversationTurnCandid
         !content.includes('[Attached local file')
       ) {
         content = formatUserMessageWithAttachment(content, m.attachedFiles[0]);
-      } else if (m.role === 'assistant' && m.generatedFiles && m.generatedFiles.length > 0) {
-        const fileSummary = m.generatedFiles
-          .map((f) => `${f.filename} (${f.language}, ${countLines(f.content)} lines)`)
-          .join(', ');
-        content = `${content}\n\n[Session generated files (use read_attached_chunk to inspect lines, edit_file to patch): ${fileSummary}]`;
+      } else if (m.role === 'assistant') {
+        const annotations: string[] = [];
+        if (m.toolActivity && m.toolActivity.length > 0) {
+          annotations.push(
+            `[Tools already executed during that turn: ${m.toolActivity.join('; ')}]`,
+          );
+        }
+        if (m.generatedFiles && m.generatedFiles.length > 0) {
+          const fileSummary = m.generatedFiles
+            .map((f) => `${f.filename} (${f.language}, ${countLines(f.content)} lines)`)
+            .join(', ');
+          annotations.push(
+            `[Session generated files (use read_attached_chunk to inspect lines, edit_file to patch): ${fileSummary}]`,
+          );
+        }
+        if (annotations.length > 0) {
+          content = `${content}\n\n${annotations.join('\n')}`;
+        }
       }
       return {
         id: m.id,
@@ -302,12 +315,16 @@ function buildLivePreviewInspection(
     Boolean(attachedFile) || Boolean(session?.messages.some((m) => (m.attachedFiles?.length ?? 0) > 0));
   const hasGeneratedFiles = Boolean(session?.messages.some((m) => (m.generatedFiles?.length ?? 0) > 0));
   const sessionKind: SessionKind = session?.kind ?? 'chat';
+  const hasScopedProjectFolder = Boolean(settings.projectTools?.rootDir?.trim());
   const baseSelectedTools = selectToolsForPromptBudget(effectiveLimit, {
     hasAttachments,
-    hasGeneratedFiles,
-    hasWorkspaceFiles: workspaceFiles.length > 0,
-    includeWorkspaceFileTool: hasExplicitWorkspaceFileSaveIntent(rawDraft),
+    hasGeneratedFiles: sessionKind === 'agent' && hasScopedProjectFolder ? false : hasGeneratedFiles,
+    hasWorkspaceFiles: sessionKind === 'agent' ? false : workspaceFiles.length > 0,
+    includeWorkspaceFileTool:
+      sessionKind === 'agent' ? false : hasExplicitWorkspaceFileSaveIntent(rawDraft),
     allowAiFileEdits: settings.allowAiFileEdits,
+    sessionKind,
+    hasScopedProjectFolder,
   });
   const optInSelectedTools =
     effectiveLimit >= 1536 ? selectOptInLocalAndMcpTools(settings, sessionKind).definitions : [];
@@ -1002,21 +1019,30 @@ export const App: React.FC = () => {
               },
             ]
         : [];
+      const sessionKind: SessionKind = targetSession.kind ?? 'chat';
+      const hasScopedProjectFolder = Boolean(currentWs.settings.projectTools?.rootDir?.trim());
       let turnWorkspaceFiles = [...currentWs.workspaceFiles];
       const baseSelectedTools = selectToolsForPromptBudget(effectiveLimit, {
         hasAttachments:
           Boolean(currentAttachedFile) ||
           priorMessages.some((m) => (m.attachedFiles?.length ?? 0) > 0),
-        hasGeneratedFiles: priorMessages.some((m) => (m.generatedFiles?.length ?? 0) > 0),
-        hasWorkspaceFiles: turnWorkspaceFiles.length > 0,
-        includeWorkspaceFileTool: hasExplicitWorkspaceFileSaveIntent(
-          continueTargetMsg
-            ? priorMessages[priorMessages.length - 1]?.content ?? rawInput
-            : rawInput,
-        ),
+        hasGeneratedFiles:
+          sessionKind === 'agent' && hasScopedProjectFolder
+            ? false
+            : priorMessages.some((m) => (m.generatedFiles?.length ?? 0) > 0),
+        hasWorkspaceFiles: sessionKind === 'agent' ? false : turnWorkspaceFiles.length > 0,
+        includeWorkspaceFileTool:
+          sessionKind === 'agent'
+            ? false
+            : hasExplicitWorkspaceFileSaveIntent(
+                continueTargetMsg
+                  ? priorMessages[priorMessages.length - 1]?.content ?? rawInput
+                  : rawInput,
+              ),
         allowAiFileEdits: currentWs.settings.allowAiFileEdits,
+        sessionKind,
+        hasScopedProjectFolder,
       });
-      const sessionKind: SessionKind = targetSession.kind ?? 'chat';
       const optInLocal =
         effectiveLimit >= 1536
           ? selectOptInLocalAndMcpTools(currentWs.settings, sessionKind)
@@ -1416,6 +1442,7 @@ export const App: React.FC = () => {
         reasoningEffortOverride?: 'low' | 'medium' | 'high';
         allowThinkingGuard?: boolean;
         stripOverlapFromExisting?: string;
+        needsParagraphBreakBeforeFirstToken?: boolean;
       },
     ): Promise<StepOutcome> =>
       new Promise((resolve) => {
@@ -1425,6 +1452,7 @@ export const App: React.FC = () => {
         let guardAborted = false;
         let overlapBuffer = '';
         let overlapResolved = !stepOptions?.stripOverlapFromExisting;
+        let emittedFirstVisible = false;
         const stepMaxTokens = computeTurnMaxTokens(
           stepInspection,
           workspaceRef.current.settings.expandReplyToFreeContext !== false,
@@ -1432,8 +1460,15 @@ export const App: React.FC = () => {
 
         const pushVisibleChunk = (text: string) => {
           if (!text) return;
-          stepDedupedText += text;
-          codeFilter.push(text);
+          let normalizedText = text;
+          if (!emittedFirstVisible && text.trim()) {
+            emittedFirstVisible = true;
+            if (stepOptions?.needsParagraphBreakBeforeFirstToken && !/^\s/.test(text)) {
+              normalizedText = `\n\n${text}`;
+            }
+          }
+          stepDedupedText += normalizedText;
+          codeFilter.push(normalizedText);
         };
 
         const codeFilter = new DuplicateFileCodeFilter(
@@ -1611,6 +1646,10 @@ export const App: React.FC = () => {
           allowThinkingGuard:
             !currentStepReasoningOverride && autoContinuationHops < MAX_AUTO_CONTINUATION_HOPS,
           stripOverlapFromExisting: currentStepOverlapPrefix,
+          needsParagraphBreakBeforeFirstToken:
+            !currentStepOverlapPrefix &&
+            accumulatedVisibleText.trim().length > 0 &&
+            !/\s$/.test(accumulatedVisibleText),
         },
       );
 

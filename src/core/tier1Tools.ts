@@ -365,6 +365,8 @@ export function selectToolsForPromptBudget(
     hasWorkspaceFiles?: boolean;
     includeWorkspaceFileTool?: boolean;
     allowAiFileEdits?: boolean;
+    sessionKind?: 'chat' | 'agent';
+    hasScopedProjectFolder?: boolean;
   } = {
     hasAttachments: false,
     hasGeneratedFiles: false,
@@ -373,6 +375,23 @@ export function selectToolsForPromptBudget(
   const allowEdits = options.allowAiFileEdits !== false;
   const filterEditable = (list: ToolDefinition[]) =>
     allowEdits ? list : list.filter((t) => t.function.name !== EDIT_FILE_TOOL_NAME);
+
+  if (options.sessionKind === 'agent' && options.hasScopedProjectFolder) {
+    if (modelContextLimit < 1536) {
+      return [];
+    }
+    if (modelContextLimit < 4096) {
+      return options.hasAttachments
+        ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION, CALCULATE_TOOL_DEFINITION]
+        : [CALCULATE_TOOL_DEFINITION, SEARCH_MEMORY_TOOL_DEFINITION];
+    }
+    return [
+      ...(options.hasAttachments ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION] : []),
+      CALCULATE_TOOL_DEFINITION,
+      SEARCH_MEMORY_TOOL_DEFINITION,
+      SAVE_MEMORY_TOOL_DEFINITION,
+    ];
+  }
 
   if (modelContextLimit >= 4096) {
     const base = options.includeWorkspaceFileTool ? ALL_WORKSPACE_TOOLS : ALL_FILE_AND_TIER1_TOOLS;
