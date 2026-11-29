@@ -317,9 +317,9 @@ function readProjectFileLines({ rootDir, filePath, startLine = 1, endLine }) {
   const capped = requestedEnd > maxAllowedEnd;
   const clampedEnd = Math.min(totalLines, requestedEnd, maxAllowedEnd);
 
-  const numbered = [];
+  const numberCheck = [];
   for (let i = parsedStart; i <= clampedEnd; i++) {
-    numbered.push(`${i}: ${allLines[i - 1]}`);
+    numberCheck.push(`${i}: ${allLines[i - 1]}`);
   }
 
   return {
@@ -330,7 +330,39 @@ function readProjectFileLines({ rootDir, filePath, startLine = 1, endLine }) {
     totalLines,
     hasMore: clampedEnd < totalLines,
     capped,
-    content: numbered.join('\n'),
+    content: numberCheck.join('\n'),
+  };
+}
+
+function readProjectFileFull({ rootDir, filePath }) {
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const targetCheck = resolveScopedPath(rootCheck.root, filePath);
+  if (!targetCheck.ok) return targetCheck;
+
+  const stat = fs.statSync(targetCheck.targetPath);
+  if (!stat.isFile()) {
+    return { ok: false, error: `'${targetCheck.relPath}' is not a regular file.` };
+  }
+  if (stat.size > 256 * 1024) {
+    return {
+      ok: false,
+      error: `File '${targetCheck.relPath}' exceeds 256 KB preview limit (${stat.size} bytes). Use read_file_lines for bounded ranges.`,
+    };
+  }
+  const buf = fs.readFileSync(targetCheck.targetPath);
+  if (buf.includes(0)) {
+    return { ok: false, error: `File '${targetCheck.relPath}' appears to be binary.` };
+  }
+  const content = buf.toString('utf8');
+  const lines = content === '' ? 0 : content.split(/\r?\n/).length;
+  return {
+    ok: true,
+    path: targetCheck.relPath,
+    content,
+    lines,
+    sizeBytes: stat.size,
   };
 }
 
@@ -678,6 +710,7 @@ module.exports = {
   resolveScopedPath,
   listProjectFiles,
   readProjectFileLines,
+  readProjectFileFull,
   searchInProjectFiles,
   writeProjectFile,
   runProjectCheck,

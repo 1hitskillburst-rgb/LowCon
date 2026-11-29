@@ -39,8 +39,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   width = LEFT_SIDEBAR_DEFAULT,
   onResizeWidth,
 }) => {
+  const isAgentView = currentTab === 'agent';
+  const chatSessions = sessions.filter((s) => (s.kind ?? 'chat') === 'chat');
+  const agentSessions = sessions.filter((s) => s.kind === 'agent');
+  const visibleSessions = isAgentView ? agentSessions : chatSessions;
+
   const navItems: Array<{ id: NavigationTab; label: string; count?: number }> = [
-    { id: 'chat', label: 'Chat', count: sessions.length },
+    { id: 'chat', label: 'Chat', count: chatSessions.length },
+    { id: 'agent', label: 'Agent', count: agentSessions.length },
     { id: 'models', label: 'Models' },
     { id: 'memory', label: 'Memory' },
     { id: 'settings', label: 'Settings' },
@@ -117,13 +123,13 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       {/* Recent Sessions Section */}
       <div className="mt-6 flex items-center justify-between">
         <span className="text-[11px] font-bold tracking-wider text-[var(--lc-side-mute)]">
-          RECENT SESSIONS
+          {isAgentView ? 'AGENT SESSIONS' : 'RECENT SESSIONS'}
         </span>
         <button
           type="button"
           onClick={onNewSession}
-          aria-label="Start new chat session"
-          title="Start new chat session"
+          aria-label={isAgentView ? 'Start new agent session' : 'Start new chat session'}
+          title={isAgentView ? 'Start new agent session' : 'Start new chat session'}
           className="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--lc-side-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)]"
         >
           <Plus className="h-3.5 w-3.5" />
@@ -131,8 +137,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       </div>
 
       <div className="mt-1.5 flex-1 space-y-1 overflow-y-auto pr-0.5">
-        {sessions.map((session) => {
-          const isActive = session.id === activeSessionId && currentTab === 'chat';
+        {visibleSessions.map((session) => {
+          const sessionKind = session.kind ?? 'chat';
+          const isActive =
+            session.id === activeSessionId &&
+            ((sessionKind === 'agent' && currentTab === 'agent') ||
+              (sessionKind === 'chat' && currentTab === 'chat'));
           const isGeneratingHere = generatingSessionId === session.id;
           return (
             <div
@@ -163,7 +173,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                   />
                 )}
               </button>
-              {sessions.length > 1 && (
+              {visibleSessions.length > 1 && (
                 <button
                   type="button"
                   onClick={() => onDeleteSession(session.id)}

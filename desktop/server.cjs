@@ -920,6 +920,12 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           endLine: typeof body.endLine === 'number' ? body.endLine : undefined,
         });
         break;
+      case '/api/project/read-file':
+        result = projectTools.readProjectFileFull({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          filePath: typeof body.path === 'string' ? body.path : '',
+        });
+        break;
       case '/api/project/search':
         result = projectTools.searchInProjectFiles({
           rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',

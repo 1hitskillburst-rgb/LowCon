@@ -14,6 +14,7 @@ import {
   FileCode2,
   FilePenLine,
   FileText,
+  FolderOpen,
   Globe,
   Image,
   Paperclip,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import { detectArtifactPreviewKind, type ArtifactPreviewKind } from '../../core/artifactPreview';
 import { getPackedTokens } from '../../core/context';
+import { getBasenameFromPath } from '../../core/projectTree';
 import {
   resolveModelDisplayName,
   resolveModelOrigin,
@@ -240,6 +242,9 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
 };
 
 interface ChatViewProps {
+  mode?: 'chat' | 'agent';
+  projectRootDir?: string;
+  onOpenFolderSidebar?: () => void;
   session: Session;
   models: ModelProfile[];
   activeModelId: string;
@@ -293,6 +298,9 @@ interface ChatViewProps {
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  mode = 'chat',
+  projectRootDir = '',
+  onOpenFolderSidebar,
   session,
   models,
   activeModelId,
@@ -458,9 +466,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-bg)] text-[var(--lc-ink)]">
       {/* Top Header Bar */}
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--lc-line)] bg-[var(--lc-bg)] px-7 py-3">
-        <div className="flex items-center text-[13px]">
-          <span className="text-[var(--lc-mute)]">Workspace /</span>
-          <span className="ml-1 font-semibold text-[var(--lc-ink)]">Chat</span>
+        <div className="flex items-center gap-2 text-[13px]">
+          <div className="flex items-center">
+            <span className="text-[var(--lc-mute)]">Workspace /</span>
+            <span className="ml-1 font-semibold text-[var(--lc-ink)]">
+              {mode === 'agent' ? 'Agent' : 'Chat'}
+            </span>
+          </div>
+          {mode === 'agent' && (
+            <button
+              type="button"
+              data-testid="agent-header-folder-pill"
+              onClick={onOpenFolderSidebar}
+              title={projectRootDir ? `Opened directory: ${projectRootDir}` : 'Open a project directory'}
+              className="inline-flex items-center gap-1.5 rounded-[5px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-panel-ink)] hover:border-[var(--lc-accent)]/50"
+            >
+              <FolderOpen className="h-3 w-3 text-[var(--lc-accent)]" />
+              <span className="max-w-[200px] truncate">
+                {projectRootDir.trim() ? getBasenameFromPath(projectRootDir) : 'Open folder'}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -564,31 +590,86 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Conversation Stream */}
           <div className="mt-7 space-y-6">
             {session.messages.length === 0 ? (
-              <div className="rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-5 py-6 text-[var(--lc-surf-ink)]">
-                <div className="text-[14px] font-semibold text-[var(--lc-surf-ink)]">
-                  Deterministic low-context session ready
+              mode === 'agent' ? (
+                <div
+                  data-testid="agent-empty-state"
+                  className="rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-5 py-6 text-[var(--lc-surf-ink)]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--lc-surf-ink)]">
+                      <Code2 className="h-4 w-4 text-[var(--lc-accent)]" />
+                      <span>Coding Agent workspace ready</span>
+                    </div>
+                    {!projectRootDir.trim() && onOpenFolderSidebar && (
+                      <button
+                        type="button"
+                        data-testid="agent-empty-open-folder"
+                        onClick={onOpenFolderSidebar}
+                        className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--lc-accent)] px-3 py-1 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span>Open Directory</span>
+                      </button>
+                    )}
+                  </div>
+                  <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--lc-surf-ink2)]">
+                    {projectRootDir.trim() ? (
+                      <>
+                        Scoped strictly to{' '}
+                        <span className="font-mono text-[12.5px] font-semibold text-[var(--lc-surf-ink)]">
+                          {projectRootDir}
+                        </span>
+                        . Browse the directory sidebar to preview or attach files; every disk write
+                        and test command requires your explicit Allow click.
+                      </>
+                    ) : (
+                      'Open a project directory in the right sidebar to browse files, inspect code lines, apply confirmed writes, and run tests.'
+                    )}
+                  </p>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {[
+                      'Explore the project folder structure and summarize key modules',
+                      'Search for potential bugs or missing edge-case tests in this codebase',
+                      'Implement a new module and verify it with run_check',
+                    ].map((promptSample) => (
+                      <button
+                        key={promptSample}
+                        type="button"
+                        onClick={() => onComposerTextChange(promptSample)}
+                        className="rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-bg)] px-3 py-1.5 text-left text-[12.5px] text-[var(--lc-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                      >
+                        {promptSample}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--lc-surf-ink2)]">
-                  Every turn computes prompt tokens, reserves reply space and safety margin first,
-                  injects pinned project rules unconditionally, and never silently clips your
-                  message.
-                </p>
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {[
-                    'Why does my smaller model lose earlier constraints in long chats?',
-                    'Explain how local memory scoring and pinned rules work',
-                  ].map((promptSample) => (
-                    <button
-                      key={promptSample}
-                      type="button"
-                      onClick={() => onComposerTextChange(promptSample)}
-                      className="rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-bg)] px-3 py-1.5 text-left text-[12.5px] text-[var(--lc-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
-                    >
-                      {promptSample}
-                    </button>
-                  ))}
+              ) : (
+                <div className="rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-5 py-6 text-[var(--lc-surf-ink)]">
+                  <div className="text-[14px] font-semibold text-[var(--lc-surf-ink)]">
+                    Deterministic low-context session ready
+                  </div>
+                  <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--lc-surf-ink2)]">
+                    Every turn computes prompt tokens, reserves reply space and safety margin first,
+                    injects pinned project rules unconditionally, and never silently clips your
+                    message.
+                  </p>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {[
+                      'Why does my smaller model lose earlier constraints in long chats?',
+                      'Explain how local memory scoring and pinned rules work',
+                    ].map((promptSample) => (
+                      <button
+                        key={promptSample}
+                        type="button"
+                        onClick={() => onComposerTextChange(promptSample)}
+                        className="rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-bg)] px-3 py-1.5 text-left text-[12.5px] text-[var(--lc-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                      >
+                        {promptSample}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )
             ) : (
               session.messages.map((msg) => {
                 const isMsgStreaming =
@@ -1119,7 +1200,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onChange={(e) => onComposerTextChange(e.target.value)}
             onKeyDown={handleKeyDown}
             rows={2}
-            placeholder="Message local model. Nothing leaves this device."
+            placeholder={
+              mode === 'agent'
+                ? 'Describe a coding task, refactor, bug investigation, or test check...'
+                : 'Message local model. Nothing leaves this device.'
+            }
             className="w-full resize-none border-0 bg-transparent text-[14.5px] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none"
           />
 

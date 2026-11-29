@@ -4,21 +4,25 @@ import {
   RIGHT_SIDEBAR_MAX,
   RIGHT_SIDEBAR_MIN,
 } from '../../core/sidebarLayout';
-import type {
-  ContextSegmentKey,
-  MemoryNote,
-  TurnContextBudget,
-  WorkspaceFile,
-} from '../../core/types';
+import type { ContextSegmentKey, MemoryNote, TurnContextBudget, WorkspaceFile } from '../../core/types';
+import { ProjectExplorerPanel } from '../agent/ProjectExplorerPanel';
 import { SidebarResizeHandle } from '../layout/SidebarToggleIcons';
 import { ContextPanel } from './ContextPanel';
 import { FilesPanel } from './FilesPanel';
 
-export type RightSidebarTab = 'context' | 'files';
+export type RightSidebarTab = 'context' | 'files' | 'explorer';
 
 interface RightSidebarPanelProps {
+  mode?: 'chat' | 'agent';
   activeTab: RightSidebarTab;
   onSelectTab: (tab: RightSidebarTab) => void;
+  // Project explorer props (Agent mode)
+  projectRootDir?: string;
+  projectTreeRefreshSeq?: number;
+  activeExplorerPreviewPath?: string | null;
+  onSetProjectRootDir?: (nextRoot: string) => void;
+  onPreviewProjectFile?: (file: { path: string; content: string }) => void;
+  onAttachProjectFile?: (file: { name: string; content: string }) => void;
   // Context panel props
   budget: TurnContextBudget;
   previewWarning?: string | null;
@@ -44,8 +48,15 @@ interface RightSidebarPanelProps {
 }
 
 export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
+  mode = 'chat',
   activeTab,
   onSelectTab,
+  projectRootDir = '',
+  projectTreeRefreshSeq = 0,
+  activeExplorerPreviewPath = null,
+  onSetProjectRootDir,
+  onPreviewProjectFile,
+  onAttachProjectFile,
   budget,
   previewWarning,
   taskGoal,
@@ -67,9 +78,18 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
   width = RIGHT_SIDEBAR_DEFAULT,
   onResizeWidth,
 }) => {
+  const effectiveTab: RightSidebarTab =
+    mode === 'agent'
+      ? activeTab === 'context'
+        ? 'context'
+        : 'explorer'
+      : activeTab === 'files'
+        ? 'files'
+        : 'context';
+
   return (
     <aside
-      aria-label="Context and local files sidebar"
+      aria-label={mode === 'agent' ? 'Project directory and context sidebar' : 'Context and local files sidebar'}
       style={{ width: `${width}px` }}
       className="relative flex h-full shrink-0 flex-col border-l border-[var(--lc-panel-line)] bg-[var(--lc-panel)] text-[var(--lc-panel-ink)]"
     >
@@ -80,49 +100,93 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
           aria-label="Right sidebar tabs"
           className="grid grid-cols-2 gap-1 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1"
         >
-          <button
-            type="button"
-            role="tab"
-            data-testid="right-tab-context"
-            aria-selected={activeTab === 'context'}
-            onClick={() => onSelectTab('context')}
-            className={`rounded-[6px] px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
-              activeTab === 'context'
-                ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)]'
-                : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
-            }`}
-          >
-            Context
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="right-tab-files"
-            aria-selected={activeTab === 'files'}
-            onClick={() => onSelectTab('files')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
-              activeTab === 'files'
-                ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)]'
-                : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
-            }`}
-          >
-            <span>Files</span>
-            {workspaceFiles.length > 0 && (
-              <span
-                className={`rounded-full px-1.5 py-[1px] text-[10.5px] tabular-nums ${
-                  activeTab === 'files'
-                    ? 'bg-[var(--lc-surf-active-badge-bg)] text-[var(--lc-surf-active-fg)]'
-                    : 'bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink2)]'
+          {mode === 'agent' ? (
+            <>
+              <button
+                type="button"
+                role="tab"
+                data-testid="right-tab-explorer"
+                aria-selected={effectiveTab === 'explorer'}
+                onClick={() => onSelectTab('explorer')}
+                className={`rounded-[6px] px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
+                  effectiveTab === 'explorer'
+                    ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)]'
+                    : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
                 }`}
               >
-                {workspaceFiles.length}
-              </span>
-            )}
-          </button>
+                Directory
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="right-tab-context"
+                aria-selected={effectiveTab === 'context'}
+                onClick={() => onSelectTab('context')}
+                className={`rounded-[6px] px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
+                  effectiveTab === 'context'
+                    ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)]'
+                    : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                }`}
+              >
+                Context
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="tab"
+                data-testid="right-tab-context"
+                aria-selected={effectiveTab === 'context'}
+                onClick={() => onSelectTab('context')}
+                className={`rounded-[6px] px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
+                  effectiveTab === 'context'
+                    ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)]'
+                    : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                }`}
+              >
+                Context
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="right-tab-files"
+                aria-selected={effectiveTab === 'files'}
+                onClick={() => onSelectTab('files')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
+                  effectiveTab === 'files'
+                    ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)]'
+                    : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                }`}
+              >
+                <span>Files</span>
+                {workspaceFiles.length > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-[1px] text-[10.5px] tabular-nums ${
+                      effectiveTab === 'files'
+                        ? 'bg-[var(--lc-surf-active-badge-bg)] text-[var(--lc-surf-active-fg)]'
+                        : 'bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink2)]'
+                    }`}
+                  >
+                    {workspaceFiles.length}
+                  </span>
+                )}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {activeTab === 'files' ? (
+      {effectiveTab === 'explorer' ? (
+        <ProjectExplorerPanel
+          rootDir={projectRootDir}
+          refreshSeq={projectTreeRefreshSeq}
+          activePreviewPath={activeExplorerPreviewPath}
+          onSetRootDir={onSetProjectRootDir ?? (() => {})}
+          onPreviewProjectFile={onPreviewProjectFile ?? (() => {})}
+          onAttachProjectFile={onAttachProjectFile}
+        />
+      ) : effectiveTab === 'files' ? (
         <FilesPanel
           files={workspaceFiles}
           allowAiFileEdits={allowAiFileEdits}

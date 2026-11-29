@@ -10,7 +10,11 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createApiApp } from '../server.ts';
 import { ChatView } from '../src/components/chat/ChatView.tsx';
+import { RightSidebarPanel } from '../src/components/chat/RightSidebarPanel.tsx';
+import { SidebarNav } from '../src/components/layout/SidebarNav.tsx';
 import { SettingsView } from '../src/components/views/SettingsView.tsx';
+import { assembleContext, buildTurnContextBudget } from '../src/core/context.ts';
+import { buildProjectTree, filterProjectTree, getBasenameFromPath } from '../src/core/projectTree.ts';
 import {
   buildMcpToolRegistry,
   LIST_FILES_TOOL_NAME,
@@ -423,4 +427,164 @@ test('Opt-in tool selection, argument parsers, SettingsView panels, and ChatView
   assert.match(chatHtml, /data-testid="approve-tool-action"/);
   assert.match(chatHtml, /data-testid="deny-tool-action"/);
   assert.match(chatHtml, /rustc --test recursive_linked_list\.rs/);
+});
+
+test('Agent tab renders Agent nav under Chat, dedicated directory explorer sidebar, and coding mode UI', () => {
+  const ws = createDefaultWorkspace();
+  const agentSettings = {
+    ...ws.settings,
+    projectTools: {
+      enabled: false,
+      rootDir: 'C:\\Work\\sample-rust',
+      runCheckEnabled: false,
+    },
+  };
+
+  // In agent mode, scoped folder tools and run_check activate when rootDir is open even before general Chat opt-in
+  const agentTools = selectOptInLocalAndMcpTools(agentSettings, 'agent').definitions.map(
+    (d) => d.function.name,
+  );
+  assert.ok(agentTools.includes(LIST_FILES_TOOL_NAME));
+  assert.ok(agentTools.includes(WRITE_PROJECT_FILE_TOOL_NAME));
+  assert.ok(agentTools.includes(RUN_CHECK_TOOL_NAME));
+
+  // Tree builder & filter
+  const tree = buildProjectTree([
+    { path: 'src', type: 'dir' },
+    { path: 'src/lib.rs', type: 'file', sizeBytes: 420 },
+    { path: 'Cargo.toml', type: 'file', sizeBytes: 95 },
+  ]);
+  assert.equal(tree[0].name, 'src');
+  assert.equal(tree[0].type, 'dir');
+  assert.equal(tree[1].name, 'Cargo.toml');
+  assert.equal(getBasenameFromPath('C:\\Work\\sample-rust\\'), 'sample-rust');
+
+  const filtered = filterProjectTree(tree, 'lib.rs');
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].children[0].name, 'lib.rs');
+
+  // SidebarNav places Agent directly under Chat and separates Agent sessions
+  const navHtml = renderToStaticMarkup(
+    React.createElement(SidebarNav, {
+      currentTab: 'agent',
+      onSelectTab: () => {},
+      sessions: [
+        ...ws.sessions,
+        {
+          id: 'agent_1',
+          kind: 'agent',
+          title: 'Refactor parser',
+          subtitle: 'Agent',
+          createdAt: 1,
+          updatedAt: 1,
+          messages: [],
+        },
+      ],
+      activeSessionId: 'agent_1',
+      generatingSessionId: null,
+      onSelectSession: () => {},
+      onNewSession: () => {},
+      onDeleteSession: () => {},
+    }),
+  );
+  const chatIdx = navHtml.indexOf('>Chat<');
+  const agentIdx = navHtml.indexOf('>Agent<');
+  const modelsIdx = navHtml.indexOf('>Models<');
+  assert.ok(chatIdx !== -1 && agentIdx > chatIdx && modelsIdx > agentIdx);
+  assert.ok(navHtml.includes('AGENT SESSIONS'));
+  assert.ok(navHtml.includes('Refactor parser'));
+
+  // ChatView in agent mode shows Workspace / Agent + opened directory pill + Agent empty state
+  const agentEmptySession = {
+    ...ws.sessions[0],
+    id: 'agent_1',
+    kind: 'agent' as const,
+    messages: [],
+  };
+  const agentViewHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      mode: 'agent',
+      projectRootDir: 'C:\\Work\\sample-rust',
+      onOpenFolderSidebar: () => {},
+      session: agentEmptySession,
+      models: ws.models,
+      activeModelId: ws.activeModelId,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      onChangeEffortLevel: () => {},
+      backendLabel: 'Offline Mock',
+      workerStatus: { state: 'loaded', modelId: ws.models[0].id, modelName: ws.models[0].name, backend: 'mock', contextLimit: 8192 },
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFile: null,
+      onAttachFile: () => {},
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      isGenerating: false,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onNewSession: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+    }),
+  );
+  assert.match(agentViewHtml, />Agent</);
+  assert.match(agentViewHtml, /data-testid="agent-header-folder-pill"[^>]*>.*sample-rust/);
+  assert.match(agentViewHtml, /data-testid="agent-empty-state"/);
+
+  // RightSidebarPanel in agent mode switches Files tab to Directory Explorer sidebar
+  const assembled = assembleContext(
+    {
+      coreInstruction: 'Agent',
+      pinnedFacts: [],
+      retrievedMemories: [],
+      summaries: [],
+      conversationTurns: [],
+      currentUserMessage: '',
+    },
+    {
+      modelContextLimit: 8192,
+      outputReservePct: 20,
+      safetyMarginPct: 5,
+      templateType: 'ChatML',
+      allowEmptyUserMessage: true,
+    },
+  );
+  assert.equal(assembled.ok, true);
+  if (!assembled.ok) return;
+
+  const explorerHtml = renderToStaticMarkup(
+    React.createElement(RightSidebarPanel, {
+      mode: 'agent',
+      activeTab: 'explorer',
+      onSelectTab: () => {},
+      projectRootDir: 'C:\\Work\\sample-rust',
+      budget: buildTurnContextBudget(assembled.inspection),
+      onUpdateTaskGoal: () => {},
+      memoryNotes: [],
+      includedMemoryIds: [],
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onOpenPromptInspector: () => {},
+      workspaceFiles: [],
+      allowAiFileEdits: true,
+      onUploadWorkspaceFiles: () => {},
+      onToggleWorkspaceFileLock: () => {},
+      onDeleteWorkspaceFile: () => {},
+      onPreviewWorkspaceFile: () => {},
+    }),
+  );
+  assert.match(explorerHtml, /data-testid="right-tab-explorer"/);
+  assert.match(explorerHtml, /data-testid="project-explorer-panel"/);
+  assert.match(explorerHtml, /sample-rust/);
 });

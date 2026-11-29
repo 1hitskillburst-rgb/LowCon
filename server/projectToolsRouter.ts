@@ -18,6 +18,7 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     startLine?: number;
     endLine?: number;
   }) => Record<string, unknown>;
+  readProjectFileFull: (params: { rootDir: string; filePath: string }) => Record<string, unknown>;
   searchInProjectFiles: (params: {
     rootDir: string;
     query: string;
@@ -142,6 +143,23 @@ export function createProjectToolsRouter(): Router {
       filePath: body.path,
       startLine: typeof body.startLine === 'number' ? body.startLine : 1,
       endLine: typeof body.endLine === 'number' ? body.endLine : undefined,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/read-file', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.path !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and path strings are required.' });
+      return;
+    }
+    const result = projectTools.readProjectFileFull({
+      rootDir: body.rootDir,
+      filePath: body.path,
     });
     if (!result.ok) {
       res.status(statusFromProjectError(String(result.error ?? ''))).json(result);

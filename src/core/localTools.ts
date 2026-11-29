@@ -183,13 +183,16 @@ export function buildMcpToolRegistry(mcpServers: McpServerConfig[] = []): {
 
 export function selectOptInLocalAndMcpTools(
   settings: Pick<AppSettings, 'projectTools' | 'mcpServers'>,
+  sessionKind: 'chat' | 'agent' = 'chat',
 ): {
   definitions: ToolDefinition[];
   mcpLookup: Map<string, RegisteredMcpTool>;
 } {
   const definitions: ToolDefinition[] = [];
   const project = settings.projectTools;
-  const hasScopedFolder = Boolean(project?.enabled && project.rootDir.trim());
+  const hasRootDir = Boolean(project?.rootDir?.trim());
+  const hasScopedFolder =
+    sessionKind === 'agent' ? hasRootDir : Boolean(project?.enabled && hasRootDir);
 
   if (hasScopedFolder) {
     definitions.push(
@@ -199,7 +202,7 @@ export function selectOptInLocalAndMcpTools(
       WRITE_PROJECT_FILE_TOOL_DEFINITION,
     );
   }
-  if (project?.runCheckEnabled) {
+  if (sessionKind === 'agent' || project?.runCheckEnabled) {
     definitions.push(RUN_CHECK_TOOL_DEFINITION);
   }
 
@@ -212,10 +215,11 @@ export function buildLocalToolsPolicySection(
   projectTools: ProjectToolsSettings | undefined,
   mcpEntries: RegisteredMcpTool[],
   hasRunCheck: boolean,
+  hasScopedFolderTools = Boolean(projectTools?.enabled && projectTools?.rootDir?.trim()),
 ): string {
   const sections: string[] = [];
 
-  if (projectTools?.enabled && projectTools.rootDir.trim()) {
+  if (hasScopedFolderTools && projectTools?.rootDir?.trim()) {
     sections.push(
       `[Scoped Local Project Folder]
 Root folder: ${projectTools.rootDir.trim()}
@@ -356,6 +360,17 @@ export async function readProjectFileLinesApi(params: {
     content?: string;
     error?: string;
   }>('/api/project/read-lines', params);
+}
+
+export async function readProjectFileFullApi(params: { rootDir: string; path: string }) {
+  return postJsonApi<{
+    ok: boolean;
+    path?: string;
+    content?: string;
+    lines?: number;
+    sizeBytes?: number;
+    error?: string;
+  }>('/api/project/read-file', params);
 }
 
 export async function searchInProjectFilesApi(params: {

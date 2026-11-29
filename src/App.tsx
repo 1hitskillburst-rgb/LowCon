@@ -134,6 +134,7 @@ import {
   type PersistedWorkspace,
   type PromptInspection,
   type Session,
+  type SessionKind,
   type ToolCallRecord,
   type ToolDefinition,
   type WorkerStatus,
@@ -145,12 +146,18 @@ const MAX_TOOL_ROUNDS = 8;
 const CORE_SYSTEM_INSTRUCTION =
   'You are LowCon, a private, deterministic assistant running on this device. Respect all pinned project rules, cite local memory when relevant, and keep responses accurate and concise.';
 
+const AGENT_CORE_SYSTEM_INSTRUCTION =
+  'You are LowCon Agent, a coding assistant operating strictly inside the opened local project directory. Inspect directory layout and file contents (list_files, search_in_files, read_file_lines) before modifying files; propose disk writes via write_project_file (which requires per-write user confirmation) and verify code changes using run_check when tests or builds apply. Keep responses concise and grounded in exact observed paths, lines, and command outputs.';
+
 export function buildEffectiveCoreInstruction(
   settings: AppSettings,
   activeTools: ToolDefinition[],
   workspaceFiles: WorkspaceFile[] = [],
+  sessionKind: SessionKind = 'chat',
 ): string {
-  const parts: string[] = [CORE_SYSTEM_INSTRUCTION];
+  const parts: string[] = [
+    sessionKind === 'agent' ? AGENT_CORE_SYSTEM_INSTRUCTION : CORE_SYSTEM_INSTRUCTION,
+  ];
   const username = settings.userProfile?.username?.trim();
   if (username) {
     parts.push(
@@ -168,9 +175,10 @@ export function buildEffectiveCoreInstruction(
     activeToolNames.has(e.functionName),
   );
   const localPolicy = buildLocalToolsPolicySection(
-    activeToolNames.has(LIST_FILES_TOOL_NAME) ? settings.projectTools : undefined,
+    settings.projectTools,
     activeMcpEntries,
     activeToolNames.has(RUN_CHECK_TOOL_NAME),
+    activeToolNames.has(LIST_FILES_TOOL_NAME),
   );
   if (localPolicy) parts.push(localPolicy);
   const filesCatalog = formatWorkspaceFilesCatalogForPrompt(
@@ -291,6 +299,7 @@ function buildLivePreviewInspection(
   const hasAttachments =
     Boolean(attachedFile) || Boolean(session?.messages.some((m) => (m.attachedFiles?.length ?? 0) > 0));
   const hasGeneratedFiles = Boolean(session?.messages.some((m) => (m.generatedFiles?.length ?? 0) > 0));
+  const sessionKind: SessionKind = session?.kind ?? 'chat';
   const baseSelectedTools = selectToolsForPromptBudget(effectiveLimit, {
     hasAttachments,
     hasGeneratedFiles,
@@ -299,11 +308,16 @@ function buildLivePreviewInspection(
     allowAiFileEdits: settings.allowAiFileEdits,
   });
   const optInSelectedTools =
-    effectiveLimit >= 1536 ? selectOptInLocalAndMcpTools(settings).definitions : [];
+    effectiveLimit >= 1536 ? selectOptInLocalAndMcpTools(settings, sessionKind).definitions : [];
   const selectedTools = [...baseSelectedTools, ...optInSelectedTools];
 
   const candidates: AssemblyCandidates = {
-    coreInstruction: buildEffectiveCoreInstruction(settings, selectedTools, workspaceFiles),
+    coreInstruction: buildEffectiveCoreInstruction(
+      settings,
+      selectedTools,
+      workspaceFiles,
+      sessionKind,
+    ),
     currentUserMessage: previewUserMsg,
     pinnedFacts: pinnedNotes.map((n) => ({
       id: n.id,
@@ -450,7 +464,9 @@ export const App: React.FC = () => {
     file: GeneratedFileArtifact;
     sessionId: string;
     workspaceFileId?: string;
+    explorerPath?: string;
   } | null>(null);
+  const [agentTreeRefreshSeq, setAgentTreeRefreshSeq] = useState(0);
   const [lastTurnInspection, setLastTurnInspection] = useState<PromptInspection | null>(null);
   const [workerStatus, setWorkerStatus] = useState<WorkerStatus>({ state: 'unloaded' });
   const [generatingSessionId, setGeneratingSessionId] = useState<string | null>(null);
@@ -539,11 +555,26 @@ export const App: React.FC = () => {
     [workspace.models, workspace.activeModelId],
   );
 
-  const activeSession = useMemo(
+  const activeChatSession = useMemo(
     () =>
-      workspace.sessions.find((s) => s.id === workspace.activeSessionId) ?? workspace.sessions[0],
+      workspace.sessions.find(
+        (s) => s.id === workspace.activeSessionId && (s.kind ?? 'chat') === 'chat',
+      ) ??
+      workspace.sessions.find((s) => (s.kind ?? 'chat') === 'chat') ??
+      workspace.sessions[0],
     [workspace.sessions, workspace.activeSessionId],
   );
+
+  const activeAgentSession = useMemo(
+    () =>
+      workspace.sessions.find(
+        (s) => s.id === workspace.activeAgentSessionId && s.kind === 'agent',
+      ) ?? workspace.sessions.find((s) => s.kind === 'agent'),
+    [workspace.sessions, workspace.activeAgentSessionId],
+  );
+
+  const activeSession =
+    currentTab === 'agent' ? (activeAgentSession ?? activeChatSession) : activeChatSession;
 
   useEffect(() => {
     if (vaultLocked || !activeModel || !controllerRef.current || manuallyUnloadedRef.current) return;
@@ -737,13 +768,17 @@ export const App: React.FC = () => {
     [triggerLmStudioUnloadAll],
   );
 
-  const handleNewSession = useCallback(() => {
+  const createSessionForMode = useCallback((kind: SessionKind) => {
     const now = Date.now();
     const id = createUuid();
     const newSession: Session = {
       id,
-      title: 'New local session',
-      subtitle: 'Clean context window. History and memory stay strictly on this device.',
+      kind,
+      title: kind === 'agent' ? 'New agent task' : 'New local session',
+      subtitle:
+        kind === 'agent'
+          ? 'Coding agent workspace with scoped directory explorer, confirmed writes, and check runner.'
+          : 'Clean context window. History and memory stay strictly on this device.',
       createdAt: now,
       updatedAt: now,
       messages: [],
@@ -753,19 +788,70 @@ export const App: React.FC = () => {
     setWorkspace((prev) => ({
       ...prev,
       sessions: [newSession, ...prev.sessions],
-      activeSessionId: id,
+      ...(kind === 'agent' ? { activeAgentSessionId: id } : { activeSessionId: id }),
     }));
-    setCurrentTab('chat');
+    setCurrentTab(kind);
+    if (kind === 'agent') {
+      setRightSidebarTab('explorer');
+    }
+  }, []);
+
+  const handleNewSession = useCallback(() => {
+    createSessionForMode(currentTab === 'agent' ? 'agent' : 'chat');
+  }, [createSessionForMode, currentTab]);
+
+  const handleSelectTab = useCallback((tab: NavigationTab) => {
+    setLastTurnInspection(null);
+    setCurrentTab(tab);
+    if (tab === 'agent') {
+      setRightSidebarTab('explorer');
+      setWorkspace((prev) => {
+        const existingAgent =
+          prev.sessions.find((s) => s.id === prev.activeAgentSessionId && s.kind === 'agent') ??
+          prev.sessions.find((s) => s.kind === 'agent');
+        if (existingAgent) {
+          return existingAgent.id === prev.activeAgentSessionId
+            ? prev
+            : { ...prev, activeAgentSessionId: existingAgent.id };
+        }
+        const now = Date.now();
+        const id = createUuid();
+        const starter: Session = {
+          id,
+          kind: 'agent',
+          title: 'New agent task',
+          subtitle:
+            'Coding agent workspace with scoped directory explorer, confirmed writes, and check runner.',
+          createdAt: now,
+          updatedAt: now,
+          messages: [],
+        };
+        return {
+          ...prev,
+          sessions: [starter, ...prev.sessions],
+          activeAgentSessionId: id,
+        };
+      });
+    } else if (tab === 'chat') {
+      setRightSidebarTab((prev) => (prev === 'explorer' ? 'context' : prev));
+    }
   }, []);
 
   const handleSelectSession = useCallback((sessionId: string) => {
     setLastTurnInspection(null);
     setPreviewFile((curr) => (curr && curr.sessionId === sessionId ? curr : null));
+    const target = workspaceRef.current.sessions.find((s) => s.id === sessionId);
+    const kind: SessionKind = target?.kind ?? 'chat';
     setWorkspace((prev) => ({
       ...prev,
-      activeSessionId: sessionId,
+      ...(kind === 'agent' ? { activeAgentSessionId: sessionId } : { activeSessionId: sessionId }),
     }));
-    setCurrentTab('chat');
+    setCurrentTab(kind);
+    if (kind === 'agent') {
+      setRightSidebarTab('explorer');
+    } else {
+      setRightSidebarTab((prev) => (prev === 'explorer' ? 'context' : prev));
+    }
   }, []);
 
   const handleDeleteSession = useCallback((sessionId: string) => {
@@ -773,10 +859,26 @@ export const App: React.FC = () => {
     setPreviewFile((curr) => (curr && curr.sessionId === sessionId ? null : curr));
     setQueuedRequest((curr) => (curr && curr.sessionId === sessionId ? null : curr));
     setWorkspace((prev) => {
+      const target = prev.sessions.find((s) => s.id === sessionId);
+      const kind: SessionKind = target?.kind ?? 'chat';
+      const sameKindRemaining = prev.sessions.filter(
+        (s) => s.id !== sessionId && (s.kind ?? 'chat') === kind,
+      );
+      if (sameKindRemaining.length === 0) return prev;
       const remaining = prev.sessions.filter((s) => s.id !== sessionId);
-      if (remaining.length === 0) return prev;
+      if (kind === 'agent') {
+        const nextAgent =
+          prev.activeAgentSessionId === sessionId
+            ? sameKindRemaining[0].id
+            : prev.activeAgentSessionId;
+        return {
+          ...prev,
+          sessions: remaining,
+          activeAgentSessionId: nextAgent,
+        };
+      }
       const nextActive =
-        prev.activeSessionId === sessionId ? remaining[0].id : prev.activeSessionId;
+        prev.activeSessionId === sessionId ? sameKindRemaining[0].id : prev.activeSessionId;
       return {
         ...prev,
         sessions: remaining,
@@ -912,9 +1014,10 @@ export const App: React.FC = () => {
         ),
         allowAiFileEdits: currentWs.settings.allowAiFileEdits,
       });
+      const sessionKind: SessionKind = targetSession.kind ?? 'chat';
       const optInLocal =
         effectiveLimit >= 1536
-          ? selectOptInLocalAndMcpTools(currentWs.settings)
+          ? selectOptInLocalAndMcpTools(currentWs.settings, sessionKind)
           : { definitions: [], mcpLookup: new Map() };
       const selectedTools = [...baseSelectedTools, ...optInLocal.definitions];
       const optInMcpLookup = optInLocal.mcpLookup;
@@ -937,6 +1040,7 @@ export const App: React.FC = () => {
           currentWs.settings,
           selectedTools,
           turnWorkspaceFiles,
+          sessionKind,
         ),
         pinnedFacts: pinnedNotes.map((n) => ({
           id: n.id,
@@ -1069,7 +1173,9 @@ export const App: React.FC = () => {
             const baseMsgs = idx >= 0 ? s.messages.slice(0, idx) : s.messages;
             const shouldRename =
               baseMsgs.length === 0 &&
-              (s.title === 'New local session' || s.title === 'Context strategy / 8K model');
+              (s.title === 'New local session' ||
+                s.title === 'New agent task' ||
+                s.title === 'Context strategy / 8K model');
             return {
               ...s,
               title: shouldRename
@@ -2250,14 +2356,17 @@ export const App: React.FC = () => {
           });
         } else if (tc.function.name === LIST_FILES_TOOL_NAME) {
           const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
           const args = parseToolArgumentsJson(tc.function.arguments);
           let toolJson: string;
-          if (!projectCfg?.enabled || !projectCfg.rootDir.trim()) {
+          if (!folderToolsActive || !projectCfg) {
             toolJson = JSON.stringify({
               status: 'error',
-              error: 'Scoped local project folder tools are not enabled in Settings.',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
             });
-            toolActivityLabels.push('Failed list_files: folder tools disabled');
+            toolActivityLabels.push('Failed list_files: no folder opened');
           } else {
             try {
               const res = await listProjectFilesApi({
@@ -2288,6 +2397,9 @@ export const App: React.FC = () => {
           });
         } else if (tc.function.name === READ_FILE_LINES_TOOL_NAME) {
           const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
           const args = parseToolArgumentsJson(tc.function.arguments);
           const relPath =
             typeof args?.path === 'string'
@@ -2296,12 +2408,12 @@ export const App: React.FC = () => {
                 ? args.filename
                 : '';
           let toolJson: string;
-          if (!projectCfg?.enabled || !projectCfg.rootDir.trim()) {
+          if (!folderToolsActive || !projectCfg) {
             toolJson = JSON.stringify({
               status: 'error',
-              error: 'Scoped local project folder tools are not enabled in Settings.',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
             });
-            toolActivityLabels.push('Failed read_file_lines: folder tools disabled');
+            toolActivityLabels.push('Failed read_file_lines: no folder opened');
           } else {
             try {
               const res = await readProjectFileLinesApi({
@@ -2332,15 +2444,18 @@ export const App: React.FC = () => {
           });
         } else if (tc.function.name === SEARCH_IN_FILES_TOOL_NAME) {
           const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
           const args = parseToolArgumentsJson(tc.function.arguments);
           const query = typeof args?.query === 'string' ? args.query : '';
           let toolJson: string;
-          if (!projectCfg?.enabled || !projectCfg.rootDir.trim()) {
+          if (!folderToolsActive || !projectCfg) {
             toolJson = JSON.stringify({
               status: 'error',
-              error: 'Scoped local project folder tools are not enabled in Settings.',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
             });
-            toolActivityLabels.push('Failed search_in_files: folder tools disabled');
+            toolActivityLabels.push('Failed search_in_files: no folder opened');
           } else {
             try {
               const res = await searchInProjectFilesApi({
@@ -2373,15 +2488,18 @@ export const App: React.FC = () => {
           });
         } else if (tc.function.name === WRITE_PROJECT_FILE_TOOL_NAME) {
           const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
           const parsedWrite = parseWriteProjectFileArgs(tc.function.arguments);
           let toolJson: string;
           let writtenPath = '';
-          if (!projectCfg?.enabled || !projectCfg.rootDir.trim()) {
+          if (!folderToolsActive || !projectCfg) {
             toolJson = JSON.stringify({
               status: 'error',
-              error: 'Scoped local project folder tools are not enabled in Settings.',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
             });
-            toolActivityLabels.push('Failed write_project_file: folder tools disabled');
+            toolActivityLabels.push('Failed write_project_file: no folder opened');
           } else if (!parsedWrite.ok) {
             toolJson = JSON.stringify({ status: 'error', error: parsedWrite.error });
             toolActivityLabels.push(`Failed write_project_file: ${parsedWrite.error}`);
@@ -2419,6 +2537,7 @@ export const App: React.FC = () => {
                 });
                 toolJson = JSON.stringify(res);
                 if (res.ok) {
+                  setAgentTreeRefreshSeq((n) => n + 1);
                   toolActivityLabels.push(`Wrote ${res.path} (${res.action})`);
                   logger.info('files', `Tool write_project_file ${res.action} ${res.path}`);
                 } else {
@@ -2450,9 +2569,10 @@ export const App: React.FC = () => {
           });
         } else if (tc.function.name === RUN_CHECK_TOOL_NAME) {
           const projectCfg = workspaceRef.current.settings.projectTools;
+          const runCheckAllowed = sessionKind === 'agent' || Boolean(projectCfg?.runCheckEnabled);
           const parsedCheck = parseRunCheckArgs(tc.function.arguments);
           let toolJson: string;
-          if (!projectCfg?.runCheckEnabled) {
+          if (!runCheckAllowed) {
             toolJson = JSON.stringify({
               status: 'error',
               error: 'Command / Test Runner (run_check) is disabled in Settings.',
@@ -2462,7 +2582,11 @@ export const App: React.FC = () => {
             toolJson = JSON.stringify({ status: 'error', error: parsedCheck.error });
             toolActivityLabels.push(`Failed run_check: ${parsedCheck.error}`);
           } else {
-            const targetRoot = projectCfg.enabled ? projectCfg.rootDir.trim() : '';
+            const targetRoot =
+              projectCfg?.rootDir?.trim() &&
+              (sessionKind === 'agent' || projectCfg.enabled)
+                ? projectCfg.rootDir.trim()
+                : '';
             const sessionFiles = targetRoot
               ? []
               : [
@@ -3193,9 +3317,9 @@ export const App: React.FC = () => {
       {sidebarLayout.leftOpen && (
         <SidebarNav
           currentTab={currentTab}
-          onSelectTab={setCurrentTab}
+          onSelectTab={handleSelectTab}
           sessions={workspace.sessions}
-          activeSessionId={workspace.activeSessionId}
+          activeSessionId={activeSession?.id ?? workspace.activeSessionId}
           generatingSessionId={generatingSessionId}
           onSelectSession={handleSelectSession}
           onNewSession={handleNewSession}
@@ -3231,9 +3355,16 @@ export const App: React.FC = () => {
         )}
 
         <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          {currentTab === 'chat' && activeSession && (
+          {(currentTab === 'chat' || currentTab === 'agent') && activeSession && (
             <>
               <ChatView
+                mode={currentTab === 'agent' ? 'agent' : 'chat'}
+                projectRootDir={workspace.settings.projectTools?.rootDir ?? ''}
+                onOpenFolderSidebar={() => {
+                  setPreviewFile(null);
+                  setRightSidebarTab('explorer');
+                  setSidebarLayout((prev) => ({ ...prev, rightOpen: true }));
+                }}
                 session={activeSession}
                 models={workspace.models}
                 activeModelId={workspace.activeModelId}
@@ -3356,8 +3487,50 @@ export const App: React.FC = () => {
                 })()
               ) : sidebarLayout.rightOpen ? (
                 <RightSidebarPanel
+                  mode={currentTab === 'agent' ? 'agent' : 'chat'}
                   activeTab={rightSidebarTab}
                   onSelectTab={setRightSidebarTab}
+                  projectRootDir={workspace.settings.projectTools?.rootDir ?? ''}
+                  projectTreeRefreshSeq={agentTreeRefreshSeq}
+                  activeExplorerPreviewPath={
+                    previewFile?.sessionId === activeSession.id
+                      ? previewFile.explorerPath ?? null
+                      : null
+                  }
+                  onSetProjectRootDir={(nextRoot) => {
+                    setLastTurnInspection(null);
+                    setWorkspace((prev) => ({
+                      ...prev,
+                      settings: {
+                        ...prev.settings,
+                        projectTools: {
+                          enabled: prev.settings.projectTools?.enabled ?? false,
+                          runCheckEnabled: prev.settings.projectTools?.runCheckEnabled ?? false,
+                          rootDir: nextRoot,
+                        },
+                      },
+                    }));
+                  }}
+                  onPreviewProjectFile={({ path: relPath, content }) => {
+                    const artifact: GeneratedFileArtifact = {
+                      id: `proj_${relPath}`,
+                      filename: relPath.split('/').pop() || relPath,
+                      title: formatTitleFromFilename(relPath.split('/').pop() || relPath),
+                      language: inferLanguageFromFilename(relPath),
+                      content,
+                      createdAt: Date.now(),
+                    };
+                    setPreviewFile((curr) =>
+                      curr &&
+                      curr.explorerPath === relPath &&
+                      curr.sessionId === activeSession.id
+                        ? null
+                        : { file: artifact, sessionId: activeSession.id, explorerPath: relPath },
+                    );
+                  }}
+                  onAttachProjectFile={(att) => {
+                    setAttachedFile(att);
+                  }}
                   budget={activeTurnBudget}
                   previewWarning={previewWarning}
                   taskGoal={activeSession.taskGoal}

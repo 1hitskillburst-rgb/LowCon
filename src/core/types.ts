@@ -2,7 +2,9 @@ import type { ModelOrigin } from './modelNames';
 
 export type BackendType = 'mock' | 'lm_studio';
 
-export type NavigationTab = 'chat' | 'models' | 'memory' | 'settings' | 'profile';
+export type NavigationTab = 'chat' | 'agent' | 'models' | 'memory' | 'settings' | 'profile';
+
+export type SessionKind = 'chat' | 'agent';
 
 export type MessageRole = 'user' | 'assistant' | 'system';
 
@@ -180,6 +182,7 @@ export interface ChatMessage {
 
 export interface Session {
   id: string;
+  kind?: SessionKind;
   title: string;
   subtitle: string;
   createdAt: number;
@@ -327,6 +330,7 @@ export interface PersistedWorkspace {
   version: number;
   sessions: Session[];
   activeSessionId: string;
+  activeAgentSessionId?: string;
   models: ModelProfile[];
   activeModelId: string;
   memoryNotes: MemoryNote[];
