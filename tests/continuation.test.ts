@@ -6,6 +6,8 @@ import { ChatView } from '../src/components/chat/ChatView.tsx';
 import { SettingsView } from '../src/components/views/SettingsView.tsx';
 import {
   buildContinuationInstruction,
+  buildEmptyReplyFallbackSummary,
+  buildEmptyVisibleAnswerNudge,
   buildThinkingHandoffInstruction,
   computeTurnMaxTokens,
   dedupeContinuationOverlap,
@@ -222,4 +224,29 @@ test('SettingsView renders anti-stopping budget toggles with expected defaults',
   assert.match(html, /aria-checked="true"[^>]*data-testid="toggle-expand-reply-budget"/);
   assert.match(html, /aria-checked="true"[^>]*data-testid="toggle-auto-continue"/);
   assert.match(html, /aria-checked="false"[^>]*data-testid="toggle-thinking-guard"/);
+});
+
+test('buildEmptyVisibleAnswerNudge and buildEmptyReplyFallbackSummary prevent empty replies after tool runs', () => {
+  const nudge = buildEmptyVisibleAnswerNudge(
+    ['Wrote inventory_manager.py (created)'],
+    'Checked requirements and wrote the CLI module.',
+  );
+  assert.match(nudge, /Wrote inventory_manager\.py \(created\)/);
+  assert.match(nudge, /Checked requirements and wrote the CLI module/);
+  assert.match(nudge, /do NOT call any tools/i);
+
+  assert.equal(
+    buildEmptyReplyFallbackSummary(
+      [{ filename: 'inventory_manager.py', isEdited: false }],
+      ['Created inventory_manager.py'],
+    ),
+    'Created `inventory_manager.py`. Open the file card below to preview, copy, or download.',
+  );
+
+  assert.equal(
+    buildEmptyReplyFallbackSummary([], ['Wrote inventory_manager.py (created)']),
+    'Completed: Wrote inventory_manager.py (created).',
+  );
+
+  assert.equal(buildEmptyReplyFallbackSummary([], []), '');
 });

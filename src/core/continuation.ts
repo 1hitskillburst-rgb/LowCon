@@ -1,6 +1,6 @@
 import type { ConversationTurnCandidate } from './context';
 import { safeTruncateChars } from './privacy';
-import type { PromptInspection } from './types';
+import type { GeneratedFileArtifact, PromptInspection } from './types';
 
 export const MAX_AUTO_CONTINUATION_HOPS = 2;
 export const THINKING_GUARD_RATIO = 0.7;
@@ -129,4 +129,44 @@ export function distillOlderToolTurns(
     },
     ...recent,
   ];
+}
+
+/**
+ * Builds a one-shot recovery prompt when a model completes tool calls or finishes
+ * thinking with `stop` / EOS without emitting any visible user-facing text.
+ */
+export function buildEmptyVisibleAnswerNudge(
+  toolActivityLabels: string[],
+  thinkingContent: string,
+): string {
+  const parts: string[] = [];
+  const trimmedThinking = summarizeThinkingForHandoff(thinkingContent, 1000);
+  if (trimmedThinking) {
+    parts.push(`[Prior Reasoning Summary]\n${trimmedThinking}`);
+  }
+  if (toolActivityLabels.length > 0) {
+    parts.push(`[Completed Tool Actions]\n- ${toolActivityLabels.join('\n- ')}`);
+  }
+  parts.push(
+    'You finished running your steps without writing a visible reply to the user. Provide a concise, clear summary of what you created, changed, or verified—do NOT call any tools and do NOT re-open <think>.',
+  );
+  return parts.join('\n\n');
+}
+
+/**
+ * Synthesizes a clean fallback summary if the model still returns empty visible text
+ * after finishing generated files or agent/workspace tool actions.
+ */
+export function buildEmptyReplyFallbackSummary(
+  collectedFiles: Array<Pick<GeneratedFileArtifact, 'filename' | 'isEdited'>>,
+  toolActivityLabels: string[],
+): string {
+  if (collectedFiles.length > 0) {
+    const verb = collectedFiles.every((f) => f.isEdited) ? 'Updated' : 'Created';
+    return `${verb} ${collectedFiles.map((f) => `\`${f.filename}\``).join(', ')}. Open the file card below to preview, copy, or download.`;
+  }
+  if (toolActivityLabels.length > 0) {
+    return `Completed: ${toolActivityLabels.join('; ')}.`;
+  }
+  return '';
 }

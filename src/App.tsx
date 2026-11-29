@@ -20,6 +20,8 @@ import {
 } from './core/context';
 import {
   buildContinuationInstruction,
+  buildEmptyReplyFallbackSummary,
+  buildEmptyVisibleAnswerNudge,
   buildThinkingHandoffInstruction,
   computeTurnMaxTokens,
   dedupeContinuationOverlap,
@@ -1271,11 +1273,8 @@ export const App: React.FC = () => {
           : undefined;
       updateAssistantMessage((m) => {
         const cleaned = m.content.replace(/\n{3,}/g, '\n\n').trim();
-        const fileActionVerb = collectedFiles.every((f) => f.isEdited) ? 'Updated' : 'Created';
         const fallbackSummary =
-          !cleaned && collectedFiles.length > 0
-            ? `${fileActionVerb} ${collectedFiles.map((f) => `\`${f.filename}\``).join(', ')}. Open the file card below to preview, copy, or download.`
-            : cleaned;
+          cleaned || buildEmptyReplyFallbackSummary(collectedFiles, toolActivityLabels);
         return {
           ...m,
           content: fallbackSummary,
@@ -1595,6 +1594,7 @@ export const App: React.FC = () => {
     let accumulatedVisibleText = existingVisibleText;
     let currentTurnThinkingText = existingThinkingText;
     let autoContinuationHops = 0;
+    let didEmptyAnswerNudge = false;
     let currentStepReasoningOverride: 'low' | 'medium' | 'high' | undefined =
       isThinkingHandoffResume ? 'low' : undefined;
     let currentStepOverlapPrefix: string | undefined =
@@ -1753,6 +1753,45 @@ export const App: React.FC = () => {
           logger.warn(
             'chat',
             `Auto-continue context assembly failed (${contAssembly.code}); finalizing current output.`,
+          );
+        }
+
+        // If the model executed tools (or thought silently) and then stopped cleanly with 0 visible text,
+        // issue one final text-only nudge (`toolChoice: 'none'`, low reasoning effort) so the user gets an actual answer.
+        const shouldNudgeEmptyAnswer =
+          !didEmptyAnswerNudge &&
+          autoContinueEnabled &&
+          round < MAX_TOOL_ROUNDS - 1 &&
+          accumulatedVisibleText.trim().length === 0 &&
+          (toolActivityLabels.length > 0 || currentTurnThinkingText.trim().length > 0);
+
+        if (shouldNudgeEmptyAnswer) {
+          didEmptyAnswerNudge = true;
+          forceFinalTextRound = true;
+          currentStepReasoningOverride = 'low';
+          currentStepOverlapPrefix = undefined;
+          logger.info(
+            'chat',
+            `Model stopped (${outcome.stopReason}) with empty visible text after ${toolActivityLabels.length} tool action(s); prompting concise final summary.`,
+          );
+          inTurnToolTurns.push({
+            id: `nudge_answer_${round}_${createUuid().slice(0, 6)}`,
+            role: 'user',
+            content: buildEmptyVisibleAnswerNudge(toolActivityLabels, currentTurnThinkingText),
+          });
+          const nudgeAssembly = assembleWithCompaction(inTurnToolTurns);
+          if (nudgeAssembly.ok) {
+            currentInspection = nudgeAssembly.inspection;
+            setLastTurnInspection(currentInspection);
+            updateAssistantMessage((m) => ({
+              ...m,
+              turnBudget: buildTurnContextBudget(currentInspection),
+            }));
+            continue;
+          }
+          logger.warn(
+            'chat',
+            `Empty-answer summary nudge assembly failed (${nudgeAssembly.code}); falling back to deterministic summary.`,
           );
         }
 
