@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const projectTools = require('./projectTools.cjs');
+const mcpBridge = require('./mcpBridge.cjs');
 
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const DEFAULT_DESKTOP_PORTS = [41735, 41736, 41737, 41738, 41739, 0];
@@ -339,7 +341,7 @@ function validateToolCalls(input) {
 
 function validateTools(input) {
   if (input === undefined) return undefined;
-  if (!Array.isArray(input) || input.length > 32) return null;
+  if (!Array.isArray(input) || input.length > 48) return null;
   const out = [];
   for (const item of input) {
     if (!item || typeof item !== 'object') return null;
@@ -750,6 +752,24 @@ function startDesktopServer(distDir, options = {}) {
       }
       return;
     }
+    if (urlPath === '/api/local-llm/mcp/tools' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        void handleMcpToolsProxy(req, res);
+      }
+      return;
+    }
+    if (urlPath === '/api/local-llm/mcp/call' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        void handleMcpCallProxy(req, res);
+      }
+      return;
+    }
+    if (urlPath.startsWith('/api/project/') && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        void handleProjectToolsRoute(req, res, urlPath);
+      }
+      return;
+    }
     if (urlPath === '/api' || urlPath.startsWith('/api/')) {
       sendJson(res, 404, { error: `API route not found: ${req.method} ${urlPath}` });
       return;
@@ -830,6 +850,124 @@ async function handleUnloadAllProxy(req, res) {
   } catch (err) {
     const status = err instanceof HttpError ? err.statusCode : 500;
     sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+async function handleMcpToolsProxy(req, res) {
+  try {
+    const body = await readJsonBody(req);
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    if (!endpoint) {
+      sendJson(res, 400, { ok: false, error: 'MCP loopback endpoint is required.' });
+      return;
+    }
+    const result = await mcpBridge.listMcpTools(
+      endpoint,
+      typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+    );
+    sendJson(res, result.ok ? 200 : result.statusCode || 502, result);
+  } catch (err) {
+    const status = err instanceof HttpError ? err.statusCode : 500;
+    sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+async function handleMcpCallProxy(req, res) {
+  try {
+    const body = await readJsonBody(req);
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    const toolName = typeof body.toolName === 'string' ? body.toolName.trim() : '';
+    if (!endpoint || !toolName) {
+      sendJson(res, 400, { ok: false, error: 'endpoint and toolName strings are required.' });
+      return;
+    }
+    const result = await mcpBridge.callMcpTool(
+      endpoint,
+      toolName,
+      body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+        ? body.arguments
+        : {},
+      typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+    );
+    sendJson(res, result.ok ? 200 : result.statusCode || 502, result);
+  } catch (err) {
+    const status = err instanceof HttpError ? err.statusCode : 500;
+    sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+async function handleProjectToolsRoute(req, res, urlPath) {
+  try {
+    const body = await readJsonBody(req);
+    let result;
+    switch (urlPath) {
+      case '/api/project/validate':
+        result = projectTools.validateProjectRoot(typeof body.rootDir === 'string' ? body.rootDir : '');
+        break;
+      case '/api/project/list-files':
+        result = projectTools.listProjectFiles({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          subdir: typeof body.subdir === 'string' ? body.subdir : '',
+          maxEntries: typeof body.maxEntries === 'number' ? body.maxEntries : undefined,
+          maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : undefined,
+        });
+        break;
+      case '/api/project/read-lines':
+        result = projectTools.readProjectFileLines({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          filePath: typeof body.path === 'string' ? body.path : '',
+          startLine: typeof body.startLine === 'number' ? body.startLine : 1,
+          endLine: typeof body.endLine === 'number' ? body.endLine : undefined,
+        });
+        break;
+      case '/api/project/search':
+        result = projectTools.searchInProjectFiles({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          query: typeof body.query === 'string' ? body.query : '',
+          subdir: typeof body.subdir === 'string' ? body.subdir : '',
+          filePattern: typeof body.filePattern === 'string' ? body.filePattern : '',
+          caseSensitive: body.caseSensitive === true,
+          maxMatches: typeof body.maxMatches === 'number' ? body.maxMatches : undefined,
+        });
+        break;
+      case '/api/project/write-file':
+        result = projectTools.writeProjectFile({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          filePath: typeof body.path === 'string' ? body.path : '',
+          content: typeof body.content === 'string' ? body.content : '',
+          approved: body.approved === true,
+        });
+        break;
+      case '/api/project/run-check':
+        result = await projectTools.runProjectCheck({
+          command: typeof body.command === 'string' ? body.command : '',
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          sessionFiles: Array.isArray(body.sessionFiles) ? body.sessionFiles : [],
+          approved: body.approved === true,
+          timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+        });
+        break;
+      default:
+        sendJson(res, 404, { error: `API route not found: POST ${urlPath}` });
+        return;
+    }
+
+    if (!result.ok) {
+      const lower = String(result.error || '').toLowerCase();
+      const status =
+        lower.includes('access denied') ||
+        lower.includes('escapes') ||
+        lower.includes('symlink') ||
+        lower.includes('explicit')
+          ? 403
+          : 400;
+      sendJson(res, status, result);
+      return;
+    }
+    sendJson(res, 200, result);
+  } catch (err) {
+    const status = err instanceof HttpError ? err.statusCode : 500;
+    sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 }
 

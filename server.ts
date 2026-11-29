@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLocalLlmProxyRouter, unloadAllLocalModels } from './server/localLlmProxy.ts';
+import { createProjectToolsRouter } from './server/projectToolsRouter.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 3000);
@@ -19,6 +20,7 @@ export function createApiApp(): express.Express {
   });
 
   app.use('/api/local-llm', createLocalLlmProxyRouter());
+  app.use('/api/project', createProjectToolsRouter());
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });

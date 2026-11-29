@@ -1,0 +1,236 @@
+import { createRequire } from 'node:module';
+import { Router, type Request, type Response } from 'express';
+
+const require = createRequire(import.meta.url);
+const projectTools = require('../desktop/projectTools.cjs') as {
+  validateProjectRoot: (
+    rawRoot: string,
+  ) => { ok: true; root: string } | { ok: false; error: string };
+  listProjectFiles: (params: {
+    rootDir: string;
+    subdir?: string;
+    maxEntries?: number;
+    maxDepth?: number;
+  }) => Record<string, unknown>;
+  readProjectFileLines: (params: {
+    rootDir: string;
+    filePath: string;
+    startLine?: number;
+    endLine?: number;
+  }) => Record<string, unknown>;
+  searchInProjectFiles: (params: {
+    rootDir: string;
+    query: string;
+    subdir?: string;
+    filePattern?: string;
+    caseSensitive?: boolean;
+    maxMatches?: number;
+  }) => Record<string, unknown>;
+  writeProjectFile: (params: {
+    rootDir: string;
+    filePath: string;
+    content: string;
+    approved: boolean;
+  }) => Record<string, unknown>;
+  runProjectCheck: (params: {
+    command: string;
+    rootDir?: string;
+    sessionFiles?: Array<{ filename: string; content: string }>;
+    approved: boolean;
+    timeoutMs?: number;
+  }) => Promise<Record<string, unknown>>;
+};
+
+function requireSameOriginJson(req: Request, res: Response): boolean {
+  const fetchSite = String(req.headers['sec-fetch-site'] ?? '').trim().toLowerCase();
+  if (fetchSite === 'cross-site') {
+    res.status(403).json({
+      error: 'LowCon privacy boundary: Cross-site requests to local workspace tools are blocked.',
+    });
+    return false;
+  }
+
+  const originHeader = req.headers.origin;
+  if (typeof originHeader === 'string' && originHeader.trim()) {
+    const hostHeader = String(req.headers.host ?? '').trim().toLowerCase();
+    try {
+      const parsedOrigin = new URL(originHeader);
+      if (!hostHeader || parsedOrigin.host.toLowerCase() !== hostHeader) {
+        res.status(403).json({
+          error: 'LowCon privacy boundary: Cross-origin requests to local workspace tools are blocked.',
+        });
+        return false;
+      }
+    } catch {
+      res.status(403).json({
+        error: 'LowCon privacy boundary: Invalid request Origin header rejected.',
+      });
+      return false;
+    }
+  }
+
+  const contentType = String(req.headers['content-type'] ?? '').trim().toLowerCase();
+  if (!contentType.startsWith('application/json')) {
+    res.status(415).json({ error: 'Unsupported Content-Type: expected application/json.' });
+    return false;
+  }
+  return true;
+}
+
+function getBodyObject(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  return raw as Record<string, unknown>;
+}
+
+function statusFromProjectError(errorMsg: string): number {
+  const lower = errorMsg.toLowerCase();
+  if (lower.includes('access denied') || lower.includes('escapes') || lower.includes('symlink') || lower.includes('explicit')) {
+    return 403;
+  }
+  return 400;
+}
+
+export function createProjectToolsRouter(): Router {
+  const router = Router();
+
+  router.use((req: Request, res: Response, next) => {
+    if (!requireSameOriginJson(req, res)) return;
+    next();
+  });
+
+  router.post('/validate', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir string is required.' });
+      return;
+    }
+    const result = projectTools.validateProjectRoot(body.rootDir);
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/list-files', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir string is required.' });
+      return;
+    }
+    const result = projectTools.listProjectFiles({
+      rootDir: body.rootDir,
+      subdir: typeof body.subdir === 'string' ? body.subdir : '',
+      maxEntries: typeof body.maxEntries === 'number' ? body.maxEntries : undefined,
+      maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : undefined,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/read-lines', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.path !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and path strings are required.' });
+      return;
+    }
+    const result = projectTools.readProjectFileLines({
+      rootDir: body.rootDir,
+      filePath: body.path,
+      startLine: typeof body.startLine === 'number' ? body.startLine : 1,
+      endLine: typeof body.endLine === 'number' ? body.endLine : undefined,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/search', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.query !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and query strings are required.' });
+      return;
+    }
+    const result = projectTools.searchInProjectFiles({
+      rootDir: body.rootDir,
+      query: body.query,
+      subdir: typeof body.subdir === 'string' ? body.subdir : '',
+      filePattern: typeof body.filePattern === 'string' ? body.filePattern : '',
+      caseSensitive: body.caseSensitive === true,
+      maxMatches: typeof body.maxMatches === 'number' ? body.maxMatches : undefined,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/write-file', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (
+      !body ||
+      typeof body.rootDir !== 'string' ||
+      typeof body.path !== 'string' ||
+      typeof body.content !== 'string'
+    ) {
+      res.status(400).json({ ok: false, error: 'rootDir, path, and content strings are required.' });
+      return;
+    }
+    const result = projectTools.writeProjectFile({
+      rootDir: body.rootDir,
+      filePath: body.path,
+      content: body.content,
+      approved: body.approved === true,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/run-check', async (req: Request, res: Response) => {
+    try {
+      const body = getBodyObject(req.body);
+      if (!body || typeof body.command !== 'string') {
+        res.status(400).json({ ok: false, error: 'command string is required.' });
+        return;
+      }
+      const sessionFiles = Array.isArray(body.sessionFiles)
+        ? body.sessionFiles.filter(
+            (f): f is { filename: string; content: string } =>
+              Boolean(f) &&
+              typeof f === 'object' &&
+              typeof (f as { filename?: unknown }).filename === 'string' &&
+              typeof (f as { content?: unknown }).content === 'string',
+          )
+        : [];
+
+      const result = await projectTools.runProjectCheck({
+        command: body.command,
+        rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+        sessionFiles,
+        approved: body.approved === true,
+        timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+      });
+      if (!result.ok) {
+        res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+        return;
+      }
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  return router;
+}

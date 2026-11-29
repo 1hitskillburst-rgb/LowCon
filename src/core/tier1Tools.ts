@@ -426,8 +426,18 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Saving memory note...';
     case SAVE_WORKSPACE_FILE_TOOL_NAME:
       return 'Saving to Files tab...';
+    case 'list_files':
+      return 'Listing project files...';
+    case 'read_file_lines':
+      return 'Reading project file...';
+    case 'search_in_files':
+      return 'Searching project files...';
+    case 'write_project_file':
+      return 'Waiting for write confirmation...';
+    case 'run_check':
+      return 'Waiting for check approval...';
     default:
-      return `Running ${toolName}...`;
+      return toolName.startsWith('mcp_') ? `Running MCP ${toolName}...` : `Running ${toolName}...`;
   }
 }
 

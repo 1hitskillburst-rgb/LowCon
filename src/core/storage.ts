@@ -124,6 +124,12 @@ export function createDefaultSettings(): AppSettings {
       username: '',
       customSystemPrompt: '',
     },
+    projectTools: {
+      enabled: false,
+      rootDir: '',
+      runCheckEnabled: false,
+    },
+    mcpServers: [],
   };
 }
 

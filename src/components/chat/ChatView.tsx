@@ -17,10 +17,12 @@ import {
   Globe,
   Image,
   Paperclip,
+  Plug,
   RotateCcw,
   Search,
   Square,
   Table2,
+  Terminal,
   X,
   Play,
 } from 'lucide-react';
@@ -41,6 +43,7 @@ import type {
   EffortLevel,
   GeneratedFileArtifact,
   ModelProfile,
+  PendingToolApproval,
   Session,
   WorkerStatus,
 } from '../../core/types';
@@ -119,9 +122,27 @@ function renderToolActivityBadge(label: string, idx: number): React.ReactNode {
     icon = <BookOpen className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
   } else if (lower.startsWith('searched memory') || lower.startsWith('searching ')) {
     icon = <Search className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
-  } else if (lower.startsWith('saved note') || lower.startsWith('saving memory') || lower.startsWith('saved to files') || lower.startsWith('updated files') || lower.startsWith('saving to files')) {
+  } else if (
+    lower.startsWith('saved note') ||
+    lower.startsWith('saving memory') ||
+    lower.startsWith('saved to files') ||
+    lower.startsWith('updated files') ||
+    lower.startsWith('saving to files') ||
+    lower.startsWith('wrote ') ||
+    lower.startsWith('check passed')
+  ) {
     icon = <BookmarkPlus className="h-3 w-3 shrink-0 text-[var(--lc-success)]" />;
     tone = 'border-[var(--lc-success)]/30 bg-[var(--lc-success)]/8 text-[var(--lc-success)]';
+  } else if (lower.startsWith('check failed') || lower.startsWith('denied ')) {
+    icon = <AlertCircle className="h-3 w-3 shrink-0" />;
+    tone = 'border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 text-[var(--lc-danger)]';
+  } else if (lower.startsWith('listed ') || lower.startsWith('searched project')) {
+    icon = <Search className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
+  } else if (lower.startsWith('mcp ')) {
+    icon = <Plug className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
+  } else if (lower.startsWith('waiting for ') || lower.startsWith('running check')) {
+    icon = <Terminal className="h-3 w-3 shrink-0 text-[var(--lc-warn)]" />;
+    tone = 'border-[var(--lc-warn)]/35 bg-[var(--lc-warn)]/10 text-[var(--lc-warn)]';
   }
 
   return (
@@ -260,6 +281,8 @@ interface ChatViewProps {
   onSaveArtifactToWorkspaceFiles?: (file: GeneratedFileArtifact) => void;
   onRetryUserMessage?: (messageId: string) => void;
   onContinueMessage?: (messageId: string) => void;
+  pendingToolApproval?: PendingToolApproval | null;
+  onResolveToolApproval?: (decision: 'allow' | 'deny') => void;
   queuedRequest?: {
     rawInput: string;
     attachedFile: { name: string; content: string } | null;
@@ -310,6 +333,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSaveArtifactToWorkspaceFiles,
   onRetryUserMessage,
   onContinueMessage,
+  pendingToolApproval = null,
+  onResolveToolApproval,
   queuedRequest = null,
   hasQueuedRequestAnywhere = false,
   onCancelQueuedRequest,
@@ -952,6 +977,55 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Bottom Composer Card */}
       <div className={`shrink-0 pb-4 pt-2 ${widthLayout.outerPad}`}>
+        {pendingToolApproval && onResolveToolApproval && (
+          <div
+            data-testid="tool-approval-banner"
+            className={`mx-auto mb-2.5 w-full ${widthLayout.innerMax} rounded-[10px] border border-[var(--lc-warn)]/45 bg-[var(--lc-surface)] p-3.5 text-[var(--lc-surf-ink)] shadow-sm`}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                  {pendingToolApproval.kind === 'run_check' ? (
+                    <Terminal className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
+                  ) : pendingToolApproval.kind === 'mcp_tool' ? (
+                    <Plug className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
+                  ) : (
+                    <FilePenLine className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
+                  )}
+                  <span>{pendingToolApproval.summary}</span>
+                </div>
+                <div className="mt-1.5 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--lc-panel-ink)] break-all">
+                  {pendingToolApproval.targetLabel}
+                </div>
+                {pendingToolApproval.detailPreview && (
+                  <pre className="mt-2 max-h-32 overflow-y-auto rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)] px-2.5 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-[var(--lc-ink2)]">
+                    {pendingToolApproval.detailPreview}
+                  </pre>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="deny-tool-action"
+                  onClick={() => onResolveToolApproval('deny')}
+                  className="rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
+                >
+                  Deny
+                </button>
+                <button
+                  type="button"
+                  data-testid="approve-tool-action"
+                  onClick={() => onResolveToolApproval('allow')}
+                  className="rounded-[6px] bg-[var(--lc-accent)] px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+                >
+                  Allow
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div
           data-testid="chat-composer-card"
           className={`mx-auto w-full ${widthLayout.innerMax} rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-4 py-3 text-[var(--lc-surf-ink)] shadow-xs focus-within:border-[var(--lc-accent)]`}

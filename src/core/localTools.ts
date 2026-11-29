@@ -1,0 +1,468 @@
+import { isLocalEndpoint } from './privacy';
+import { parseToolArgumentsJson } from './tools';
+import type {
+  AppSettings,
+  McpServerConfig,
+  McpToolDescriptor,
+  ProjectToolsSettings,
+  ToolDefinition,
+} from './types';
+
+export const LIST_FILES_TOOL_NAME = 'list_files';
+export const READ_FILE_LINES_TOOL_NAME = 'read_file_lines';
+export const SEARCH_IN_FILES_TOOL_NAME = 'search_in_files';
+export const WRITE_PROJECT_FILE_TOOL_NAME = 'write_project_file';
+export const RUN_CHECK_TOOL_NAME = 'run_check';
+
+export const SCOPED_FOLDER_TOOL_NAMES = new Set([
+  LIST_FILES_TOOL_NAME,
+  READ_FILE_LINES_TOOL_NAME,
+  SEARCH_IN_FILES_TOOL_NAME,
+  WRITE_PROJECT_FILE_TOOL_NAME,
+]);
+
+export const LIST_FILES_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: LIST_FILES_TOOL_NAME,
+    description:
+      'List files and subfolders inside the user-selected local project folder (scoped; ignores node_modules/.git/dist/target).',
+    parameters: {
+      type: 'object',
+      properties: {
+        subdir: { type: 'string' },
+        max_entries: { type: 'integer', minimum: 1, maximum: 500 },
+        max_depth: { type: 'integer', minimum: 1, maximum: 8 },
+      },
+      additionalProperties: false,
+    },
+  },
+};
+
+export const READ_FILE_LINES_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: READ_FILE_LINES_TOOL_NAME,
+    description:
+      'Read 1-indexed line ranges (max 120 lines per call) from a file inside the user-selected local project folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        start_line: { type: 'integer', minimum: 1 },
+        end_line: { type: 'integer', minimum: 1 },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export const SEARCH_IN_FILES_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: SEARCH_IN_FILES_TOOL_NAME,
+    description:
+      'Search text across files in the user-selected local project folder. Returns matching relative paths and line numbers.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        subdir: { type: 'string' },
+        file_pattern: { type: 'string' },
+        case_sensitive: { type: 'boolean' },
+        max_matches: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export const WRITE_PROJECT_FILE_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: WRITE_PROJECT_FILE_TOOL_NAME,
+    description:
+      'Create or overwrite a file inside the user-selected local project folder. Requires explicit per-write user confirmation before touching disk.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        content: { type: 'string' },
+      },
+      required: ['path', 'content'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export const RUN_CHECK_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: RUN_CHECK_TOOL_NAME,
+    description:
+      'Run a compiler or test command (e.g. "rustc --test file.rs" or "pytest") after explicit user Allow approval. Returns exit status and truncated stdout/stderr.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        timeout_ms: { type: 'integer', minimum: 1000, maximum: 60000 },
+      },
+      required: ['command'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export interface RegisteredMcpTool {
+  functionName: string;
+  server: McpServerConfig;
+  tool: McpToolDescriptor;
+  definition: ToolDefinition;
+}
+
+function slugifyToolSegment(raw: string): string {
+  const clean = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return clean || 'tool';
+}
+
+export function buildMcpToolRegistry(mcpServers: McpServerConfig[] = []): {
+  definitions: ToolDefinition[];
+  entries: RegisteredMcpTool[];
+  lookup: Map<string, RegisteredMcpTool>;
+} {
+  const definitions: ToolDefinition[] = [];
+  const entries: RegisteredMcpTool[] = [];
+  const lookup = new Map<string, RegisteredMcpTool>();
+
+  for (const server of mcpServers) {
+    if (!server.enabled || !isLocalEndpoint(server.endpoint)) continue;
+    const serverSlug = slugifyToolSegment(server.name).slice(0, 18);
+    for (const tool of server.tools ?? []) {
+      const toolSlug = slugifyToolSegment(tool.name).slice(0, 32);
+      let fnName = `mcp_${serverSlug}_${toolSlug}`.slice(0, 60);
+      let suffix = 2;
+      while (lookup.has(fnName)) {
+        fnName = `mcp_${serverSlug}_${toolSlug}_${suffix++}`.slice(0, 60);
+      }
+
+      const rawSchema =
+        tool.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema)
+          ? tool.inputSchema
+          : { type: 'object', properties: {} };
+
+      const definition: ToolDefinition = {
+        type: 'function',
+        function: {
+          name: fnName,
+          description: `[MCP: ${server.name}] ${tool.description || tool.name}`.slice(0, 240),
+          parameters: rawSchema,
+        },
+      };
+      const entry: RegisteredMcpTool = {
+        functionName: fnName,
+        server,
+        tool,
+        definition,
+      };
+      definitions.push(definition);
+      entries.push(entry);
+      lookup.set(fnName, entry);
+      if (definitions.length >= 16) {
+        return { definitions, entries, lookup };
+      }
+    }
+  }
+
+  return { definitions, entries, lookup };
+}
+
+export function selectOptInLocalAndMcpTools(
+  settings: Pick<AppSettings, 'projectTools' | 'mcpServers'>,
+): {
+  definitions: ToolDefinition[];
+  mcpLookup: Map<string, RegisteredMcpTool>;
+} {
+  const definitions: ToolDefinition[] = [];
+  const project = settings.projectTools;
+  const hasScopedFolder = Boolean(project?.enabled && project.rootDir.trim());
+
+  if (hasScopedFolder) {
+    definitions.push(
+      LIST_FILES_TOOL_DEFINITION,
+      READ_FILE_LINES_TOOL_DEFINITION,
+      SEARCH_IN_FILES_TOOL_DEFINITION,
+      WRITE_PROJECT_FILE_TOOL_DEFINITION,
+    );
+  }
+  if (project?.runCheckEnabled) {
+    definitions.push(RUN_CHECK_TOOL_DEFINITION);
+  }
+
+  const mcp = buildMcpToolRegistry(settings.mcpServers ?? []);
+  definitions.push(...mcp.definitions);
+  return { definitions, mcpLookup: mcp.lookup };
+}
+
+export function buildLocalToolsPolicySection(
+  projectTools: ProjectToolsSettings | undefined,
+  mcpEntries: RegisteredMcpTool[],
+  hasRunCheck: boolean,
+): string {
+  const sections: string[] = [];
+
+  if (projectTools?.enabled && projectTools.rootDir.trim()) {
+    sections.push(
+      `[Scoped Local Project Folder]
+Root folder: ${projectTools.rootDir.trim()}
+- \`list_files\`, \`read_file_lines\`, \`search_in_files\`: Inspect files strictly inside this project folder.
+- \`write_project_file\`: Create or overwrite a file in this folder (always asks the user for per-write confirmation).`,
+    );
+  }
+
+  if (hasRunCheck) {
+    sections.push(
+      `[Command / Test Runner]
+- \`run_check\`: Propose a compiler/test check command (always waits for user Allow confirmation). Only truncated stdout/stderr and exit code are returned so you can fix failures iteratively.`,
+    );
+  }
+
+  if (mcpEntries.length > 0) {
+    const toolLines = mcpEntries
+      .map((e) => `- \`${e.functionName}\` (${e.server.name} · ${e.tool.name})`)
+      .join('\n');
+    sections.push(`[Local Loopback MCP Tools (127.0.0.1 Only)]\n${toolLines}`);
+  }
+
+  return sections.join('\n\n');
+}
+
+export function parseWriteProjectFileArgs(rawArgs: string):
+  | { ok: true; path: string; content: string }
+  | { ok: false; error: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid JSON arguments for write_project_file.' };
+  }
+  const rawPath =
+    typeof parsed.path === 'string'
+      ? parsed.path
+      : typeof parsed.filename === 'string'
+        ? parsed.filename
+        : typeof parsed.file_path === 'string'
+          ? parsed.file_path
+          : '';
+  const content =
+    typeof parsed.content === 'string'
+      ? parsed.content
+      : typeof parsed.text === 'string'
+        ? parsed.text
+        : null;
+  if (!rawPath.trim()) {
+    return { ok: false, error: 'write_project_file requires a non-empty "path" string.' };
+  }
+  if (content === null) {
+    return { ok: false, error: 'write_project_file requires string "content".' };
+  }
+  return { ok: true, path: rawPath.trim(), content };
+}
+
+export function parseRunCheckArgs(rawArgs: string):
+  | { ok: true; command: string; timeoutMs?: number }
+  | { ok: false; error: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid JSON arguments for run_check.' };
+  }
+  const cmd =
+    typeof parsed.command === 'string'
+      ? parsed.command.trim()
+      : typeof parsed.cmd === 'string'
+        ? parsed.cmd.trim()
+        : '';
+  if (!cmd) {
+    return { ok: false, error: 'run_check requires a non-empty "command" string.' };
+  }
+  const timeoutMs =
+    typeof parsed.timeout_ms === 'number' && Number.isFinite(parsed.timeout_ms)
+      ? parsed.timeout_ms
+      : undefined;
+  return { ok: true, command: cmd, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
+}
+
+async function postJsonApi<T>(url: string, body: Record<string, unknown>): Promise<T> {
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const payload = (await resp.json().catch(() => null)) as (T & { error?: string }) | null;
+  if (!resp.ok) {
+    throw new Error(payload?.error || `Local tool API returned HTTP ${resp.status}.`);
+  }
+  if (!payload) {
+    throw new Error('Local tool API returned an invalid JSON response.');
+  }
+  return payload;
+}
+
+export async function validateProjectDirectory(
+  rootDir: string,
+): Promise<{ ok: true; root: string } | { ok: false; error: string }> {
+  try {
+    return await postJsonApi<{ ok: true; root: string } | { ok: false; error: string }>(
+      '/api/project/validate',
+      { rootDir },
+    );
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function listProjectFilesApi(params: {
+  rootDir: string;
+  subdir?: string;
+  maxEntries?: number;
+  maxDepth?: number;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    root?: string;
+    subdir?: string;
+    entries?: Array<{ path: string; type: 'file' | 'dir'; sizeBytes?: number }>;
+    truncated?: boolean;
+    error?: string;
+  }>('/api/project/list-files', params);
+}
+
+export async function readProjectFileLinesApi(params: {
+  rootDir: string;
+  path: string;
+  startLine?: number;
+  endLine?: number;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    path?: string;
+    startLine?: number;
+    endLine?: number;
+    totalLines?: number;
+    hasMore?: boolean;
+    capped?: boolean;
+    content?: string;
+    error?: string;
+  }>('/api/project/read-lines', params);
+}
+
+export async function searchInProjectFilesApi(params: {
+  rootDir: string;
+  query: string;
+  subdir?: string;
+  filePattern?: string;
+  caseSensitive?: boolean;
+  maxMatches?: number;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    query?: string;
+    filesSearched?: number;
+    matches?: Array<{ path: string; line: number; text: string }>;
+    truncated?: boolean;
+    error?: string;
+  }>('/api/project/search', params);
+}
+
+export async function writeProjectFileApi(params: {
+  rootDir: string;
+  path: string;
+  content: string;
+  approved: boolean;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    path?: string;
+    action?: 'created' | 'overwritten';
+    lines?: number;
+    sizeBytes?: number;
+    error?: string;
+  }>('/api/project/write-file', params);
+}
+
+export async function runProjectCheckApi(params: {
+  command: string;
+  rootDir?: string;
+  sessionFiles?: Array<{ filename: string; content: string }>;
+  approved: boolean;
+  timeoutMs?: number;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    passed?: boolean;
+    exitCode?: number;
+    timedOut?: boolean;
+    command?: string;
+    scope?: string;
+    stdout?: string;
+    stderr?: string;
+    truncated?: boolean;
+    error?: string;
+  }>('/api/project/run-check', params);
+}
+
+export async function discoverMcpToolsApi(endpoint: string): Promise<{
+  ok: boolean;
+  endpoint?: string;
+  tools?: McpToolDescriptor[];
+  error?: string;
+}> {
+  if (!isLocalEndpoint(endpoint)) {
+    return {
+      ok: false,
+      error: `LowCon privacy boundary: Remote MCP endpoint '${endpoint}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`,
+    };
+  }
+  try {
+    return await postJsonApi<{
+      ok: boolean;
+      endpoint?: string;
+      tools?: McpToolDescriptor[];
+      error?: string;
+    }>('/api/local-llm/mcp/tools', { endpoint });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function callMcpToolApi(params: {
+  endpoint: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+}): Promise<{
+  ok: boolean;
+  toolName?: string;
+  isError?: boolean;
+  content?: string;
+  error?: string;
+}> {
+  if (!isLocalEndpoint(params.endpoint)) {
+    return {
+      ok: false,
+      error: `LowCon privacy boundary: Remote MCP endpoint '${params.endpoint}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`,
+    };
+  }
+  try {
+    return await postJsonApi<{
+      ok: boolean;
+      toolName?: string;
+      isError?: boolean;
+      content?: string;
+      error?: string;
+    }>('/api/local-llm/mcp/call', params);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}

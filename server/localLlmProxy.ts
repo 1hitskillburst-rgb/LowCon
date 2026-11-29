@@ -2,9 +2,38 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { Router, type Request, type Response } from 'express';
+
+const require = createRequire(import.meta.url);
+const mcpBridge = require('../desktop/mcpBridge.cjs') as {
+  isLoopbackMcpEndpoint: (raw: string) => boolean;
+  listMcpTools: (
+    rawEndpoint: string,
+    timeoutMs?: number,
+  ) => Promise<{
+    ok: boolean;
+    statusCode?: number;
+    endpoint?: string;
+    tools?: Array<{ name: string; description: string; inputSchema?: Record<string, unknown> }>;
+    error?: string;
+  }>;
+  callMcpTool: (
+    rawEndpoint: string,
+    toolName: string,
+    args?: Record<string, unknown>,
+    timeoutMs?: number,
+  ) => Promise<{
+    ok: boolean;
+    statusCode?: number;
+    toolName?: string;
+    isError?: boolean;
+    content?: string;
+    error?: string;
+  }>;
+};
 
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -258,7 +287,7 @@ function validateToolCalls(input: unknown): SanitizedToolCall[] | null {
 
 export function validateTools(input: unknown): SanitizedToolDefinition[] | undefined | null {
   if (input === undefined) return undefined;
-  if (!Array.isArray(input) || input.length > 32) return null;
+  if (!Array.isArray(input) || input.length > 48) return null;
   const out: SanitizedToolDefinition[] = [];
   for (const item of input) {
     if (!item || typeof item !== 'object') return null;
@@ -782,6 +811,41 @@ export function createLocalLlmProxyRouter(): Router {
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  router.post('/mcp/tools', async (req: Request, res: Response) => {
+    const body = parseJsonObjectBody(req.body);
+    const endpoint = body && typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    if (!endpoint) {
+      res.status(400).json({ ok: false, error: 'MCP loopback endpoint is required.' });
+      return;
+    }
+    const result = await mcpBridge.listMcpTools(
+      endpoint,
+      body && typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+    );
+    res.status(result.ok ? 200 : result.statusCode ?? 502).json(result);
+  });
+
+  router.post('/mcp/call', async (req: Request, res: Response) => {
+    const body = parseJsonObjectBody(req.body);
+    const endpoint = body && typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    const toolName = body && typeof body.toolName === 'string' ? body.toolName.trim() : '';
+    if (!endpoint || !toolName) {
+      res.status(400).json({ ok: false, error: 'endpoint and toolName strings are required.' });
+      return;
+    }
+    const rawArgs =
+      body && body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+        ? (body.arguments as Record<string, unknown>)
+        : {};
+    const result = await mcpBridge.callMcpTool(
+      endpoint,
+      toolName,
+      rawArgs,
+      body && typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+    );
+    res.status(result.ok ? 200 : result.statusCode ?? 502).json(result);
   });
 
   return router;

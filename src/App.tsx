@@ -65,7 +65,6 @@ import {
 import { applyThemeToDocument } from './core/theme';
 import { addTokenUsage, createEmptyTokenUsage } from './core/tokenUsage';
 import {
-  ALL_WORKSPACE_TOOLS,
   buildToolPolicyForTools,
   CALCULATE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
@@ -102,6 +101,24 @@ import {
   parseToolArgumentsJson,
 } from './core/tools';
 import {
+  buildLocalToolsPolicySection,
+  buildMcpToolRegistry,
+  callMcpToolApi,
+  LIST_FILES_TOOL_NAME,
+  listProjectFilesApi,
+  parseRunCheckArgs,
+  parseWriteProjectFileArgs,
+  READ_FILE_LINES_TOOL_NAME,
+  readProjectFileLinesApi,
+  RUN_CHECK_TOOL_NAME,
+  runProjectCheckApi,
+  SEARCH_IN_FILES_TOOL_NAME,
+  searchInProjectFilesApi,
+  selectOptInLocalAndMcpTools,
+  WRITE_PROJECT_FILE_TOOL_NAME,
+  writeProjectFileApi,
+} from './core/localTools';
+import {
   getEffectiveContextLimit,
   type AppSettings,
   type AttachedFileAttachment,
@@ -113,6 +130,7 @@ import {
   type MemoryNote,
   type ModelProfile,
   type NavigationTab,
+  type PendingToolApproval,
   type PersistedWorkspace,
   type PromptInspection,
   type Session,
@@ -145,6 +163,16 @@ export function buildEffectiveCoreInstruction(
   }
   const toolPolicy = buildToolPolicyForTools(activeTools);
   if (toolPolicy) parts.push(toolPolicy);
+  const activeToolNames = new Set(activeTools.map((t) => t.function.name));
+  const activeMcpEntries = buildMcpToolRegistry(settings.mcpServers ?? []).entries.filter((e) =>
+    activeToolNames.has(e.functionName),
+  );
+  const localPolicy = buildLocalToolsPolicySection(
+    activeToolNames.has(LIST_FILES_TOOL_NAME) ? settings.projectTools : undefined,
+    activeMcpEntries,
+    activeToolNames.has(RUN_CHECK_TOOL_NAME),
+  );
+  if (localPolicy) parts.push(localPolicy);
   const filesCatalog = formatWorkspaceFilesCatalogForPrompt(
     workspaceFiles,
     settings.allowAiFileEdits,
@@ -263,13 +291,16 @@ function buildLivePreviewInspection(
   const hasAttachments =
     Boolean(attachedFile) || Boolean(session?.messages.some((m) => (m.attachedFiles?.length ?? 0) > 0));
   const hasGeneratedFiles = Boolean(session?.messages.some((m) => (m.generatedFiles?.length ?? 0) > 0));
-  const selectedTools = selectToolsForPromptBudget(effectiveLimit, {
+  const baseSelectedTools = selectToolsForPromptBudget(effectiveLimit, {
     hasAttachments,
     hasGeneratedFiles,
     hasWorkspaceFiles: workspaceFiles.length > 0,
     includeWorkspaceFileTool: hasExplicitWorkspaceFileSaveIntent(rawDraft),
     allowAiFileEdits: settings.allowAiFileEdits,
   });
+  const optInSelectedTools =
+    effectiveLimit >= 1536 ? selectOptInLocalAndMcpTools(settings).definitions : [];
+  const selectedTools = [...baseSelectedTools, ...optInSelectedTools];
 
   const candidates: AssemblyCandidates = {
     coreInstruction: buildEffectiveCoreInstruction(settings, selectedTools, workspaceFiles),
@@ -428,6 +459,10 @@ export const App: React.FC = () => {
     rawInput: string;
     attachedFile: AttachedFileAttachment | null;
   } | null>(null);
+  const [pendingToolApproval, setPendingToolApproval] = useState<PendingToolApproval | null>(null);
+  const pendingToolApprovalResolverRef = useRef<((decision: 'allow' | 'deny') => void) | null>(
+    null,
+  );
   const [liveTokensPerSecond, setLiveTokensPerSecond] = useState<number | null>(null);
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [diagnosticEntries, setDiagnosticEntries] = useState<DiagnosticEntry[]>(() =>
@@ -864,7 +899,7 @@ export const App: React.FC = () => {
             ]
         : [];
       let turnWorkspaceFiles = [...currentWs.workspaceFiles];
-      const selectedTools = selectToolsForPromptBudget(effectiveLimit, {
+      const baseSelectedTools = selectToolsForPromptBudget(effectiveLimit, {
         hasAttachments:
           Boolean(currentAttachedFile) ||
           priorMessages.some((m) => (m.attachedFiles?.length ?? 0) > 0),
@@ -877,6 +912,25 @@ export const App: React.FC = () => {
         ),
         allowAiFileEdits: currentWs.settings.allowAiFileEdits,
       });
+      const optInLocal =
+        effectiveLimit >= 1536
+          ? selectOptInLocalAndMcpTools(currentWs.settings)
+          : { definitions: [], mcpLookup: new Map() };
+      const selectedTools = [...baseSelectedTools, ...optInLocal.definitions];
+      const optInMcpLookup = optInLocal.mcpLookup;
+
+      const requestToolApproval = (approval: PendingToolApproval): Promise<'allow' | 'deny'> =>
+        new Promise((resolve) => {
+          if (pendingToolApprovalResolverRef.current) {
+            pendingToolApprovalResolverRef.current('deny');
+          }
+          pendingToolApprovalResolverRef.current = (decision) => {
+            pendingToolApprovalResolverRef.current = null;
+            setPendingToolApproval(null);
+            resolve(decision);
+          };
+          setPendingToolApproval(approval);
+        });
 
       const baseAssemblyCandidates = {
         coreInstruction: buildEffectiveCoreInstruction(
@@ -2194,8 +2248,366 @@ export const App: React.FC = () => {
             name: tc.function.name,
             content: exec.toolResultJson,
           });
+        } else if (tc.function.name === LIST_FILES_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const args = parseToolArgumentsJson(tc.function.arguments);
+          let toolJson: string;
+          if (!projectCfg?.enabled || !projectCfg.rootDir.trim()) {
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled in Settings.',
+            });
+            toolActivityLabels.push('Failed list_files: folder tools disabled');
+          } else {
+            try {
+              const res = await listProjectFilesApi({
+                rootDir: projectCfg.rootDir,
+                subdir: typeof args?.subdir === 'string' ? args.subdir : '',
+                maxEntries: typeof args?.max_entries === 'number' ? args.max_entries : undefined,
+                maxDepth: typeof args?.max_depth === 'number' ? args.max_depth : undefined,
+              });
+              toolJson = JSON.stringify(res);
+              toolActivityLabels.push(
+                res.ok
+                  ? `Listed ${res.entries?.length ?? 0} path(s)`
+                  : `Failed list_files: ${res.error ?? 'error'}`,
+              );
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              toolJson = JSON.stringify({ status: 'error', error: msg });
+              toolActivityLabels.push(`Failed list_files: ${msg}`);
+            }
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: toolJson,
+          });
+        } else if (tc.function.name === READ_FILE_LINES_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const args = parseToolArgumentsJson(tc.function.arguments);
+          const relPath =
+            typeof args?.path === 'string'
+              ? args.path
+              : typeof args?.filename === 'string'
+                ? args.filename
+                : '';
+          let toolJson: string;
+          if (!projectCfg?.enabled || !projectCfg.rootDir.trim()) {
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled in Settings.',
+            });
+            toolActivityLabels.push('Failed read_file_lines: folder tools disabled');
+          } else {
+            try {
+              const res = await readProjectFileLinesApi({
+                rootDir: projectCfg.rootDir,
+                path: relPath,
+                startLine: typeof args?.start_line === 'number' ? args.start_line : 1,
+                endLine: typeof args?.end_line === 'number' ? args.end_line : undefined,
+              });
+              toolJson = JSON.stringify(res);
+              toolActivityLabels.push(
+                res.ok
+                  ? `Read ${res.path} L${res.startLine}-${res.endLine}`
+                  : `Failed read_file_lines: ${res.error ?? 'error'}`,
+              );
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              toolJson = JSON.stringify({ status: 'error', error: msg });
+              toolActivityLabels.push(`Failed read_file_lines: ${msg}`);
+            }
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: toolJson,
+          });
+        } else if (tc.function.name === SEARCH_IN_FILES_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const args = parseToolArgumentsJson(tc.function.arguments);
+          const query = typeof args?.query === 'string' ? args.query : '';
+          let toolJson: string;
+          if (!projectCfg?.enabled || !projectCfg.rootDir.trim()) {
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled in Settings.',
+            });
+            toolActivityLabels.push('Failed search_in_files: folder tools disabled');
+          } else {
+            try {
+              const res = await searchInProjectFilesApi({
+                rootDir: projectCfg.rootDir,
+                query,
+                subdir: typeof args?.subdir === 'string' ? args.subdir : '',
+                filePattern: typeof args?.file_pattern === 'string' ? args.file_pattern : '',
+                caseSensitive: args?.case_sensitive === true,
+                maxMatches: typeof args?.max_matches === 'number' ? args.max_matches : undefined,
+              });
+              toolJson = JSON.stringify(res);
+              toolActivityLabels.push(
+                res.ok
+                  ? `Searched project (${res.matches?.length ?? 0} match${(res.matches?.length ?? 0) === 1 ? '' : 'es'})`
+                  : `Failed search_in_files: ${res.error ?? 'error'}`,
+              );
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              toolJson = JSON.stringify({ status: 'error', error: msg });
+              toolActivityLabels.push(`Failed search_in_files: ${msg}`);
+            }
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: toolJson,
+          });
+        } else if (tc.function.name === WRITE_PROJECT_FILE_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const parsedWrite = parseWriteProjectFileArgs(tc.function.arguments);
+          let toolJson: string;
+          let writtenPath = '';
+          if (!projectCfg?.enabled || !projectCfg.rootDir.trim()) {
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled in Settings.',
+            });
+            toolActivityLabels.push('Failed write_project_file: folder tools disabled');
+          } else if (!parsedWrite.ok) {
+            toolJson = JSON.stringify({ status: 'error', error: parsedWrite.error });
+            toolActivityLabels.push(`Failed write_project_file: ${parsedWrite.error}`);
+          } else {
+            writtenPath = parsedWrite.path;
+            updateAssistantMessage((m) => ({
+              ...m,
+              toolActivity: [
+                ...toolActivityLabels,
+                `Waiting for write confirmation: ${parsedWrite.path}`,
+              ],
+            }));
+            const decision = await requestToolApproval({
+              id: tc.id,
+              toolName: WRITE_PROJECT_FILE_TOOL_NAME,
+              kind: 'write_project_file',
+              summary: 'Confirm writing file to your scoped local project folder',
+              targetLabel: `${parsedWrite.path} (${countLines(parsedWrite.content)} lines)`,
+              detailPreview: safeTruncateChars(parsedWrite.content, 500),
+            });
+            if (decision === 'deny') {
+              toolJson = JSON.stringify({
+                status: 'denied',
+                path: parsedWrite.path,
+                message: 'User declined writing this file to the local project folder.',
+              });
+              toolActivityLabels.push(`Denied write: ${parsedWrite.path}`);
+            } else {
+              try {
+                const res = await writeProjectFileApi({
+                  rootDir: projectCfg.rootDir,
+                  path: parsedWrite.path,
+                  content: parsedWrite.content,
+                  approved: true,
+                });
+                toolJson = JSON.stringify(res);
+                if (res.ok) {
+                  toolActivityLabels.push(`Wrote ${res.path} (${res.action})`);
+                  logger.info('files', `Tool write_project_file ${res.action} ${res.path}`);
+                } else {
+                  toolActivityLabels.push(`Failed write_project_file: ${res.error ?? 'error'}`);
+                }
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                toolJson = JSON.stringify({ status: 'error', error: msg });
+                toolActivityLabels.push(`Failed write_project_file: ${msg}`);
+              }
+            }
+          }
+          compactCallsForBudget.push({
+            ...tc,
+            function: {
+              name: tc.function.name,
+              arguments: JSON.stringify({
+                path: writtenPath || 'file',
+                content: '[omitted to fit context budget]',
+              }),
+            },
+          });
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: toolJson,
+          });
+        } else if (tc.function.name === RUN_CHECK_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const parsedCheck = parseRunCheckArgs(tc.function.arguments);
+          let toolJson: string;
+          if (!projectCfg?.runCheckEnabled) {
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Command / Test Runner (run_check) is disabled in Settings.',
+            });
+            toolActivityLabels.push('Failed run_check: runner disabled in Settings');
+          } else if (!parsedCheck.ok) {
+            toolJson = JSON.stringify({ status: 'error', error: parsedCheck.error });
+            toolActivityLabels.push(`Failed run_check: ${parsedCheck.error}`);
+          } else {
+            const targetRoot = projectCfg.enabled ? projectCfg.rootDir.trim() : '';
+            const sessionFiles = targetRoot
+              ? []
+              : [
+                  ...sessionAttachedFiles.map((f) => ({ filename: f.name, content: f.content })),
+                  ...getSessionGeneratedFiles().map((g) => ({
+                    filename: g.filename,
+                    content: g.content,
+                  })),
+                ];
+            updateAssistantMessage((m) => ({
+              ...m,
+              toolActivity: [
+                ...toolActivityLabels,
+                `Waiting for approval: ${safeTruncateChars(parsedCheck.command, 44)}`,
+              ],
+            }));
+            const decision = await requestToolApproval({
+              id: tc.id,
+              toolName: RUN_CHECK_TOOL_NAME,
+              kind: 'run_check',
+              summary: 'Allow LowCon to run this local check/test command?',
+              targetLabel: parsedCheck.command,
+              detailPreview: targetRoot
+                ? `Working directory: ${targetRoot}`
+                : `Working directory: Ephemeral sandbox with ${sessionFiles.length} session file(s)`,
+            });
+            if (decision === 'deny') {
+              toolJson = JSON.stringify({
+                status: 'denied',
+                command: parsedCheck.command,
+                message: 'User declined executing this check command.',
+              });
+              toolActivityLabels.push(`Denied check: ${safeTruncateChars(parsedCheck.command, 36)}`);
+            } else {
+              updateAssistantMessage((m) => ({
+                ...m,
+                toolActivity: [
+                  ...toolActivityLabels,
+                  `Running check: ${safeTruncateChars(parsedCheck.command, 40)}`,
+                ],
+              }));
+              try {
+                const res = await runProjectCheckApi({
+                  command: parsedCheck.command,
+                  rootDir: targetRoot,
+                  sessionFiles,
+                  approved: true,
+                  timeoutMs: parsedCheck.timeoutMs,
+                });
+                if (!res.ok) {
+                  toolJson = JSON.stringify(res);
+                  toolActivityLabels.push(`Failed run_check: ${res.error ?? 'error'}`);
+                } else {
+                  toolJson = JSON.stringify({
+                    status: res.passed ? 'passed' : 'failed',
+                    exit_code: res.exitCode,
+                    timed_out: res.timedOut,
+                    stdout: res.stdout,
+                    stderr: res.stderr,
+                    truncated: res.truncated,
+                  });
+                  toolActivityLabels.push(
+                    res.passed
+                      ? `Check passed (exit 0): ${safeTruncateChars(parsedCheck.command, 32)}`
+                      : `Check failed (exit ${res.exitCode}): ${safeTruncateChars(parsedCheck.command, 32)}`,
+                  );
+                }
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                toolJson = JSON.stringify({ status: 'error', error: msg });
+                toolActivityLabels.push(`Failed run_check: ${msg}`);
+              }
+            }
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: toolJson,
+          });
+        } else if (optInMcpLookup.has(tc.function.name)) {
+          const mcpEntry = optInMcpLookup.get(tc.function.name)!;
+          const parsedMcpArgs = parseToolArgumentsJson(tc.function.arguments) ?? {};
+          let toolJson: string;
+          let allowCall = true;
+          if (mcpEntry.server.requireApproval) {
+            updateAssistantMessage((m) => ({
+              ...m,
+              toolActivity: [
+                ...toolActivityLabels,
+                `Waiting for MCP approval: ${mcpEntry.tool.name}`,
+              ],
+            }));
+            const decision = await requestToolApproval({
+              id: tc.id,
+              toolName: mcpEntry.functionName,
+              kind: 'mcp_tool',
+              serverName: mcpEntry.server.name,
+              summary: `Allow MCP tool call on ${mcpEntry.server.name}?`,
+              targetLabel: `${mcpEntry.tool.name}`,
+              detailPreview: safeTruncateChars(JSON.stringify(parsedMcpArgs, null, 2), 400),
+            });
+            allowCall = decision === 'allow';
+          }
+          if (!allowCall) {
+            toolJson = JSON.stringify({
+              status: 'denied',
+              server: mcpEntry.server.name,
+              tool: mcpEntry.tool.name,
+              message: 'User declined this local MCP tool call.',
+            });
+            toolActivityLabels.push(`Denied MCP: ${mcpEntry.tool.name}`);
+          } else {
+            const res = await callMcpToolApi({
+              endpoint: mcpEntry.server.endpoint,
+              toolName: mcpEntry.tool.name,
+              arguments: parsedMcpArgs,
+            });
+            toolJson = JSON.stringify({
+              status: res.ok && !res.isError ? 'ok' : 'error',
+              server: mcpEntry.server.name,
+              tool: mcpEntry.tool.name,
+              ...(res.content !== undefined ? { content: res.content } : {}),
+              ...(res.error ? { error: res.error } : {}),
+            });
+            if (res.ok && !res.isError) {
+              toolActivityLabels.push(`MCP ${mcpEntry.server.name}: ${mcpEntry.tool.name}`);
+            } else {
+              toolActivityLabels.push(
+                `Failed MCP ${mcpEntry.tool.name}: ${res.error ?? 'tool returned error'}`,
+              );
+            }
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: toolJson,
+          });
         } else {
-          const availableList = ALL_WORKSPACE_TOOLS.map((t) => t.function.name).join(', ');
+          const availableList = selectedTools.map((t) => t.function.name).join(', ');
           const errJson = JSON.stringify({
             status: 'error',
             error: `Unsupported tool '${tc.function.name}'. Available tools: ${availableList}.`,
@@ -2362,8 +2774,13 @@ export const App: React.FC = () => {
     [activeSession, generatingSessionId, dispatchChatTurn],
   );
 
+  const handleResolveToolApproval = useCallback((decision: 'allow' | 'deny') => {
+    pendingToolApprovalResolverRef.current?.(decision);
+  }, []);
+
   const handleStopGeneration = useCallback(() => {
     pausedQueueOnStopRef.current = true;
+    pendingToolApprovalResolverRef.current?.('deny');
     if (controllerRef.current?.getStatus().state === 'generating') {
       controllerRef.current.cancelGeneration();
     } else {
@@ -2888,6 +3305,10 @@ export const App: React.FC = () => {
                 onSaveArtifactToWorkspaceFiles={handleSaveArtifactToWorkspaceFiles}
                 onRetryUserMessage={(msgId) => void handleRetryUserMessage(msgId)}
                 onContinueMessage={(msgId) => void handleContinueMessage(msgId)}
+                pendingToolApproval={
+                  generatingSessionId === activeSession.id ? pendingToolApproval : null
+                }
+                onResolveToolApproval={handleResolveToolApproval}
                 queuedRequest={
                   queuedRequest && queuedRequest.sessionId === activeSession.id
                     ? queuedRequest

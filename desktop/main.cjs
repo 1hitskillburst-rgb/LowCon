@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, nativeTheme, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { startDesktopServer, unloadAllLocalModels } = require('./server.cjs');
@@ -255,6 +255,17 @@ if (!gotSingleInstanceLock) {
       console.error('[LowCon Desktop] Fatal startup error:', msg);
       dialog.showErrorBox('LowCon Startup Error', msg);
       app.quit();
+    });
+
+    ipcMain.handle('lowcon:pick-directory', async () => {
+      const res = await dialog.showOpenDialog(mainWindow || undefined, {
+        title: 'Choose Local Project Folder for LowCon',
+        properties: ['openDirectory'],
+      });
+      if (res.canceled || !Array.isArray(res.filePaths) || res.filePaths.length === 0) {
+        return null;
+      }
+      return res.filePaths[0];
     });
 
     app.on('activate', () => {

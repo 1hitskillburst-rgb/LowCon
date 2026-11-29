@@ -1,6 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, FolderLock, Lock, Palette, RefreshCw, ShieldCheck, Sparkles, Terminal, Trash2, Unlock } from 'lucide-react';
+import {
+  ChevronDown,
+  FolderLock,
+  FolderOpen,
+  Lock,
+  Palette,
+  Plug,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  Trash2,
+  Unlock,
+} from 'lucide-react';
 import { calculateBudgetPartition } from '../../core/context';
+import { discoverMcpToolsApi, validateProjectDirectory } from '../../core/localTools';
 import {
   detectModelOrigin,
   formatCleanModelName,
@@ -9,9 +23,9 @@ import {
   resolveModelOrigin,
   type ModelOrigin,
 } from '../../core/modelNames';
-import { formatNumber } from '../../core/privacy';
+import { formatNumber, isLocalEndpoint } from '../../core/privacy';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
-import { DEFAULT_PROMPT_EFFORT_PROMPTS } from '../../core/storage';
+import { createUuid, DEFAULT_PROMPT_EFFORT_PROMPTS } from '../../core/storage';
 import { createDefaultTheme, THEME_PRESETS } from '../../core/theme';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
 import {
@@ -22,6 +36,7 @@ import {
   type DiagnosticEntry,
   type DiagnosticLevel,
   type EffortLevel,
+  type McpServerConfig,
   type ModelProfile,
   type ThemeSettings,
 } from '../../core/types';
@@ -84,6 +99,125 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [isSealing, setIsSealing] = useState(false);
   const [showIconMenu, setShowIconMenu] = useState(false);
   const iconMenuRef = useRef<HTMLDivElement | null>(null);
+  const [projectFolderNotice, setProjectFolderNotice] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const [isValidatingFolder, setIsValidatingFolder] = useState(false);
+  const [mcpNameDraft, setMcpNameDraft] = useState('');
+  const [mcpEndpointDraft, setMcpEndpointDraft] = useState('http://127.0.0.1:8000/mcp');
+  const [mcpNotice, setMcpNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [discoveringMcpId, setDiscoveringMcpId] = useState<string | null>(null);
+
+  const projectCfg = settings.projectTools ?? {
+    enabled: false,
+    rootDir: '',
+    runCheckEnabled: false,
+  };
+  const mcpServers = settings.mcpServers ?? [];
+  const hasDesktopPicker =
+    typeof window !== 'undefined' && typeof window.lowconDesktop?.pickDirectory === 'function';
+
+  const handleValidateProjectFolder = async (overridePath?: string) => {
+    const candidate = (overridePath ?? projectCfg.rootDir).trim();
+    if (!candidate) {
+      setProjectFolderNotice({ kind: 'err', text: 'Enter a local project folder path first.' });
+      return;
+    }
+    setIsValidatingFolder(true);
+    setProjectFolderNotice(null);
+    const res = await validateProjectDirectory(candidate);
+    setIsValidatingFolder(false);
+    if (res.ok) {
+      onUpdateSettings({
+        projectTools: { ...projectCfg, rootDir: res.root },
+      });
+      setProjectFolderNotice({ kind: 'ok', text: `Verified local folder: ${res.root}` });
+    } else {
+      setProjectFolderNotice({ kind: 'err', text: res.error });
+    }
+  };
+
+  const handleBrowseProjectFolder = async () => {
+    if (!window.lowconDesktop?.pickDirectory) return;
+    const picked = await window.lowconDesktop.pickDirectory();
+    if (picked) {
+      onUpdateSettings({
+        projectTools: { ...projectCfg, rootDir: picked, enabled: true },
+      });
+      await handleValidateProjectFolder(picked);
+    }
+  };
+
+  const handleAddMcpServer = async () => {
+    const name = mcpNameDraft.trim() || 'Local MCP';
+    const endpoint = mcpEndpointDraft.trim();
+    if (!endpoint) {
+      setMcpNotice({ kind: 'err', text: 'Loopback MCP URL is required (e.g. http://127.0.0.1:8000/mcp).' });
+      return;
+    }
+    if (!isLocalEndpoint(endpoint)) {
+      setMcpNotice({
+        kind: 'err',
+        text: `Privacy block: '${endpoint}' is not a loopback address (127.0.0.1 / localhost / ::1 only).`,
+      });
+      return;
+    }
+    setDiscoveringMcpId('new');
+    setMcpNotice(null);
+    const res = await discoverMcpToolsApi(endpoint);
+    setDiscoveringMcpId(null);
+
+    const newServer: McpServerConfig = {
+      id: `mcp_${createUuid().slice(0, 8)}`,
+      name,
+      endpoint: res.endpoint ?? endpoint,
+      enabled: true,
+      requireApproval: false,
+      tools: res.tools ?? [],
+      lastStatus: res.ok
+        ? `Connected (${res.tools?.length ?? 0} tool${(res.tools?.length ?? 0) === 1 ? '' : 's'})`
+        : `Offline/error: ${res.error ?? 'failed'}`,
+    };
+    onUpdateSettings({ mcpServers: [...mcpServers, newServer] });
+    setMcpNameDraft('');
+    setMcpNotice(
+      res.ok
+        ? {
+            kind: 'ok',
+            text: `Added "${name}" with ${res.tools?.length ?? 0} discovered MCP tool(s).`,
+          }
+        : {
+            kind: 'err',
+            text: `Saved "${name}", but live discovery failed: ${res.error ?? 'not running'} (click Refresh once started).`,
+          },
+    );
+  };
+
+  const handleRefreshMcpServer = async (server: McpServerConfig) => {
+    setDiscoveringMcpId(server.id);
+    setMcpNotice(null);
+    const res = await discoverMcpToolsApi(server.endpoint);
+    setDiscoveringMcpId(null);
+    onUpdateSettings({
+      mcpServers: mcpServers.map((s) =>
+        s.id === server.id
+          ? {
+              ...s,
+              tools: res.ok ? (res.tools ?? []) : s.tools,
+              lastStatus: res.ok
+                ? `Connected (${res.tools?.length ?? 0} tool${(res.tools?.length ?? 0) === 1 ? '' : 's'})`
+                : `Error: ${res.error ?? 'failed'}`,
+            }
+          : s,
+      ),
+    });
+    setMcpNotice(
+      res.ok
+        ? { kind: 'ok', text: `Refreshed "${server.name}": ${res.tools?.length ?? 0} tool(s).` }
+        : { kind: 'err', text: `Failed to refresh "${server.name}": ${res.error ?? 'error'}` },
+    );
+  };
 
   useEffect(() => {
     if (!showIconMenu) return;
@@ -1030,6 +1164,314 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Files tab and generated session files). When disabled, models can still inspect files
               read-only. Individual files can also be locked inside the Files tab.
             </p>
+          </section>
+
+          {/* 3c. Scoped Local Folder & Command Runner (Opt-In) */}
+          <section
+            data-testid="settings-project-tools-section"
+            className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <FolderOpen className="h-4 w-4 text-[var(--lc-surf-ink)]" />
+                <h2 className="text-[15px] font-bold text-[var(--lc-surf-ink)]">
+                  Local Machine Folder Tools &amp; Check Runner (Opt-In)
+                </h2>
+              </div>
+              <span className="rounded-[4px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lc-panel-ink2)]">
+                Zero-Cloud · Per-Action Confirmation
+              </span>
+            </div>
+            <p className="mt-1 text-[12.5px] text-[var(--lc-surf-mute)]">
+              Restricts local filesystem access (`list_files`, `read_file_lines`, `search_in_files`,
+              `write_project_file`) strictly to one chosen project folder. Every disk write and
+              command execution pauses for your explicit confirmation click.
+            </p>
+
+            <div className="mt-4 space-y-3.5">
+              <div>
+                <label
+                  htmlFor="project-root-dir-input"
+                  className="block text-[12px] font-semibold text-[var(--lc-surf-ink2)]"
+                >
+                  Scoped Project Folder Path
+                </label>
+                <div className="mt-1 flex flex-wrap gap-2">
+                  <input
+                    id="project-root-dir-input"
+                    type="text"
+                    value={projectCfg.rootDir}
+                    onChange={(e) => {
+                      setProjectFolderNotice(null);
+                      onUpdateSettings({
+                        projectTools: { ...projectCfg, rootDir: e.target.value },
+                      });
+                    }}
+                    placeholder="C:\Users\you\Projects\my-repo"
+                    className="min-w-[260px] flex-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 font-mono text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                  />
+                  {hasDesktopPicker && (
+                    <button
+                      type="button"
+                      onClick={() => void handleBrowseProjectFolder()}
+                      className="rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
+                    >
+                      Browse...
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="validate-project-folder-btn"
+                    onClick={() => void handleValidateProjectFolder()}
+                    disabled={isValidatingFolder}
+                    className="rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)] disabled:opacity-50"
+                  >
+                    {isValidatingFolder ? 'Checking...' : 'Verify Folder'}
+                  </button>
+                </div>
+                {projectFolderNotice && (
+                  <p
+                    className={`mt-1.5 text-[12px] ${
+                      projectFolderNotice.kind === 'ok'
+                        ? 'text-[var(--lc-success)]'
+                        : 'text-[var(--lc-danger)]'
+                    }`}
+                  >
+                    {projectFolderNotice.text}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-start justify-between gap-4 border-t border-[var(--lc-surf-line)] pt-3">
+                <div>
+                  <div className="text-[13.5px] font-medium text-[var(--lc-surf-ink)]">
+                    Enable Scoped Local Folder Tools
+                  </div>
+                  <p className="mt-0.5 text-[12px] text-[var(--lc-surf-mute)]">
+                    Exposes `list_files`, `read_file_lines`, `search_in_files`, and
+                    `write_project_file` (with per-write confirmation) for the folder above.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={projectCfg.enabled}
+                  data-testid="toggle-project-tools-enabled"
+                  onClick={() =>
+                    onUpdateSettings({
+                      projectTools: { ...projectCfg, enabled: !projectCfg.enabled },
+                    })
+                  }
+                  className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                    projectCfg.enabled ? 'bg-[var(--lc-accent)]' : 'bg-[var(--lc-surf-line)]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      projectCfg.enabled ? 'translate-x-4.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-start justify-between gap-4 border-t border-[var(--lc-surf-line)] pt-3">
+                <div>
+                  <div className="text-[13.5px] font-medium text-[var(--lc-surf-ink)]">
+                    Enable Command / Test Runner (`run_check`)
+                  </div>
+                  <p className="mt-0.5 text-[12px] text-[var(--lc-surf-mute)]">
+                    Lets models propose checks like `rustc --test file.rs` or `pytest`. Always waits
+                    for your explicit Allow click and returns only truncated stdout/stderr.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={projectCfg.runCheckEnabled}
+                  data-testid="toggle-run-check-enabled"
+                  onClick={() =>
+                    onUpdateSettings({
+                      projectTools: {
+                        ...projectCfg,
+                        runCheckEnabled: !projectCfg.runCheckEnabled,
+                      },
+                    })
+                  }
+                  className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                    projectCfg.runCheckEnabled ? 'bg-[var(--lc-accent)]' : 'bg-[var(--lc-surf-line)]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      projectCfg.runCheckEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* 3d. Local MCP Bridge (127.0.0.1 Only) */}
+          <section
+            data-testid="settings-mcp-section"
+            className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Plug className="h-4 w-4 text-[var(--lc-surf-ink)]" />
+                <h2 className="text-[15px] font-bold text-[var(--lc-surf-ink)]">
+                  Local MCP Bridge (127.0.0.1 / Loopback Only)
+                </h2>
+              </div>
+              <span className="rounded-[4px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lc-panel-ink2)]">
+                SQLite · Obsidian · Git · Local Docs
+              </span>
+            </div>
+            <p className="mt-1 text-[12.5px] text-[var(--lc-surf-mute)]">
+              Connect local HTTP/SSE MCP servers running on loopback (`127.0.0.1`, `localhost`, or
+              `::1`). Non-loopback endpoints are strictly rejected to preserve zero-cloud isolation.
+            </p>
+
+            <div className="mt-4 flex flex-wrap gap-2">
+              <input
+                type="text"
+                aria-label="MCP server name"
+                value={mcpNameDraft}
+                onChange={(e) => setMcpNameDraft(e.target.value)}
+                placeholder="Name (e.g. sqlite, obsidian)"
+                className="w-44 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+              />
+              <input
+                type="text"
+                aria-label="MCP loopback endpoint URL"
+                value={mcpEndpointDraft}
+                onChange={(e) => setMcpEndpointDraft(e.target.value)}
+                placeholder="http://127.0.0.1:8000/mcp"
+                className="min-w-[240px] flex-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 font-mono text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+              />
+              <button
+                type="button"
+                data-testid="add-mcp-server-btn"
+                onClick={() => void handleAddMcpServer()}
+                disabled={discoveringMcpId === 'new'}
+                className="rounded-[6px] bg-[var(--lc-accent)] px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)] disabled:opacity-50"
+              >
+                {discoveringMcpId === 'new' ? 'Discovering...' : 'Add & Discover'}
+              </button>
+            </div>
+
+            {mcpNotice && (
+              <p
+                className={`mt-2 text-[12px] ${
+                  mcpNotice.kind === 'ok' ? 'text-[var(--lc-success)]' : 'text-[var(--lc-danger)]'
+                }`}
+              >
+                {mcpNotice.text}
+              </p>
+            )}
+
+            {mcpServers.length > 0 && (
+              <div className="mt-3.5 space-y-2.5">
+                {mcpServers.map((srv) => (
+                  <div
+                    key={srv.id}
+                    className="rounded-[7px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]/45 p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                            {srv.name}
+                          </span>
+                          <span className="font-mono text-[11.5px] text-[var(--lc-surf-mute)]">
+                            {srv.endpoint}
+                          </span>
+                          {srv.lastStatus && (
+                            <span className="text-[11px] text-[var(--lc-surf-ink2)]">
+                              · {srv.lastStatus}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[var(--lc-surf-ink2)]">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(srv.requireApproval)}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                mcpServers: mcpServers.map((m) =>
+                                  m.id === srv.id
+                                    ? { ...m, requireApproval: e.target.checked }
+                                    : m,
+                                ),
+                              })
+                            }
+                            className="accent-[var(--lc-accent)]"
+                          />
+                          <span>Confirm calls</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => void handleRefreshMcpServer(srv)}
+                          disabled={discoveringMcpId === srv.id}
+                          className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1 text-[11.5px] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
+                        >
+                          <RefreshCw
+                            className={`h-3 w-3 ${discoveringMcpId === srv.id ? 'animate-spin' : ''}`}
+                          />
+                          <span>Refresh</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              mcpServers: mcpServers.map((m) =>
+                                m.id === srv.id ? { ...m, enabled: !m.enabled } : m,
+                              ),
+                            })
+                          }
+                          className={`rounded-[5px] border px-2 py-1 text-[11.5px] font-medium ${
+                            srv.enabled
+                              ? 'border-[var(--lc-success)]/40 bg-[var(--lc-success)]/10 text-[var(--lc-success)]'
+                              : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-mute)]'
+                          }`}
+                        >
+                          {srv.enabled ? 'Enabled' : 'Disabled'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              mcpServers: mcpServers.filter((m) => m.id !== srv.id),
+                            })
+                          }
+                          aria-label={`Remove MCP server ${srv.name}`}
+                          className="rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1 text-[var(--lc-surf-mute)] hover:text-[var(--lc-danger)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {srv.tools.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {srv.tools.map((t) => (
+                          <span
+                            key={t.name}
+                            title={t.description || t.name}
+                            className="rounded-[4px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2 py-0.5 font-mono text-[11px] text-[var(--lc-panel-ink2)]"
+                          >
+                            {t.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* 4. Encrypted Local Storage Vault */}

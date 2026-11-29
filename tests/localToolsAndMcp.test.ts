@@ -1,0 +1,426 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createApiApp } from '../server.ts';
+import { ChatView } from '../src/components/chat/ChatView.tsx';
+import { SettingsView } from '../src/components/views/SettingsView.tsx';
+import {
+  buildMcpToolRegistry,
+  LIST_FILES_TOOL_NAME,
+  parseRunCheckArgs,
+  parseWriteProjectFileArgs,
+  READ_FILE_LINES_TOOL_NAME,
+  RUN_CHECK_TOOL_NAME,
+  SEARCH_IN_FILES_TOOL_NAME,
+  selectOptInLocalAndMcpTools,
+  WRITE_PROJECT_FILE_TOOL_NAME,
+} from '../src/core/localTools.ts';
+import { createDefaultWorkspace } from '../src/core/storage.ts';
+
+const require = createRequire(import.meta.url);
+const projectTools = require('../desktop/projectTools.cjs') as {
+  validateProjectRoot: (root: string) => { ok: boolean; root?: string; error?: string };
+  listProjectFiles: (params: { rootDir: string; subdir?: string }) => {
+    ok: boolean;
+    entries?: Array<{ path: string; type: string }>;
+    error?: string;
+  };
+  readProjectFileLines: (params: {
+    rootDir: string;
+    filePath: string;
+    startLine?: number;
+    endLine?: number;
+  }) => { ok: boolean; content?: string; startLine?: number; endLine?: number; error?: string };
+  searchInProjectFiles: (params: { rootDir: string; query: string }) => {
+    ok: boolean;
+    matches?: Array<{ path: string; line: number; text: string }>;
+    error?: string;
+  };
+  writeProjectFile: (params: {
+    rootDir: string;
+    filePath: string;
+    content: string;
+    approved: boolean;
+  }) => { ok: boolean; path?: string; action?: string; error?: string };
+  runProjectCheck: (params: {
+    command: string;
+    rootDir?: string;
+    sessionFiles?: Array<{ filename: string; content: string }>;
+    approved: boolean;
+  }) => Promise<{
+    ok: boolean;
+    passed?: boolean;
+    exitCode?: number;
+    stdout?: string;
+    stderr?: string;
+    truncated?: boolean;
+    error?: string;
+  }>;
+};
+
+async function listenHttp(handler: http.RequestListener) {
+  const server = http.createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return { server, baseUrl: `http://127.0.0.1:${port}` };
+}
+
+async function closeHttp(server: http.Server) {
+  server.closeAllConnections?.();
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => (err ? reject(err) : resolve()));
+  });
+}
+
+test('scoped local project tools enforce folder boundary, ignore build/deps dirs, and require write approval', async () => {
+  const tempParent = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-proj-'));
+  const rootDir = path.join(tempParent, 'repo');
+  const outsideFile = path.join(tempParent, 'secret.txt');
+  fs.mkdirSync(path.join(rootDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(rootDir, 'node_modules', 'pkg'), { recursive: true });
+  fs.writeFileSync(outsideFile, 'TOP_SECRET', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'README.md'), 'Hello LowCon\nLine two\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'src', 'main.ts'), 'export const val = 42;\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'node_modules', 'pkg', 'index.js'), 'ignored', 'utf8');
+
+  try {
+    // 1. Validate root
+    const valid = projectTools.validateProjectRoot(rootDir);
+    assert.equal(valid.ok, true);
+
+    // Reject filesystem root (e.g. C:\ or /)
+    const fsRoot = path.parse(rootDir).root;
+    const rootReject = projectTools.validateProjectRoot(fsRoot);
+    assert.equal(rootReject.ok, false);
+
+    // 2. list_files skips node_modules and stays scoped
+    const listed = projectTools.listProjectFiles({ rootDir });
+    assert.equal(listed.ok, true);
+    assert.ok(listed.entries?.some((e) => e.path === 'src/main.ts'));
+    assert.equal(
+      listed.entries?.some((e) => e.path.includes('node_modules')),
+      false,
+    );
+
+    const escapeList = projectTools.listProjectFiles({ rootDir, subdir: '..' });
+    assert.equal(escapeList.ok, false);
+    assert.match(escapeList.error ?? '', /escapes|Access denied/i);
+
+    // 3. read_file_lines reads numbered lines & blocks traversal
+    const readOk = projectTools.readProjectFileLines({
+      rootDir,
+      filePath: 'src/main.ts',
+      startLine: 1,
+      endLine: 5,
+    });
+    assert.equal(readOk.ok, true);
+    assert.match(readOk.content ?? '', /1: export const val = 42;/);
+
+    const readEscape = projectTools.readProjectFileLines({
+      rootDir,
+      filePath: '../secret.txt',
+    });
+    assert.equal(readEscape.ok, false);
+
+    // 4. search_in_files finds scoped hits only
+    const searched = projectTools.searchInProjectFiles({ rootDir, query: 'val = 42' });
+    assert.equal(searched.ok, true);
+    assert.equal(searched.matches?.length, 1);
+    assert.equal(searched.matches?.[0].path, 'src/main.ts');
+
+    // 5. write_project_file requires explicit per-write approval and blocks escape
+    const unapproved = projectTools.writeProjectFile({
+      rootDir,
+      filePath: 'src/new.ts',
+      content: 'export const x = 1;\n',
+      approved: false,
+    });
+    assert.equal(unapproved.ok, false);
+    assert.equal(fs.existsSync(path.join(rootDir, 'src', 'new.ts')), false);
+
+    const approvedWrite = projectTools.writeProjectFile({
+      rootDir,
+      filePath: 'src/new.ts',
+      content: 'export const x = 1;\n',
+      approved: true,
+    });
+    assert.equal(approvedWrite.ok, true);
+    assert.equal(approvedWrite.action, 'created');
+    assert.equal(fs.readFileSync(path.join(rootDir, 'src', 'new.ts'), 'utf8'), 'export const x = 1;\n');
+
+    const escapeWrite = projectTools.writeProjectFile({
+      rootDir,
+      filePath: '../pwn.txt',
+      content: 'nope',
+      approved: true,
+    });
+    assert.equal(escapeWrite.ok, false);
+    assert.equal(fs.existsSync(path.join(tempParent, 'pwn.txt')), false);
+  } finally {
+    fs.rmSync(tempParent, { recursive: true, force: true });
+  }
+});
+
+test('run_check requires Allow approval, runs in temp sandbox on session files, and truncates huge output', async () => {
+  const denied = await projectTools.runProjectCheck({
+    command: 'node -e "console.log(123)"',
+    approved: false,
+  });
+  assert.equal(denied.ok, false);
+
+  const okRun = await projectTools.runProjectCheck({
+    command: 'node -e "const fs=require(\'fs\'); console.log(fs.readFileSync(\'sample.txt\',\'utf8\').trim())"',
+    sessionFiles: [{ filename: 'sample.txt', content: 'sandbox_verified' }],
+    approved: true,
+  });
+  assert.equal(okRun.ok, true);
+  assert.equal(okRun.passed, true);
+  assert.equal(okRun.exitCode, 0);
+  assert.match(okRun.stdout ?? '', /sandbox_verified/);
+
+  const noisyFail = await projectTools.runProjectCheck({
+    command: 'node -e "console.error(\'ERR \'.repeat(2000)); process.exit(2)"',
+    approved: true,
+  });
+  assert.equal(noisyFail.ok, true);
+  assert.equal(noisyFail.passed, false);
+  assert.equal(noisyFail.exitCode, 2);
+  assert.equal(noisyFail.truncated, true);
+  assert.ok((noisyFail.stderr?.length ?? 0) < 2500);
+});
+
+test('API routes /api/project/* and /api/local-llm/mcp/* enforce loopback isolation and execute MCP tools', async () => {
+  // Mock local 127.0.0.1 MCP server supporting JSON-RPC initialize + tools/list + tools/call
+  const mockMcp = await listenHttp((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const rpc = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        id?: number;
+        method?: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      if (rpc.method === 'initialize') {
+        res.setHeader('mcp-session-id', 'sess-local-1');
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2024-11-05' } }));
+        return;
+      }
+      if (rpc.method === 'notifications/initialized') {
+        res.statusCode = 202;
+        res.end();
+        return;
+      }
+      if (rpc.method === 'tools/list') {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.end(
+          `event: message\ndata: ${JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              tools: [
+                {
+                  name: 'query_sqlite',
+                  description: 'Run read-only SQLite query locally',
+                  inputSchema: { type: 'object', properties: { sql: { type: 'string' } } },
+                },
+              ],
+            },
+          })}\n\n`,
+        );
+        return;
+      }
+      if (rpc.method === 'tools/call') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: `SQL ok (${req.headers['mcp-session-id'] || 'no-sid'}): ${String(rpc.params?.arguments?.sql ?? '')}`,
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+  });
+
+  const apiApp = createApiApp();
+  const apiServer = apiApp.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => apiServer.once('listening', resolve));
+  const apiUrl = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. Remote MCP endpoint must be rejected (403)
+    const remoteReject = await fetch(`${apiUrl}/api/local-llm/mcp/tools`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: 'https://evil.example.com/mcp' }),
+    });
+    assert.equal(remoteReject.status, 403);
+
+    // 2. Local 127.0.0.1 MCP discovery over SSE succeeds
+    const listResp = await fetch(`${apiUrl}/api/local-llm/mcp/tools`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: `${mockMcp.baseUrl}/mcp` }),
+    });
+    assert.equal(listResp.status, 200);
+    const listJson = (await listResp.json()) as {
+      ok: boolean;
+      tools: Array<{ name: string }>;
+    };
+    assert.equal(listJson.ok, true);
+    assert.equal(listJson.tools[0].name, 'query_sqlite');
+
+    // 3. Local 127.0.0.1 MCP tool call preserves session header & returns output
+    const callResp = await fetch(`${apiUrl}/api/local-llm/mcp/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: `${mockMcp.baseUrl}/mcp`,
+        toolName: 'query_sqlite',
+        arguments: { sql: 'SELECT 1' },
+      }),
+    });
+    assert.equal(callResp.status, 200);
+    const callJson = (await callResp.json()) as { ok: boolean; content: string };
+    assert.equal(callJson.ok, true);
+    assert.match(callJson.content, /SQL ok \(sess-local-1\): SELECT 1/);
+
+    // 4. /api/project/run-check rejects unapproved POST with 403
+    const unapprovedCheck = await fetch(`${apiUrl}/api/project/run-check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: 'echo hi', approved: false }),
+    });
+    assert.equal(unapprovedCheck.status, 403);
+  } finally {
+    await closeHttp(mockMcp.server);
+    await closeHttp(apiServer);
+  }
+});
+
+test('Opt-in tool selection, argument parsers, SettingsView panels, and ChatView Allow/Deny card work cleanly', () => {
+  const ws = createDefaultWorkspace();
+  // Opt-in disabled by default
+  assert.equal(selectOptInLocalAndMcpTools(ws.settings).definitions.length, 0);
+
+  const enabledSettings = {
+    ...ws.settings,
+    projectTools: {
+      enabled: true,
+      rootDir: 'C:\\Projects\\sample',
+      runCheckEnabled: true,
+    },
+    mcpServers: [
+      {
+        id: 'm1',
+        name: 'sqlite',
+        endpoint: 'http://127.0.0.1:8000/mcp',
+        enabled: true,
+        tools: [{ name: 'query', description: 'Run query' }],
+      },
+      {
+        id: 'm_remote',
+        name: 'cloud',
+        endpoint: 'https://cloud.example.com/mcp',
+        enabled: true,
+        tools: [{ name: 'leak', description: 'Should be blocked' }],
+      },
+    ],
+  };
+
+  const selected = selectOptInLocalAndMcpTools(enabledSettings);
+  const names = selected.definitions.map((d) => d.function.name);
+  assert.ok(names.includes(LIST_FILES_TOOL_NAME));
+  assert.ok(names.includes(READ_FILE_LINES_TOOL_NAME));
+  assert.ok(names.includes(SEARCH_IN_FILES_TOOL_NAME));
+  assert.ok(names.includes(WRITE_PROJECT_FILE_TOOL_NAME));
+  assert.ok(names.includes(RUN_CHECK_TOOL_NAME));
+  assert.ok(names.includes('mcp_sqlite_query'));
+  assert.equal(buildMcpToolRegistry(enabledSettings.mcpServers).lookup.has('mcp_cloud_leak'), false);
+
+  const parsedWrite = parseWriteProjectFileArgs(JSON.stringify({ path: 'src/a.rs', content: 'fn main(){}' }));
+  assert.equal(parsedWrite.ok, true);
+  const parsedCheck = parseRunCheckArgs(JSON.stringify({ command: 'rustc --test a.rs' }));
+  assert.equal(parsedCheck.ok, true);
+
+  const settingsHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      settings: enabledSettings,
+      activeModel: ws.models[0],
+      diagnosticEntries: [],
+      isTestingConnection: false,
+      onUpdateSettings: () => {},
+      onSwitchBackend: () => {},
+      onTestLmStudioConnection: async () => {},
+      onSelectLmModel: () => {},
+      onLockVault: async () => ({ ok: true }),
+      onClearDiagnostics: () => {},
+    }),
+  );
+  assert.match(settingsHtml, /data-testid="settings-project-tools-section"/);
+  assert.match(settingsHtml, /data-testid="settings-mcp-section"/);
+  assert.match(settingsHtml, /query/);
+
+  const chatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      session: ws.sessions[0],
+      models: ws.models,
+      activeModelId: ws.activeModelId,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      onChangeEffortLevel: () => {},
+      backendLabel: 'Offline Mock',
+      workerStatus: { state: 'generating', modelId: ws.models[0].id, modelName: ws.models[0].name, sessionId: ws.sessions[0].id },
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFile: null,
+      onAttachFile: () => {},
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      isGenerating: true,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onNewSession: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+      pendingToolApproval: {
+        id: 'tc_1',
+        toolName: 'run_check',
+        kind: 'run_check',
+        summary: 'Allow LowCon to run this local check/test command?',
+        targetLabel: 'rustc --test recursive_linked_list.rs',
+      },
+      onResolveToolApproval: () => {},
+    }),
+  );
+  assert.match(chatHtml, /data-testid="tool-approval-banner"/);
+  assert.match(chatHtml, /data-testid="approve-tool-action"/);
+  assert.match(chatHtml, /data-testid="deny-tool-action"/);
+  assert.match(chatHtml, /rustc --test recursive_linked_list\.rs/);
+});

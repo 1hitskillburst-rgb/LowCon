@@ -1,6 +1,7 @@
-const { contextBridge } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('lowconDesktop', {
   isDesktop: true,
   platform: process.platform,
+  pickDirectory: () => ipcRenderer.invoke('lowcon:pick-directory'),
 });

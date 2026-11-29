@@ -238,6 +238,38 @@ export interface TokenUsageHistory {
   dailyTokens: Record<string, number>;
 }
 
+export interface ProjectToolsSettings {
+  enabled: boolean;
+  rootDir: string;
+  runCheckEnabled: boolean;
+}
+
+export interface McpToolDescriptor {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  endpoint: string;
+  enabled: boolean;
+  requireApproval?: boolean;
+  tools: McpToolDescriptor[];
+  lastStatus?: string;
+}
+
+export interface PendingToolApproval {
+  id: string;
+  toolName: string;
+  kind: 'write_project_file' | 'run_check' | 'mcp_tool';
+  summary: string;
+  targetLabel: string;
+  detailPreview?: string;
+  serverName?: string;
+}
+
 export interface AppSettings {
   outputReservePct: number;
   safetyMarginPct: number;
@@ -262,6 +294,18 @@ export interface AppSettings {
   autoContinueOnMaxTokens?: boolean;
   thinkingGuardEnabled?: boolean;
   userProfile?: UserProfileSettings;
+  projectTools?: ProjectToolsSettings;
+  mcpServers?: McpServerConfig[];
+}
+
+declare global {
+  interface Window {
+    lowconDesktop?: {
+      isDesktop: boolean;
+      platform: string;
+      pickDirectory?: () => Promise<string | null>;
+    };
+  }
 }
 
 export type WorkerStatus =
