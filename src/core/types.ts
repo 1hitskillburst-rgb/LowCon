@@ -276,11 +276,14 @@ export interface McpServerConfig {
 
 export interface PendingToolApproval {
   id: string;
+  sessionId?: string;
   toolName: string;
-  kind: 'write_project_file' | 'run_check' | 'mcp_tool';
+  kind: 'write_project_file' | 'edit_project_file' | 'run_check' | 'mcp_tool';
   summary: string;
   targetLabel: string;
   detailPreview?: string;
+  diffPreview?: string;
+  changeSummary?: string;
   serverName?: string;
 }
 

@@ -4,12 +4,14 @@ const os = require('node:os');
 const path = require('node:path');
 
 const MAX_READ_LINES = 120;
+const HARD_MAX_READ_LINES = 300;
 const MAX_LIST_ENTRIES = 250;
 const MAX_SEARCH_MATCHES = 50;
 const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const MAX_WRITE_BYTES = 512 * 1024;
 const MAX_CHECK_CAPTURE_BYTES = 128 * 1024;
 const MAX_CHECK_RETURN_CHARS = 3600;
+const HARD_MAX_CHECK_RETURN_CHARS = 12_000;
 const DEFAULT_CHECK_TIMEOUT_MS = 30_000;
 const MAX_CHECK_TIMEOUT_MS = 60_000;
 
@@ -188,7 +190,15 @@ function listProjectFiles({ rootDir, subdir = '', maxEntries = MAX_LIST_ENTRIES,
   const targetCheck = resolveScopedPath(rootCheck.root, subdir, { allowRootSelf: true });
   if (!targetCheck.ok) return targetCheck;
 
-  const startStat = fs.statSync(targetCheck.targetPath);
+  let startStat;
+  try {
+    startStat = fs.statSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to inspect directory '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   if (!startStat.isDirectory()) {
     return { ok: false, error: `'${targetCheck.relPath}' is not a directory.` };
   }
@@ -261,14 +271,28 @@ function listProjectFiles({ rootDir, subdir = '', maxEntries = MAX_LIST_ENTRIES,
   };
 }
 
-function readProjectFileLines({ rootDir, filePath, startLine = 1, endLine }) {
+function readProjectFileLines({
+  rootDir,
+  filePath,
+  startLine = 1,
+  endLine,
+  maxLines = MAX_READ_LINES,
+}) {
   const rootCheck = validateProjectRoot(rootDir);
   if (!rootCheck.ok) return rootCheck;
 
   const targetCheck = resolveScopedPath(rootCheck.root, filePath);
   if (!targetCheck.ok) return targetCheck;
 
-  const stat = fs.statSync(targetCheck.targetPath);
+  let stat;
+  try {
+    stat = fs.statSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to inspect '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   if (!stat.isFile()) {
     return { ok: false, error: `'${targetCheck.relPath}' is not a regular file.` };
   }
@@ -279,7 +303,15 @@ function readProjectFileLines({ rootDir, filePath, startLine = 1, endLine }) {
     };
   }
 
-  const rawBuffer = fs.readFileSync(targetCheck.targetPath);
+  let rawBuffer;
+  try {
+    rawBuffer = fs.readFileSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to read '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   if (rawBuffer.includes(0)) {
     return { ok: false, error: `File '${targetCheck.relPath}' appears to be binary.` };
   }
@@ -301,6 +333,10 @@ function readProjectFileLines({ rootDir, filePath, startLine = 1, endLine }) {
     };
   }
 
+  const boundedMaxLines = Math.max(
+    1,
+    Math.min(HARD_MAX_READ_LINES, Math.floor(Number(maxLines) || MAX_READ_LINES)),
+  );
   const parsedStart = Math.max(1, Math.floor(Number(startLine) || 1));
   if (parsedStart > totalLines) {
     return {
@@ -312,8 +348,8 @@ function readProjectFileLines({ rootDir, filePath, startLine = 1, endLine }) {
   const requestedEnd =
     endLine !== undefined && endLine !== null
       ? Math.max(parsedStart, Math.floor(Number(endLine) || parsedStart))
-      : parsedStart + MAX_READ_LINES - 1;
-  const maxAllowedEnd = parsedStart + MAX_READ_LINES - 1;
+      : parsedStart + boundedMaxLines - 1;
+  const maxAllowedEnd = parsedStart + boundedMaxLines - 1;
   const capped = requestedEnd > maxAllowedEnd;
   const clampedEnd = Math.min(totalLines, requestedEnd, maxAllowedEnd);
 
@@ -341,7 +377,15 @@ function readProjectFileFull({ rootDir, filePath }) {
   const targetCheck = resolveScopedPath(rootCheck.root, filePath);
   if (!targetCheck.ok) return targetCheck;
 
-  const stat = fs.statSync(targetCheck.targetPath);
+  let stat;
+  try {
+    stat = fs.statSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to inspect '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   if (!stat.isFile()) {
     return { ok: false, error: `'${targetCheck.relPath}' is not a regular file.` };
   }
@@ -351,7 +395,15 @@ function readProjectFileFull({ rootDir, filePath }) {
       error: `File '${targetCheck.relPath}' exceeds 256 KB preview limit (${stat.size} bytes). Use read_file_lines for bounded ranges.`,
     };
   }
-  const buf = fs.readFileSync(targetCheck.targetPath);
+  let buf;
+  try {
+    buf = fs.readFileSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to read '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   if (buf.includes(0)) {
     return { ok: false, error: `File '${targetCheck.relPath}' appears to be binary.` };
   }
@@ -425,7 +477,12 @@ function searchInProjectFiles({
     const rel = normalizeSlashes(path.relative(rootCheck.root, absPath));
     if (!matchesGlobSimple(rel, filePattern)) return;
 
-    const buf = fs.readFileSync(realItem);
+    let buf;
+    try {
+      buf = fs.readFileSync(realItem);
+    } catch {
+      return;
+    }
     if (buf.includes(0)) return; // skip binary files
     filesSearched += 1;
 
@@ -470,7 +527,15 @@ function searchInProjectFiles({
     }
   };
 
-  const startStat = fs.statSync(targetCheck.targetPath);
+  let startStat;
+  try {
+    startStat = fs.statSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to inspect '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   if (startStat.isFile()) {
     scanFile(targetCheck.targetPath);
   } else if (startStat.isDirectory()) {
@@ -483,6 +548,407 @@ function searchInProjectFiles({
     filesSearched,
     matches,
     truncated,
+  };
+}
+
+function computeSimpleUnifiedDiff(relPath, beforeText, afterText, maxPreviewLines = 44) {
+  const beforeNorm = String(beforeText ?? '').replace(/\r\n/g, '\n');
+  const afterNorm = String(afterText ?? '').replace(/\r\n/g, '\n');
+  const oldLines = beforeNorm === '' ? [] : beforeNorm.split('\n');
+  const newLines = afterNorm === '' ? [] : afterNorm.split('\n');
+
+  let prefix = 0;
+  while (
+    prefix < oldLines.length &&
+    prefix < newLines.length &&
+    oldLines[prefix] === newLines[prefix]
+  ) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const removedSlice = oldLines.slice(prefix, oldLines.length - suffix);
+  const addedSlice = newLines.slice(prefix, newLines.length - suffix);
+  const linesRemoved = removedSlice.length;
+  const linesAdded = addedSlice.length;
+
+  if (linesRemoved === 0 && linesAdded === 0) {
+    return {
+      diffPreview: `(no line changes in ${relPath})`,
+      linesAdded: 0,
+      linesRemoved: 0,
+      truncated: false,
+    };
+  }
+
+  const ctxBeforeStart = Math.max(0, prefix - 2);
+  const ctxBefore = oldLines.slice(ctxBeforeStart, prefix);
+  const ctxAfterEnd = Math.min(oldLines.length, oldLines.length - suffix + 2);
+  const ctxAfter = oldLines.slice(oldLines.length - suffix, ctxAfterEnd);
+
+  const out = [
+    `@@ -${ctxBeforeStart + 1},${ctxBefore.length + linesRemoved + ctxAfter.length} +${ctxBeforeStart + 1},${ctxBefore.length + linesAdded + ctxAfter.length} @@ ${relPath}`,
+  ];
+  for (const line of ctxBefore) out.push(` ${line}`);
+  for (const line of removedSlice) out.push(`-${line}`);
+  for (const line of addedSlice) out.push(`+${line}`);
+  for (const line of ctxAfter) out.push(` ${line}`);
+
+  let truncated = false;
+  if (out.length > maxPreviewLines) {
+    const omitted = out.length - maxPreviewLines;
+    out.splice(maxPreviewLines, omitted, `... (${omitted} more diff lines omitted)`);
+    truncated = true;
+  }
+
+  return {
+    diffPreview: out.join('\n'),
+    linesAdded,
+    linesRemoved,
+    truncated,
+  };
+}
+
+function stripReadLinesPrefixesIfMatched(text) {
+  const lines = String(text).split('\n');
+  if (lines.length === 0) return null;
+  const numbered = lines.every((l) => /^\s*\d+:\s?/.test(l));
+  if (!numbered) return null;
+  return lines.map((l) => l.replace(/^\s*\d+:\s?/, '')).join('\n');
+}
+
+function applySingleTextEdit(content, edit, fileLabel) {
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const normalizedContent = content.replace(/\r\n/g, '\n');
+
+  const rawOld = typeof edit.oldText === 'string' ? edit.oldText : '';
+  const rawNew = typeof edit.newText === 'string' ? edit.newText : '';
+  if (!rawOld) {
+    return { ok: false, error: `edit_project_file requires a non-empty "old_text" for '${fileLabel}'.` };
+  }
+
+  let needle = rawOld.replace(/\r\n/g, '\n');
+  const replacement = rawNew.replace(/\r\n/g, '\n');
+
+  let firstIdx = normalizedContent.indexOf(needle);
+  if (firstIdx === -1) {
+    // Small models sometimes paste line prefixes copied from read_file_lines ("12: const x = 1;")
+    const stripped = stripReadLinesPrefixesIfMatched(needle);
+    if (stripped && normalizedContent.includes(stripped)) {
+      needle = stripped;
+      firstIdx = normalizedContent.indexOf(needle);
+    }
+  }
+
+  if (firstIdx === -1) {
+    return {
+      ok: false,
+      error: `Could not find exact "old_text" in '${fileLabel}'. Call read_file_lines around the target section and retry with verbatim text or start_line/end_line.`,
+    };
+  }
+
+  const secondIdx = normalizedContent.indexOf(needle, firstIdx + needle.length);
+  if (secondIdx !== -1 && edit.replaceAll !== true) {
+    return {
+      ok: false,
+      error: `"old_text" matched multiple locations in '${fileLabel}'. Provide more surrounding context, set replace_all=true, or use start_line/end_line.`,
+    };
+  }
+
+  let updated;
+  let occurrences = 0;
+  if (edit.replaceAll === true) {
+    const parts = normalizedContent.split(needle);
+    occurrences = parts.length - 1;
+    updated = parts.join(replacement);
+  } else {
+    occurrences = 1;
+    updated =
+      normalizedContent.slice(0, firstIdx) +
+      replacement +
+      normalizedContent.slice(firstIdx + needle.length);
+  }
+
+  return {
+    ok: true,
+    content: eol === '\r\n' ? updated.replace(/\n/g, '\r\n') : updated,
+    occurrences,
+  };
+}
+
+function applyProjectFileEdits(originalText, params, fileLabel) {
+  const hasLineRange =
+    typeof params.startLine === 'number' &&
+    Number.isFinite(params.startLine) &&
+    typeof params.replacement === 'string';
+
+  if (hasLineRange) {
+    const eol = originalText.includes('\r\n') ? '\r\n' : '\n';
+    const normalized = originalText.replace(/\r\n/g, '\n');
+    const hadTrailingNewline = normalized.endsWith('\n');
+    const lines = normalized === '' ? [] : normalized.split('\n');
+    const totalLines = lines.length;
+    const start = Math.floor(params.startLine);
+    const end =
+      typeof params.endLine === 'number' && Number.isFinite(params.endLine)
+        ? Math.floor(params.endLine)
+        : start;
+
+    if (start < 1 || end < start || start > Math.max(1, totalLines + 1)) {
+      return {
+        ok: false,
+        error: `Invalid line range ${start}-${end} for '${fileLabel}' (${totalLines} lines).`,
+      };
+    }
+
+    const clampedEnd = Math.min(end, totalLines);
+    const replNorm = params.replacement.replace(/\r\n/g, '\n');
+    const replLines = replNorm === '' ? [] : replNorm.split('\n');
+    const nextLines = [...lines.slice(0, start - 1), ...replLines, ...lines.slice(clampedEnd)];
+    let joined = nextLines.join('\n');
+    if (hadTrailingNewline && joined.length > 0 && !joined.endsWith('\n')) {
+      joined += '\n';
+    }
+    return {
+      ok: true,
+      content: eol === '\r\n' ? joined.replace(/\n/g, '\r\n') : joined,
+      appliedEdits: 1,
+    };
+  }
+
+  const editList = [];
+  if (Array.isArray(params.edits) && params.edits.length > 0) {
+    for (const item of params.edits.slice(0, 20)) {
+      if (!item || typeof item !== 'object') continue;
+      editList.push({
+        oldText: typeof item.oldText === 'string' ? item.oldText : item.old_text,
+        newText: typeof item.newText === 'string' ? item.newText : item.new_text,
+        replaceAll: item.replaceAll === true || item.replace_all === true,
+      });
+    }
+  } else if (typeof params.oldText === 'string' && typeof params.newText === 'string') {
+    editList.push({
+      oldText: params.oldText,
+      newText: params.newText,
+      replaceAll: params.replaceAll === true,
+    });
+  }
+
+  if (editList.length === 0) {
+    return {
+      ok: false,
+      error: `edit_project_file requires either (old_text + new_text), an "edits" array, or (start_line + end_line + replacement) for '${fileLabel}'.`,
+    };
+  }
+
+  let working = originalText;
+  let totalApplied = 0;
+  for (let i = 0; i < editList.length; i++) {
+    const step = applySingleTextEdit(working, editList[i], fileLabel);
+    if (!step.ok) {
+      return {
+        ok: false,
+        error: editList.length > 1 ? `Edit #${i + 1} failed: ${step.error}` : step.error,
+      };
+    }
+    working = step.content;
+    totalApplied += step.occurrences;
+  }
+
+  return { ok: true, content: working, appliedEdits: totalApplied };
+}
+
+function previewProjectFileDiff({
+  rootDir,
+  filePath,
+  mode = 'write',
+  content,
+  oldText,
+  newText,
+  replaceAll = false,
+  edits,
+  startLine,
+  endLine,
+  replacement,
+}) {
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const targetCheck = resolveScopedPath(rootCheck.root, filePath, { forWrite: true });
+  if (!targetCheck.ok) return targetCheck;
+
+  const existed = fs.existsSync(targetCheck.targetPath);
+  let beforeText = '';
+  if (existed) {
+    let rawBuf;
+    try {
+      rawBuf = fs.readFileSync(targetCheck.targetPath);
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Unable to read '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (rawBuf.includes(0)) {
+      return { ok: false, error: `File '${targetCheck.relPath}' appears to be binary.` };
+    }
+    beforeText = rawBuf.toString('utf8');
+  }
+
+  if (mode === 'edit') {
+    if (!existed) {
+      return {
+        ok: false,
+        error: `Cannot edit '${targetCheck.relPath}' because it does not exist. Use write_project_file to create a new file.`,
+      };
+    }
+    const applied = applyProjectFileEdits(
+      beforeText,
+      { oldText, newText, replaceAll, edits, startLine, endLine, replacement },
+      targetCheck.relPath,
+    );
+    if (!applied.ok) return applied;
+    const bytes = Buffer.byteLength(applied.content, 'utf8');
+    if (bytes > MAX_WRITE_BYTES) {
+      return {
+        ok: false,
+        error: `Edited file (${bytes} bytes) exceeds ${Math.round(MAX_WRITE_BYTES / 1024)} KB per-write limit.`,
+      };
+    }
+    const diff = computeSimpleUnifiedDiff(targetCheck.relPath, beforeText, applied.content);
+    const lines = applied.content === '' ? 0 : applied.content.split(/\r?\n/).length;
+    return {
+      ok: true,
+      path: targetCheck.relPath,
+      action: 'edited',
+      existed: true,
+      appliedEdits: applied.appliedEdits,
+      lines,
+      sizeBytes: bytes,
+      linesAdded: diff.linesAdded,
+      linesRemoved: diff.linesRemoved,
+      diffPreview: diff.diffPreview,
+      diffTruncated: diff.truncated,
+    };
+  }
+
+  if (typeof content !== 'string') {
+    return { ok: false, error: 'Preview for write mode requires string "content".' };
+  }
+  const bytes = Buffer.byteLength(content, 'utf8');
+  if (bytes > MAX_WRITE_BYTES) {
+    return {
+      ok: false,
+      error: `Content (${bytes} bytes) exceeds ${Math.round(MAX_WRITE_BYTES / 1024)} KB per-write limit.`,
+    };
+  }
+  const diff = computeSimpleUnifiedDiff(targetCheck.relPath, beforeText, content);
+  const lines = content === '' ? 0 : content.split(/\r?\n/).length;
+  return {
+    ok: true,
+    path: targetCheck.relPath,
+    action: existed ? 'overwritten' : 'created',
+    existed,
+    lines,
+    sizeBytes: bytes,
+    linesAdded: diff.linesAdded,
+    linesRemoved: diff.linesRemoved,
+    diffPreview: diff.diffPreview,
+    diffTruncated: diff.truncated,
+  };
+}
+
+function editProjectFile({
+  rootDir,
+  filePath,
+  oldText,
+  newText,
+  replaceAll = false,
+  edits,
+  startLine,
+  endLine,
+  replacement,
+  approved,
+}) {
+  if (approved !== true) {
+    return {
+      ok: false,
+      error: 'Explicit per-edit user confirmation is required before modifying local project files.',
+    };
+  }
+
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const targetCheck = resolveScopedPath(rootCheck.root, filePath, { forWrite: true });
+  if (!targetCheck.ok) return targetCheck;
+
+  if (!fs.existsSync(targetCheck.targetPath)) {
+    return {
+      ok: false,
+      error: `Cannot edit '${targetCheck.relPath}' because it does not exist. Use write_project_file to create a new file.`,
+    };
+  }
+
+  let rawBuf;
+  try {
+    rawBuf = fs.readFileSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to read '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (rawBuf.includes(0)) {
+    return { ok: false, error: `File '${targetCheck.relPath}' appears to be binary.` };
+  }
+  const beforeText = rawBuf.toString('utf8');
+
+  const applied = applyProjectFileEdits(
+    beforeText,
+    { oldText, newText, replaceAll, edits, startLine, endLine, replacement },
+    targetCheck.relPath,
+  );
+  if (!applied.ok) return applied;
+
+  const bytes = Buffer.byteLength(applied.content, 'utf8');
+  if (bytes > MAX_WRITE_BYTES) {
+    return {
+      ok: false,
+      error: `Edited file (${bytes} bytes) exceeds ${Math.round(MAX_WRITE_BYTES / 1024)} KB per-write limit.`,
+    };
+  }
+
+  try {
+    fs.writeFileSync(targetCheck.targetPath, applied.content, 'utf8');
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Failed to write '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const diff = computeSimpleUnifiedDiff(targetCheck.relPath, beforeText, applied.content, 32);
+  const lines = applied.content === '' ? 0 : applied.content.split(/\r?\n/).length;
+  return {
+    ok: true,
+    path: targetCheck.relPath,
+    action: 'edited',
+    appliedEdits: applied.appliedEdits,
+    lines,
+    sizeBytes: bytes,
+    linesAdded: diff.linesAdded,
+    linesRemoved: diff.linesRemoved,
+    diffPreview: diff.diffPreview,
+    content: applied.content,
   };
 }
 
@@ -511,8 +977,15 @@ function writeProjectFile({ rootDir, filePath, content, approved }) {
   if (!targetCheck.ok) return targetCheck;
 
   const existed = fs.existsSync(targetCheck.targetPath);
-  fs.mkdirSync(path.dirname(targetCheck.targetPath), { recursive: true });
-  fs.writeFileSync(targetCheck.targetPath, content, 'utf8');
+  try {
+    fs.mkdirSync(path.dirname(targetCheck.targetPath), { recursive: true });
+    fs.writeFileSync(targetCheck.targetPath, content, 'utf8');
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Failed to write '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 
   const lines = content === '' ? 0 : content.split(/\r?\n/).length;
   return {
@@ -557,6 +1030,7 @@ async function runProjectCheck({
   sessionFiles = [],
   approved,
   timeoutMs = DEFAULT_CHECK_TIMEOUT_MS,
+  maxReturnChars = MAX_CHECK_RETURN_CHARS,
 }) {
   if (approved !== true) {
     return {
@@ -591,7 +1065,11 @@ async function runProjectCheck({
         const safeName = sanitizeSandboxFilename(item.filename);
         if (!safeName) continue;
         if (Buffer.byteLength(item.content, 'utf8') > MAX_WRITE_BYTES) continue;
-        fs.writeFileSync(path.join(tempDir, safeName), item.content, 'utf8');
+        try {
+          fs.writeFileSync(path.join(tempDir, safeName), item.content, 'utf8');
+        } catch {
+          // ignore individual sandbox file write errors
+        }
       }
     }
   }
@@ -599,6 +1077,13 @@ async function runProjectCheck({
   const boundedTimeout = Math.max(
     1000,
     Math.min(MAX_CHECK_TIMEOUT_MS, Math.floor(Number(timeoutMs) || DEFAULT_CHECK_TIMEOUT_MS)),
+  );
+  const boundedReturnChars = Math.max(
+    400,
+    Math.min(
+      HARD_MAX_CHECK_RETURN_CHARS,
+      Math.floor(Number(maxReturnChars) || MAX_CHECK_RETURN_CHARS),
+    ),
   );
 
   try {
@@ -616,27 +1101,37 @@ async function runProjectCheck({
         resolve(payload);
       };
 
+      const useDetachedGroup = process.platform !== 'win32';
       const child = spawn(trimmedCmd, {
         cwd,
         shell: true,
+        detached: useDetachedGroup,
         windowsHide: true,
         env: { ...process.env, CI: 'true', NO_COLOR: '1' },
       });
 
+      const killTree = (signal) => {
+        try {
+          if (useDetachedGroup && typeof child.pid === 'number' && child.pid > 0) {
+            process.kill(-child.pid, signal);
+          } else {
+            child.kill(signal);
+          }
+        } catch {
+          try {
+            child.kill(signal);
+          } catch {
+            // ignore
+          }
+        }
+      };
+
       const timer = setTimeout(() => {
         timedOut = true;
-        try {
-          child.kill('SIGTERM');
-          setTimeout(() => {
-            try {
-              child.kill('SIGKILL');
-            } catch {
-              // ignore
-            }
-          }, 800).unref();
-        } catch {
-          // ignore
-        }
+        killTree('SIGTERM');
+        setTimeout(() => {
+          killTree('SIGKILL');
+        }, 800).unref();
       }, boundedTimeout);
 
       child.stdout?.on('data', (chunk) => {
@@ -674,7 +1169,7 @@ async function runProjectCheck({
       });
     });
 
-    const halfBudget = Math.floor(MAX_CHECK_RETURN_CHARS / 2);
+    const halfBudget = Math.floor(boundedReturnChars / 2);
     const outTrunc = truncateCheckOutput(execResult.stdout, halfBudget);
     const errTrunc = truncateCheckOutput(execResult.stderr, halfBudget);
 
@@ -703,6 +1198,7 @@ async function runProjectCheck({
 module.exports = {
   IGNORED_DIR_NAMES,
   MAX_READ_LINES,
+  HARD_MAX_READ_LINES,
   MAX_LIST_ENTRIES,
   MAX_SEARCH_MATCHES,
   MAX_CHECK_RETURN_CHARS,
@@ -713,6 +1209,9 @@ module.exports = {
   readProjectFileFull,
   searchInProjectFiles,
   writeProjectFile,
+  editProjectFile,
+  previewProjectFileDiff,
+  computeSimpleUnifiedDiff,
   runProjectCheck,
   truncateCheckOutput,
 };

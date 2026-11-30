@@ -1180,25 +1180,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
             data-testid="tool-approval-banner"
             className={`mx-auto mb-2.5 w-full ${widthLayout.innerMax} rounded-[10px] border border-[var(--lc-warn)]/45 bg-[var(--lc-surface)] p-3.5 text-[var(--lc-surf-ink)] shadow-sm`}
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--lc-surf-ink)]">
-                  {pendingToolApproval.kind === 'run_check' ? (
-                    <Terminal className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
-                  ) : pendingToolApproval.kind === 'mcp_tool' ? (
-                    <Plug className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
-                  ) : (
-                    <FilePenLine className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
-                  )}
-                  <span>{pendingToolApproval.summary}</span>
-                </div>
-                <div className="mt-1.5 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--lc-panel-ink)] break-all">
-                  {pendingToolApproval.targetLabel}
-                </div>
-                {pendingToolApproval.detailPreview && (
-                  <pre className="mt-2 max-h-32 overflow-y-auto rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)] px-2.5 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-[var(--lc-ink2)]">
-                    {pendingToolApproval.detailPreview}
-                  </pre>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2 text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                {pendingToolApproval.kind === 'run_check' ? (
+                  <Terminal className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
+                ) : pendingToolApproval.kind === 'mcp_tool' ? (
+                  <Plug className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
+                ) : (
+                  <FilePenLine className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
+                )}
+                <span>{pendingToolApproval.summary}</span>
+                {pendingToolApproval.changeSummary && (
+                  <span className="rounded-[4px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--lc-panel-ink2)]">
+                    {pendingToolApproval.changeSummary}
+                  </span>
                 )}
               </div>
 
@@ -1221,6 +1216,38 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </button>
               </div>
             </div>
+
+            <div className="mt-2 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--lc-panel-ink)] break-all">
+              {pendingToolApproval.targetLabel}
+            </div>
+            {pendingToolApproval.diffPreview ? (
+              <pre
+                data-testid="tool-approval-diff-preview"
+                className="mt-2 max-h-44 overflow-x-auto overflow-y-auto rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)] px-2.5 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap"
+              >
+                {pendingToolApproval.diffPreview.split('\n').map((line, i) => {
+                  const cls =
+                    line.startsWith('+') && !line.startsWith('+++')
+                      ? 'text-[var(--lc-success)]'
+                      : line.startsWith('-') && !line.startsWith('---')
+                        ? 'text-[var(--lc-danger)]'
+                        : line.startsWith('@@')
+                          ? 'text-[var(--lc-accent)] font-semibold'
+                          : 'text-[var(--lc-ink2)]';
+                  return (
+                    <div key={i} className={cls}>
+                      {line || ' '}
+                    </div>
+                  );
+                })}
+              </pre>
+            ) : (
+              pendingToolApproval.detailPreview && (
+                <pre className="mt-2 max-h-32 overflow-y-auto rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)] px-2.5 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-[var(--lc-ink2)]">
+                  {pendingToolApproval.detailPreview}
+                </pre>
+              )
+            )}
           </div>
         )}
 

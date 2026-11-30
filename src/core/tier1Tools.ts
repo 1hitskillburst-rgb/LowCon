@@ -377,13 +377,11 @@ export function selectToolsForPromptBudget(
     allowEdits ? list : list.filter((t) => t.function.name !== EDIT_FILE_TOOL_NAME);
 
   if (options.sessionKind === 'agent' && options.hasScopedProjectFolder) {
-    if (modelContextLimit < 1536) {
+    if (modelContextLimit < 2048) {
       return [];
     }
-    if (modelContextLimit < 4096) {
-      return options.hasAttachments
-        ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION, CALCULATE_TOOL_DEFINITION]
-        : [CALCULATE_TOOL_DEFINITION, SEARCH_MEMORY_TOOL_DEFINITION];
+    if (modelContextLimit < 8192) {
+      return options.hasAttachments ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION] : [];
     }
     return [
       ...(options.hasAttachments ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION] : []),
@@ -398,6 +396,9 @@ export function selectToolsForPromptBudget(
     return filterEditable(base);
   }
   if (modelContextLimit < 1536) {
+    if (options.sessionKind === 'agent' && modelContextLimit >= 1024) {
+      return filterEditable([CREATE_FILE_TOOL_DEFINITION, EDIT_FILE_TOOL_DEFINITION]);
+    }
     return [];
   }
   // On ultra-low ~2K context windows, keep a lean contextual tool subset so
@@ -453,6 +454,8 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Searching project files...';
     case 'write_project_file':
       return 'Waiting for write confirmation...';
+    case 'edit_project_file':
+      return 'Preparing surgical file edit...';
     case 'run_check':
       return 'Waiting for check approval...';
     case 'update_plan':

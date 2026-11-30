@@ -918,6 +918,7 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           filePath: typeof body.path === 'string' ? body.path : '',
           startLine: typeof body.startLine === 'number' ? body.startLine : 1,
           endLine: typeof body.endLine === 'number' ? body.endLine : undefined,
+          maxLines: typeof body.maxLines === 'number' ? body.maxLines : undefined,
         });
         break;
       case '/api/project/read-file':
@@ -944,6 +945,35 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           approved: body.approved === true,
         });
         break;
+      case '/api/project/edit-file':
+        result = projectTools.editProjectFile({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          filePath: typeof body.path === 'string' ? body.path : '',
+          oldText: typeof body.oldText === 'string' ? body.oldText : undefined,
+          newText: typeof body.newText === 'string' ? body.newText : undefined,
+          replaceAll: body.replaceAll === true,
+          edits: Array.isArray(body.edits) ? body.edits : undefined,
+          startLine: typeof body.startLine === 'number' ? body.startLine : undefined,
+          endLine: typeof body.endLine === 'number' ? body.endLine : undefined,
+          replacement: typeof body.replacement === 'string' ? body.replacement : undefined,
+          approved: body.approved === true,
+        });
+        break;
+      case '/api/project/preview-diff':
+        result = projectTools.previewProjectFileDiff({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          filePath: typeof body.path === 'string' ? body.path : '',
+          mode: body.mode === 'edit' ? 'edit' : 'write',
+          content: typeof body.content === 'string' ? body.content : undefined,
+          oldText: typeof body.oldText === 'string' ? body.oldText : undefined,
+          newText: typeof body.newText === 'string' ? body.newText : undefined,
+          replaceAll: body.replaceAll === true,
+          edits: Array.isArray(body.edits) ? body.edits : undefined,
+          startLine: typeof body.startLine === 'number' ? body.startLine : undefined,
+          endLine: typeof body.endLine === 'number' ? body.endLine : undefined,
+          replacement: typeof body.replacement === 'string' ? body.replacement : undefined,
+        });
+        break;
       case '/api/project/run-check':
         result = await projectTools.runProjectCheck({
           command: typeof body.command === 'string' ? body.command : '',
@@ -951,6 +981,8 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           sessionFiles: Array.isArray(body.sessionFiles) ? body.sessionFiles : [],
           approved: body.approved === true,
           timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+          maxReturnChars:
+            typeof body.maxReturnChars === 'number' ? body.maxReturnChars : undefined,
         });
         break;
       default:

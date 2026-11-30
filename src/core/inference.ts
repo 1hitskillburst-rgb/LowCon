@@ -1,4 +1,13 @@
 import { estimateTokensConservative } from './context';
+import {
+  EDIT_PROJECT_FILE_TOOL_NAME,
+  LIST_FILES_TOOL_NAME,
+  READ_FILE_LINES_TOOL_NAME,
+  RUN_CHECK_TOOL_NAME,
+  SEARCH_IN_FILES_TOOL_NAME,
+  UPDATE_PLAN_TOOL_NAME,
+  WRITE_PROJECT_FILE_TOOL_NAME,
+} from './localTools';
 import { isLocalEndpoint, normalizeApiEndpoint, type DiagnosticLogger } from './privacy';
 import {
   CALCULATE_TOOL_NAME,
@@ -31,6 +40,7 @@ export interface GenerationParams {
   reasoningEffort?: EffortLevel;
   tools?: ToolDefinition[];
   toolChoice?: 'auto' | 'none' | 'required';
+  activeToolNames?: string[];
 }
 
 export interface GenerationProgress {
@@ -343,12 +353,29 @@ const KNOWN_WORKSPACE_TOOL_NAMES = new Set<string>([
   SEARCH_MEMORY_TOOL_NAME,
   SAVE_MEMORY_TOOL_NAME,
   SAVE_WORKSPACE_FILE_TOOL_NAME,
+  LIST_FILES_TOOL_NAME,
+  READ_FILE_LINES_TOOL_NAME,
+  SEARCH_IN_FILES_TOOL_NAME,
+  WRITE_PROJECT_FILE_TOOL_NAME,
+  EDIT_PROJECT_FILE_TOOL_NAME,
+  RUN_CHECK_TOOL_NAME,
+  UPDATE_PLAN_TOOL_NAME,
+  'list_workspace_files',
+  'read_workspace_file',
 ]);
 
-function parseTagToolCallPayload(rawJson: string, index: number): ToolCallRecord | null {
-  const parsed = parseToolArgumentsJson(rawJson);
-  if (!parsed) return null;
+function isRecognizedToolName(name: string, activeToolNames?: Set<string>): boolean {
+  if (!name) return false;
+  if (activeToolNames && activeToolNames.size > 0) {
+    return activeToolNames.has(name);
+  }
+  return KNOWN_WORKSPACE_TOOL_NAMES.has(name) || name.startsWith('mcp_');
+}
 
+function parseSingleToolCallObject(
+  parsed: Record<string, unknown>,
+  index: number,
+): ToolCallRecord | null {
   // Support both `{ name, arguments|parameters|args|input }` and `{ function: { name, arguments|parameters } }`
   const fnObj =
     parsed.function && typeof parsed.function === 'object' && !Array.isArray(parsed.function)
@@ -391,6 +418,152 @@ function parseTagToolCallPayload(rawJson: string, index: number): ToolCallRecord
   };
 }
 
+function parseXmlFunctionCalls(rawText: string, startIndex: number): ToolCallRecord[] {
+  const results: ToolCallRecord[] = [];
+  const fnRegex = /<function=([a-zA-Z0-9_.-]+)\s*>([\s\S]*?)<\/function>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fnRegex.exec(rawText)) !== null) {
+    const name = match[1].trim();
+    const inner = match[2] ?? '';
+    const args: Record<string, unknown> = {};
+    const paramRegex = /<parameter=([a-zA-Z0-9_.-]+)\s*>([\s\S]*?)<\/parameter>/gi;
+    let pMatch: RegExpExecArray | null;
+    while ((pMatch = paramRegex.exec(inner)) !== null) {
+      const key = pMatch[1].trim();
+      const rawVal = pMatch[2].replace(/^\r?\n/, '').replace(/\r?\n$/, '');
+      const trimmedVal = rawVal.trim();
+      if (trimmedVal === 'true') {
+        args[key] = true;
+      } else if (trimmedVal === 'false') {
+        args[key] = false;
+      } else if (/^-?\d+(?:\.\d+)?$/.test(trimmedVal) && trimmedVal.length <= 12) {
+        args[key] = Number(trimmedVal);
+      } else if (
+        (trimmedVal.startsWith('{') && trimmedVal.endsWith('}')) ||
+        (trimmedVal.startsWith('[') && trimmedVal.endsWith(']'))
+      ) {
+        try {
+          args[key] = JSON.parse(trimmedVal);
+        } catch {
+          args[key] = rawVal;
+        }
+      } else {
+        args[key] = rawVal;
+      }
+    }
+    results.push({
+      id: `call_xml_${startIndex + results.length}_${Date.now().toString(36)}`,
+      type: 'function',
+      function: {
+        name,
+        arguments: JSON.stringify(args),
+      },
+    });
+  }
+  return results;
+}
+
+function parseTagToolCallPayloads(rawPayload: string, startIndex: number): ToolCallRecord[] {
+  const trimmed = rawPayload.trim();
+  if (!trimmed) return [];
+
+  // Qwen3-Coder / Llama XML style inside <tool_call>...</tool_call>
+  if (/<function=[a-zA-Z0-9_.-]+\s*>/i.test(trimmed)) {
+    const xmlCalls = parseXmlFunctionCalls(trimmed, startIndex);
+    if (xmlCalls.length > 0) return xmlCalls;
+  }
+
+  // JSON array of tool calls (e.g., Mistral / multi-tool)
+  if (trimmed.startsWith('[')) {
+    try {
+      const arr = JSON.parse(trimmed);
+      if (Array.isArray(arr)) {
+        const out: ToolCallRecord[] = [];
+        for (const item of arr) {
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const parsed = parseSingleToolCallObject(
+              item as Record<string, unknown>,
+              startIndex + out.length,
+            );
+            if (parsed) out.push(parsed);
+          }
+        }
+        if (out.length > 0) return out;
+      }
+    } catch {
+      // Fall through to object parser
+    }
+  }
+
+  const parsed = parseToolArgumentsJson(trimmed);
+  if (!parsed) return [];
+  const single = parseSingleToolCallObject(parsed, startIndex);
+  return single ? [single] : [];
+}
+
+/**
+ * Extracts fallback tool calls emitted as plain text by local models that do not
+ * emit native OpenAI `delta.tool_calls` (Mistral `[TOOL_CALLS]`, XML `<function=...>`,
+ * fenced JSON, or bare JSON objects/arrays).
+ */
+export function extractFallbackToolCallsFromText(
+  visibleText: string,
+  activeToolNames?: Set<string>,
+): ToolCallRecord[] {
+  const trimmed = visibleText.trim();
+  if (!trimmed) return [];
+
+  // 0. Explicit <tool_call>...</tool_call> or <function_call>...</function_call> blocks
+  const tagMatches = [
+    ...trimmed.matchAll(/<(?:tool_call|function_call)>([\s\S]*?)<\/(?:tool_call|function_call)>/gi),
+  ];
+  if (tagMatches.length > 0) {
+    const out: ToolCallRecord[] = [];
+    for (const m of tagMatches) {
+      const parsed = parseTagToolCallPayloads(m[1], out.length).filter((c) =>
+        isRecognizedToolName(c.function.name, activeToolNames),
+      );
+      out.push(...parsed);
+    }
+    if (out.length > 0) return out;
+  }
+
+  // 1. Standalone Qwen3-Coder / Llama XML <function=name><parameter=k>v</parameter></function>
+  if (/<function=[a-zA-Z0-9_.-]+\s*>/i.test(trimmed)) {
+    const xmlCalls = parseXmlFunctionCalls(trimmed, 0).filter((c) =>
+      isRecognizedToolName(c.function.name, activeToolNames),
+    );
+    if (xmlCalls.length > 0) return xmlCalls;
+  }
+
+  // 2. Mistral `[TOOL_CALLS] [...]` or `[TOOL_CALLS] {...}`
+  const mistralIdx = trimmed.indexOf('[TOOL_CALLS]');
+  if (mistralIdx !== -1) {
+    const afterMarker = trimmed.slice(mistralIdx + '[TOOL_CALLS]'.length).trim();
+    const mistralCalls = parseTagToolCallPayloads(afterMarker, 0).filter((c) =>
+      isRecognizedToolName(c.function.name, activeToolNames),
+    );
+    if (mistralCalls.length > 0) return mistralCalls;
+  }
+
+  // 3. Bare or fenced JSON object / array matching known/active tool names
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (
+    (unfenced.startsWith('{') && unfenced.endsWith('}')) ||
+    (unfenced.startsWith('[') && unfenced.endsWith(']'))
+  ) {
+    const bareCalls = parseTagToolCallPayloads(unfenced, 0).filter((c) =>
+      isRecognizedToolName(c.function.name, activeToolNames),
+    );
+    if (bareCalls.length > 0) return bareCalls;
+  }
+
+  return [];
+}
+
 /**
  * Consumes an OpenAI-compatible SSE ReadableStream, flushing any trailing
  * decoder bytes and buffered line data if the stream closes without a newline.
@@ -399,6 +572,7 @@ export async function consumeSseStream(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
   callbacks: StreamCallbacks,
+  activeToolNames?: string[],
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -407,6 +581,8 @@ export async function consumeSseStream(
   let streamedDeltas = 0;
   let latestUsageTokens: number | undefined;
   let stopReason: StreamStopReason = 'done';
+  const activeToolSet =
+    activeToolNames && activeToolNames.length > 0 ? new Set(activeToolNames) : undefined;
 
   let emittedThinkingInChunk = false;
   let emittedContentInChunk = false;
@@ -419,8 +595,8 @@ export async function consumeSseStream(
   let accumulatedVisibleText = '';
 
   const recordParsedTagTool = (rawPayload: string) => {
-    const parsed = parseTagToolCallPayload(rawPayload, tagToolCalls.length);
-    if (parsed) {
+    const parsedCalls = parseTagToolCallPayloads(rawPayload, tagToolCalls.length);
+    for (const parsed of parsedCalls) {
       tagToolCalls.push(parsed);
       if (!notifiedToolNames.has(parsed.function.name)) {
         notifiedToolNames.add(parsed.function.name);
@@ -528,18 +704,15 @@ export async function consumeSseStream(
       .filter((call) => call.function.name.length > 0);
     let collectedTools = collectedNative.length > 0 ? collectedNative : tagToolCalls;
 
-    // Fallback: some local models emit a standalone JSON tool call without <tool_call> tags
+    // Fallback: some local models emit Mistral [TOOL_CALLS], XML <function=...>,
+    // or standalone JSON tool calls without <tool_call> tags
     if (collectedTools.length === 0 && accumulatedVisibleText.trim()) {
-      const trimmedVisible = accumulatedVisibleText
-        .trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-      if (trimmedVisible.startsWith('{') && trimmedVisible.endsWith('}')) {
-        const bareCandidate = parseTagToolCallPayload(trimmedVisible, 0);
-        if (bareCandidate && KNOWN_WORKSPACE_TOOL_NAMES.has(bareCandidate.function.name)) {
-          collectedTools = [bareCandidate];
-        }
+      const fallbackCalls = extractFallbackToolCallsFromText(
+        accumulatedVisibleText,
+        activeToolSet,
+      );
+      if (fallbackCalls.length > 0) {
+        collectedTools = fallbackCalls;
       }
     }
 
@@ -735,6 +908,91 @@ export function generateDeterministicMockReply(
       return `${action} \`${filename}\`${lines ? ` (${lines} lines)` : ''} in the persistent **Files** tab so you can reference it in any chat without re-uploading.`;
     }
 
+    if (lastMsg.name === LIST_FILES_TOOL_NAME) {
+      const entries = Array.isArray(parsed?.entries)
+        ? (parsed.entries as Array<{ path?: string; type?: string }>)
+        : [];
+      const subdir = typeof parsed?.subdir === 'string' ? parsed.subdir : '.';
+      const preview = entries
+        .slice(0, 12)
+        .map((e) => `- \`${e.path ?? '?'}\`${e.type === 'dir' ? '/' : ''}`)
+        .join('\n');
+      return entries.length > 0
+        ? `Inspected \`${subdir}\` and found **${entries.length}** item${entries.length === 1 ? '' : 's'}:\n\n${preview}${entries.length > 12 ? `\n- ...and ${entries.length - 12} more` : ''}`
+        : `Inspected \`${subdir}\` — the folder is currently empty.`;
+    }
+
+    if (lastMsg.name === READ_FILE_LINES_TOOL_NAME) {
+      const filePath = typeof parsed?.path === 'string' ? parsed.path : 'file';
+      const startLine = typeof parsed?.start_line === 'number' ? parsed.start_line : 1;
+      const endLine = typeof parsed?.end_line === 'number' ? parsed.end_line : startLine;
+      const totalLines = typeof parsed?.total_lines === 'number' ? parsed.total_lines : endLine;
+      const content = typeof parsed?.content === 'string' ? parsed.content : '';
+      const snippet = content.split('\n').slice(0, 10).join('\n');
+      return `Read \`${filePath}\` lines ${startLine}–${endLine} of ${totalLines}.${snippet ? `\n\n\`\`\`text\n${snippet}\n\`\`\`` : ''}`;
+    }
+
+    if (lastMsg.name === SEARCH_IN_FILES_TOOL_NAME) {
+      const query = typeof parsed?.query === 'string' ? parsed.query : '';
+      const matches = Array.isArray(parsed?.matches)
+        ? (parsed.matches as Array<{ path?: string; line?: number; text?: string }>)
+        : [];
+      if (matches.length === 0) {
+        return `Searched the project for \`${query}\` and found no matches.`;
+      }
+      const bullets = matches
+        .slice(0, 8)
+        .map((m) => `- \`${m.path ?? '?'}:${m.line ?? '?'}\` — ${(m.text ?? '').trim()}`)
+        .join('\n');
+      return `Found **${matches.length}** match${matches.length === 1 ? '' : 'es'} for \`${query}\`:\n\n${bullets}`;
+    }
+
+    if (lastMsg.name === EDIT_PROJECT_FILE_TOOL_NAME) {
+      if (parsed?.status === 'denied') {
+        return `Edit to \`${typeof parsed.path === 'string' ? parsed.path : 'project file'}\` was declined. No disk files were modified.`;
+      }
+      const filePath = typeof parsed?.path === 'string' ? parsed.path : 'project file';
+      const appliedEdits = typeof parsed?.applied_edits === 'number' ? parsed.applied_edits : 1;
+      const diffPreview = typeof parsed?.diff_preview === 'string' ? parsed.diff_preview : '';
+      return `Applied ${appliedEdits} surgical edit${appliedEdits === 1 ? '' : 's'} to \`${filePath}\`.${diffPreview ? `\n\n\`\`\`diff\n${diffPreview}\n\`\`\`` : ''}`;
+    }
+
+    if (lastMsg.name === WRITE_PROJECT_FILE_TOOL_NAME) {
+      if (parsed?.status === 'denied') {
+        return `Write to \`${typeof parsed.path === 'string' ? parsed.path : 'project file'}\` was declined. No disk files were modified.`;
+      }
+      const filePath = typeof parsed?.path === 'string' ? parsed.path : 'project file';
+      const action = parsed?.action === 'overwritten' ? 'Updated' : 'Created';
+      const lines = typeof parsed?.lines === 'number' ? parsed.lines : undefined;
+      return `${action} \`${filePath}\`${lines !== undefined ? ` (${lines} lines)` : ''} inside the scoped project folder.`;
+    }
+
+    if (lastMsg.name === RUN_CHECK_TOOL_NAME) {
+      if (parsed?.status === 'denied') {
+        return `Command execution (\`${typeof parsed.command === 'string' ? parsed.command : 'check'}\`) was declined by the user.`;
+      }
+      const command = typeof parsed?.command === 'string' ? parsed.command : 'check';
+      const passed = parsed?.passed === true;
+      const exitCode = typeof parsed?.exit_code === 'number' ? parsed.exit_code : passed ? 0 : 1;
+      const output = (
+        (typeof parsed?.stdout === 'string' ? parsed.stdout : '') +
+        '\n' +
+        (typeof parsed?.stderr === 'string' ? parsed.stderr : '')
+      ).trim();
+      const excerpt = output ? `\n\n\`\`\`text\n${output.slice(0, 600)}\n\`\`\`` : '';
+      return `Check \`${command}\` ${passed ? 'passed' : 'failed'} (exit code ${exitCode}).${excerpt}`;
+    }
+
+    if (lastMsg.name === UPDATE_PLAN_TOOL_NAME) {
+      const guidance = typeof parsed?.guidance === 'string' ? parsed.guidance : 'Plan updated.';
+      return guidance;
+    }
+
+    if (lastMsg.name?.startsWith('mcp_')) {
+      const text = typeof parsed?.content === 'string' ? parsed.content : JSON.stringify(parsed ?? {});
+      return `Completed MCP tool \`${lastMsg.name}\`:\n\n\`\`\`text\n${text.slice(0, 600)}\n\`\`\``;
+    }
+
     const filename = typeof parsed?.filename === 'string' ? parsed.filename : 'generated_file';
     const lines = typeof parsed?.lines === 'number' ? parsed.lines : undefined;
     const language = typeof parsed?.language === 'string' ? parsed.language : 'code';
@@ -904,10 +1162,25 @@ function detectMockToolCallRequest(
 ): ToolCallRecord | null {
   if (!tools || tools.length === 0) return null;
   const lastMsg = messages[messages.length - 1];
-  if (!lastMsg || lastMsg.role === 'tool') return null;
+  if (!lastMsg) return null;
 
   const availableNames = new Set(tools.map((t) => t.function.name));
-  const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+
+  // Collect tool messages executed since the latest user message so Agent mode can run multi-step flows
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const turnToolMsgs =
+    lastUserIdx >= 0
+      ? messages.slice(lastUserIdx + 1).filter((m) => m.role === 'tool')
+      : [];
+  const calledInThisTurn = new Set(turnToolMsgs.map((m) => m.name ?? ''));
+
+  const lastUser = lastUserIdx >= 0 ? (messages[lastUserIdx].content ?? '') : '';
   const attachIdx = lastUser.search(/\n*\[Attached local file/i);
   const userInstruction = (attachIdx >= 0 ? lastUser.slice(0, attachIdx) : lastUser).trim();
   const attachmentSection = attachIdx >= 0 ? lastUser.slice(attachIdx) : '';
@@ -917,6 +1190,150 @@ function detectMockToolCallRequest(
     userInstruction,
   );
   const knownFiles = findGeneratedFilesInMessages(messages);
+
+  // --- Agent mode multi-step deterministic mock flow ---
+  const isAgentScopedMode =
+    availableNames.has(LIST_FILES_TOOL_NAME) && availableNames.has(READ_FILE_LINES_TOOL_NAME);
+  if (isAgentScopedMode || availableNames.has(UPDATE_PLAN_TOOL_NAME)) {
+    const wantsRunCheck =
+      availableNames.has(RUN_CHECK_TOOL_NAME) &&
+      /\b(run_check|run check|run tests?|execute command|run command|verify tests?|npm test|pytest|node\s+-e)\b/i.test(
+        userInstruction,
+      );
+    const wantsProjectEdit =
+      availableNames.has(EDIT_PROJECT_FILE_TOOL_NAME) &&
+      Boolean(explicitFilenameMatch) &&
+      /\b(edit|modify|update|patch|change|replace|fix|refactor)\b/i.test(userInstruction);
+    const wantsProjectWrite =
+      availableNames.has(WRITE_PROJECT_FILE_TOOL_NAME) &&
+      Boolean(explicitFilenameMatch) &&
+      !wantsProjectEdit &&
+      /\b(create|write|add|generate)\b/i.test(userInstruction);
+    const wantsProjectSearch =
+      availableNames.has(SEARCH_IN_FILES_TOOL_NAME) &&
+      /\b(search_in_files|search|grep|find occurrences|find all|look for)\b/i.test(userInstruction) &&
+      !/\bmemory\b/i.test(userInstruction);
+    const wantsProjectRead =
+      availableNames.has(READ_FILE_LINES_TOOL_NAME) &&
+      Boolean(explicitFilenameMatch) &&
+      /\b(read|inspect|open|show|check|review|view)\b/i.test(userInstruction);
+    const wantsProjectList =
+      availableNames.has(LIST_FILES_TOOL_NAME) &&
+      /\b(list_files|list files|list project|explore|inspect (?:the )?(?:project|folder|repo|directory)|what files|project structure)\b/i.test(
+        userInstruction,
+      );
+
+    // If a terminal action already ran in this turn, stop calling tools and summarize cleanly
+    const finishedTerminalAgentStep =
+      calledInThisTurn.has(EDIT_PROJECT_FILE_TOOL_NAME) ||
+      calledInThisTurn.has(WRITE_PROJECT_FILE_TOOL_NAME) ||
+      calledInThisTurn.has(RUN_CHECK_TOOL_NAME) ||
+      (calledInThisTurn.has(SEARCH_IN_FILES_TOOL_NAME) && !wantsProjectEdit && !wantsRunCheck) ||
+      (calledInThisTurn.has(LIST_FILES_TOOL_NAME) &&
+        !wantsProjectRead &&
+        !wantsProjectEdit &&
+        !wantsProjectWrite &&
+        !wantsRunCheck) ||
+      (calledInThisTurn.has(READ_FILE_LINES_TOOL_NAME) && !wantsProjectEdit && !wantsRunCheck);
+
+    if (finishedTerminalAgentStep) {
+      return null;
+    }
+
+    const hasAgentIntent =
+      wantsRunCheck ||
+      wantsProjectEdit ||
+      wantsProjectWrite ||
+      wantsProjectSearch ||
+      wantsProjectRead ||
+      wantsProjectList;
+
+    if (hasAgentIntent) {
+      // Step 1: Set an execution plan first when update_plan is available
+      if (
+        availableNames.has(UPDATE_PLAN_TOOL_NAME) &&
+        !calledInThisTurn.has(UPDATE_PLAN_TOOL_NAME)
+      ) {
+        const target = explicitFilenameMatch?.[1] ?? 'project files';
+        const steps = wantsProjectEdit
+          ? [
+              { title: `Inspect ${target}`, status: 'in_progress' },
+              { title: `Apply surgical edit to ${target}`, status: 'pending' },
+              { title: 'Summarize verified changes', status: 'pending' },
+            ]
+          : wantsRunCheck
+            ? [
+                { title: 'Prepare verification command', status: 'in_progress' },
+                { title: 'Run project check', status: 'pending' },
+                { title: 'Report check outcome', status: 'pending' },
+              ]
+            : [
+                { title: `Inspect ${target}`, status: 'in_progress' },
+                { title: 'Report findings accurately', status: 'pending' },
+              ];
+        return makeMockToolCall(UPDATE_PLAN_TOOL_NAME, { steps });
+      }
+
+      if (wantsProjectSearch && !calledInThisTurn.has(SEARCH_IN_FILES_TOOL_NAME)) {
+        const quoted = /[`"']([^`"']{2,60})[`"']/.exec(userInstruction);
+        const query = quoted?.[1] ?? userInstruction.split(/\s+/).pop()?.replace(/[?.!]+$/, '') ?? 'export';
+        return makeMockToolCall(SEARCH_IN_FILES_TOOL_NAME, { query });
+      }
+
+      if (
+        (wantsProjectRead || wantsProjectEdit) &&
+        explicitFilenameMatch?.[1] &&
+        !calledInThisTurn.has(READ_FILE_LINES_TOOL_NAME)
+      ) {
+        return makeMockToolCall(READ_FILE_LINES_TOOL_NAME, {
+          path: explicitFilenameMatch[1],
+          start_line: 1,
+          end_line: 40,
+        });
+      }
+
+      if (wantsProjectEdit && explicitFilenameMatch?.[1] && !calledInThisTurn.has(EDIT_PROJECT_FILE_TOOL_NAME)) {
+        const targetPath = explicitFilenameMatch[1];
+        const replaceMatch = /\breplace\s+[`"']([^`"']+)[`"']\s+with\s+[`"']([^`"']*)[`"']/i.exec(
+          userInstruction,
+        );
+        if (replaceMatch) {
+          return makeMockToolCall(EDIT_PROJECT_FILE_TOOL_NAME, {
+            path: targetPath,
+            old_text: replaceMatch[1],
+            new_text: replaceMatch[2],
+          });
+        }
+        return makeMockToolCall(EDIT_PROJECT_FILE_TOOL_NAME, {
+          path: targetPath,
+          start_line: 1,
+          end_line: 1,
+          replacement: buildMockCommentLineForFilename(targetPath),
+        });
+      }
+
+      if (wantsProjectWrite && explicitFilenameMatch?.[1] && !calledInThisTurn.has(WRITE_PROJECT_FILE_TOOL_NAME)) {
+        const targetPath = explicitFilenameMatch[1];
+        return makeMockToolCall(WRITE_PROJECT_FILE_TOOL_NAME, {
+          path: targetPath,
+          content: `${buildMockCommentLineForFilename(targetPath)}\nexport const ready = true;\n`,
+        });
+      }
+
+      if (wantsRunCheck && !calledInThisTurn.has(RUN_CHECK_TOOL_NAME)) {
+        const backtickedCmd = /`([^`]+)`/.exec(userInstruction)?.[1]?.trim();
+        const command = backtickedCmd || 'node -e "console.log(\'agent-check-ok\')"';
+        return makeMockToolCall(RUN_CHECK_TOOL_NAME, { command });
+      }
+
+      if (wantsProjectList && !calledInThisTurn.has(LIST_FILES_TOOL_NAME)) {
+        return makeMockToolCall(LIST_FILES_TOOL_NAME, { max_depth: 3 });
+      }
+    }
+  }
+
+  // Standard single-step Chat/Tier1 tools stop once a tool message was just returned
+  if (lastMsg.role === 'tool') return null;
 
   // 0. save_workspace_file (remember/store a file in the persistent Files tab ONLY when explicitly requested)
   const wantsFilesTabSave =
@@ -1761,6 +2178,8 @@ export class InferenceController {
       );
     }
 
+    const activeToolNames =
+      params.activeToolNames ?? params.tools?.map((t) => t.function.name);
     const respContentType = (resp.headers.get('content-type') ?? '').toLowerCase();
     if (respContentType.includes('application/json')) {
       const rawJsonText = await resp.text();
@@ -1772,10 +2191,10 @@ export class InferenceController {
           controller.close();
         },
       });
-      await consumeSseStream(singleStream, signal, callbacks);
+      await consumeSseStream(singleStream, signal, callbacks, activeToolNames);
       return;
     }
 
-    await consumeSseStream(resp.body, signal, callbacks);
+    await consumeSseStream(resp.body, signal, callbacks, activeToolNames);
   }
 }

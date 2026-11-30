@@ -1,3 +1,4 @@
+import type { AgentExecutionProfile } from './agentPolicy';
 import { isLocalEndpoint } from './privacy';
 import { parseToolArgumentsJson } from './tools';
 import type {
@@ -14,6 +15,7 @@ export const LIST_FILES_TOOL_NAME = 'list_files';
 export const READ_FILE_LINES_TOOL_NAME = 'read_file_lines';
 export const SEARCH_IN_FILES_TOOL_NAME = 'search_in_files';
 export const WRITE_PROJECT_FILE_TOOL_NAME = 'write_project_file';
+export const EDIT_PROJECT_FILE_TOOL_NAME = 'edit_project_file';
 export const RUN_CHECK_TOOL_NAME = 'run_check';
 export const UPDATE_PLAN_TOOL_NAME = 'update_plan';
 
@@ -22,6 +24,7 @@ export const SCOPED_FOLDER_TOOL_NAMES = new Set([
   READ_FILE_LINES_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
+  EDIT_PROJECT_FILE_TOOL_NAME,
 ]);
 
 export const LIST_FILES_TOOL_DEFINITION: ToolDefinition = {
@@ -87,7 +90,7 @@ export const WRITE_PROJECT_FILE_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: WRITE_PROJECT_FILE_TOOL_NAME,
     description:
-      'Create or overwrite a file inside the user-selected local project folder. Requires explicit per-write user confirmation before touching disk.',
+      'Create a new file or overwrite an entire file inside the user-selected local project folder. Requires explicit per-write user confirmation before touching disk.',
     parameters: {
       type: 'object',
       properties: {
@@ -95,6 +98,41 @@ export const WRITE_PROJECT_FILE_TOOL_DEFINITION: ToolDefinition = {
         content: { type: 'string' },
       },
       required: ['path', 'content'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export const EDIT_PROJECT_FILE_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: EDIT_PROJECT_FILE_TOOL_NAME,
+    description:
+      'Make a targeted surgical edit to an existing file in the scoped project folder without rewriting the entire file. Pass (old_text + new_text), an edits array, or (start_line + end_line + replacement). Requires explicit user Allow confirmation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        old_text: { type: 'string' },
+        new_text: { type: 'string' },
+        replace_all: { type: 'boolean' },
+        edits: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              old_text: { type: 'string' },
+              new_text: { type: 'string' },
+              replace_all: { type: 'boolean' },
+            },
+            required: ['old_text', 'new_text'],
+          },
+        },
+        start_line: { type: 'integer', minimum: 1 },
+        end_line: { type: 'integer', minimum: 1 },
+        replacement: { type: 'string' },
+      },
+      required: ['path'],
       additionalProperties: false,
     },
   },
@@ -166,7 +204,10 @@ function slugifyToolSegment(raw: string): string {
   return clean || 'tool';
 }
 
-export function buildMcpToolRegistry(mcpServers: McpServerConfig[] = []): {
+export function buildMcpToolRegistry(
+  mcpServers: McpServerConfig[] = [],
+  maxTools = 16,
+): {
   definitions: ToolDefinition[];
   entries: RegisteredMcpTool[];
   lookup: Map<string, RegisteredMcpTool>;
@@ -174,6 +215,10 @@ export function buildMcpToolRegistry(mcpServers: McpServerConfig[] = []): {
   const definitions: ToolDefinition[] = [];
   const entries: RegisteredMcpTool[] = [];
   const lookup = new Map<string, RegisteredMcpTool>();
+  const toolCap = Math.max(0, Math.floor(maxTools));
+  if (toolCap === 0) {
+    return { definitions, entries, lookup };
+  }
 
   for (const server of mcpServers) {
     if (!server.enabled || !isLocalEndpoint(server.endpoint)) continue;
@@ -208,7 +253,7 @@ export function buildMcpToolRegistry(mcpServers: McpServerConfig[] = []): {
       definitions.push(definition);
       entries.push(entry);
       lookup.set(fnName, entry);
-      if (definitions.length >= 16) {
+      if (definitions.length >= toolCap) {
         return { definitions, entries, lookup };
       }
     }
@@ -217,9 +262,114 @@ export function buildMcpToolRegistry(mcpServers: McpServerConfig[] = []): {
   return { definitions, entries, lookup };
 }
 
+function stripSchemaDescriptions(schema: unknown): unknown {
+  if (Array.isArray(schema)) {
+    return schema.map((item) => stripSchemaDescriptions(item));
+  }
+  if (schema && typeof schema === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(schema as Record<string, unknown>)) {
+      if (
+        k === 'description' ||
+        k === 'additionalProperties' ||
+        k === 'minimum' ||
+        k === 'maximum' ||
+        k === 'default'
+      ) {
+        continue;
+      }
+      out[k] = stripSchemaDescriptions(v);
+    }
+    return out;
+  }
+  return schema;
+}
+
+function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefinition {
+  const shortDescriptions: Record<string, string> = {
+    [LIST_FILES_TOOL_NAME]: 'List files.',
+    [READ_FILE_LINES_TOOL_NAME]: 'Read lines.',
+    [SEARCH_IN_FILES_TOOL_NAME]: 'Search files.',
+    [WRITE_PROJECT_FILE_TOOL_NAME]: 'Write file.',
+    [EDIT_PROJECT_FILE_TOOL_NAME]: micro
+      ? 'Edit file.'
+      : 'Edit file via old_text/new_text or start_line/end_line.',
+    [RUN_CHECK_TOOL_NAME]: 'Run check.',
+    [UPDATE_PLAN_TOOL_NAME]: 'Update plan.',
+  };
+  const compactDesc =
+    shortDescriptions[def.function.name] ??
+    (def.function.description.length > 64
+      ? `${def.function.description.slice(0, 61)}...`
+      : def.function.description);
+
+  let compactParams = stripSchemaDescriptions(def.function.parameters) as Record<
+    string,
+    unknown
+  >;
+  if (def.function.name === EDIT_PROJECT_FILE_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        old_text: { type: 'string' },
+        new_text: { type: 'string' },
+      },
+      required: ['path', 'old_text', 'new_text'],
+    };
+  } else if (def.function.name === LIST_FILES_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        subdir: { type: 'string' },
+      },
+    };
+  } else if (def.function.name === READ_FILE_LINES_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        start_line: { type: 'integer' },
+        end_line: { type: 'integer' },
+      },
+      required: ['path'],
+    };
+  } else if (def.function.name === SEARCH_IN_FILES_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        subdir: { type: 'string' },
+      },
+      required: ['query'],
+    };
+  } else if (def.function.name === RUN_CHECK_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+      },
+      required: ['command'],
+    };
+  }
+
+  return {
+    type: 'function',
+    function: {
+      name: def.function.name,
+      description: compactDesc,
+      parameters: compactParams,
+    },
+  };
+}
+
 export function selectOptInLocalAndMcpTools(
   settings: Pick<AppSettings, 'projectTools' | 'mcpServers'>,
   sessionKind: 'chat' | 'agent' = 'chat',
+  options?: {
+    profile?: AgentExecutionProfile;
+    modelContextLimit?: number;
+  },
 ): {
   definitions: ToolDefinition[];
   mcpLookup: Map<string, RegisteredMcpTool>;
@@ -230,24 +380,48 @@ export function selectOptInLocalAndMcpTools(
   const hasScopedFolder =
     sessionKind === 'agent' ? hasRootDir : Boolean(project?.enabled && hasRootDir);
 
+  const profile = options?.profile;
+  const ctxLimit = profile?.effectiveContextLimit ?? options?.modelContextLimit;
+  const isMicro = profile ? profile.contextTier === 'micro' : ctxLimit !== undefined && ctxLimit < 2048;
+  const includeWriteProjectFile = ctxLimit === undefined || ctxLimit >= 1536;
+  const includeSearch = profile ? profile.includeSearchTool : ctxLimit === undefined || ctxLimit >= 1536;
+  const includeUpdatePlan = profile ? profile.includeUpdatePlan : ctxLimit === undefined || ctxLimit >= 3072;
+  const includeRunCheck =
+    (sessionKind === 'agent' || Boolean(project?.runCheckEnabled)) &&
+    (profile ? profile.includeRunCheck : ctxLimit === undefined || ctxLimit >= 1536);
+  const maxMcpTools = profile
+    ? profile.maxMcpTools
+    : ctxLimit !== undefined && ctxLimit < 2048
+      ? 0
+      : ctxLimit !== undefined && ctxLimit < 4096
+        ? 2
+        : 16;
+  const useCompact = Boolean(profile?.useCompactToolSchemas) || (ctxLimit !== undefined && ctxLimit <= 4096);
+
   if (hasScopedFolder) {
-    definitions.push(
-      LIST_FILES_TOOL_DEFINITION,
-      READ_FILE_LINES_TOOL_DEFINITION,
-      SEARCH_IN_FILES_TOOL_DEFINITION,
-      WRITE_PROJECT_FILE_TOOL_DEFINITION,
-    );
+    definitions.push(LIST_FILES_TOOL_DEFINITION, READ_FILE_LINES_TOOL_DEFINITION);
+    if (includeSearch) {
+      definitions.push(SEARCH_IN_FILES_TOOL_DEFINITION);
+    }
+    definitions.push(EDIT_PROJECT_FILE_TOOL_DEFINITION);
+    if (includeWriteProjectFile) {
+      definitions.push(WRITE_PROJECT_FILE_TOOL_DEFINITION);
+    }
   }
-  if (sessionKind === 'agent') {
+  if (sessionKind === 'agent' && includeUpdatePlan) {
     definitions.push(UPDATE_PLAN_TOOL_DEFINITION);
   }
-  if (sessionKind === 'agent' || project?.runCheckEnabled) {
+  if (includeRunCheck) {
     definitions.push(RUN_CHECK_TOOL_DEFINITION);
   }
 
-  const mcp = buildMcpToolRegistry(settings.mcpServers ?? []);
+  const mcp = buildMcpToolRegistry(settings.mcpServers ?? [], maxMcpTools);
   definitions.push(...mcp.definitions);
-  return { definitions, mcpLookup: mcp.lookup };
+
+  return {
+    definitions: useCompact ? definitions.map((d) => compactToolDefinition(d, isMicro)) : definitions,
+    mcpLookup: mcp.lookup,
+  };
 }
 
 export function buildLocalToolsPolicySection(
@@ -256,28 +430,36 @@ export function buildLocalToolsPolicySection(
   hasRunCheck: boolean,
   hasScopedFolderTools = Boolean(projectTools?.enabled && projectTools?.rootDir?.trim()),
   hasUpdatePlan = false,
+  compact = false,
 ): string {
   const sections: string[] = [];
 
   if (hasUpdatePlan) {
     sections.push(
-      `[Agent Execution Plan]
+      compact
+        ? `[Plan] Use update_plan to track steps.`
+        : `[Agent Execution Plan]
 - \`update_plan\`: Track your visible task checklist (\`pending\`, \`in_progress\`, \`done\`, \`failed\`, \`skipped\`). For multi-step work, set an initial 3-6 step plan first, keep the active step \`in_progress\`, and mark steps \`done\` as they finish so your current step remains anchored.`,
     );
   }
 
   if (hasScopedFolderTools && projectTools?.rootDir?.trim()) {
     sections.push(
-      `[Scoped Local Project Folder]
+      compact
+        ? `[Project Root] ${projectTools.rootDir.trim()}`
+        : `[Scoped Local Project Folder]
 Root folder: ${projectTools.rootDir.trim()}
 - \`list_files\`, \`read_file_lines\`, \`search_in_files\`: Inspect files strictly inside this project folder.
-- \`write_project_file\`: Create or overwrite a file in this folder (always asks the user for per-write confirmation).`,
+- \`edit_project_file\`: Make targeted surgical edits to existing files (preferred over full rewrites; asks user confirmation with diff preview).
+- \`write_project_file\`: Create a new file or overwrite an entire file in this folder (always asks the user for per-write confirmation).`,
     );
   }
 
   if (hasRunCheck) {
     sections.push(
-      `[Command / Test Runner]
+      compact
+        ? `[Checks] Use run_check to test/build (asks approval).`
+        : `[Command / Test Runner]
 - \`run_check\`: Propose a compiler/test check command (always waits for user Allow confirmation). Only truncated stdout/stderr and exit code are returned so you can fix failures iteratively.`,
     );
   }
@@ -324,24 +506,58 @@ export function reconcilePlanStepsAfterToolAction(
   steps: AgentPlanStep[],
   action: { toolName: string; targetPath?: string; ok: boolean },
 ): AgentPlanStep[] {
-  if (steps.length === 0 || !action.ok) {
+  if (steps.length === 0) {
+    return steps;
+  }
+
+  // Handle failed check runs by marking the matching verification step failed (until a later pass)
+  if (!action.ok) {
+    if (action.toolName === RUN_CHECK_TOOL_NAME) {
+      const idx = steps.findIndex(
+        (s) =>
+          (s.status === 'in_progress' || s.status === 'pending') &&
+          /\b(test|tests|build|check|verify|lint|compile|run)\b/i.test(s.title),
+      );
+      if (idx >= 0) {
+        return steps.map((s, i) => (i === idx ? { ...s, status: 'failed' as const } : s));
+      }
+    }
     return steps;
   }
 
   let matchedIdx = -1;
-  if (action.targetPath?.trim()) {
+  if (action.toolName === READ_FILE_LINES_TOOL_NAME && action.targetPath?.trim()) {
     const rawTarget = action.targetPath.trim().toLowerCase();
     const baseName = rawTarget.split(/[\\/]/).pop() ?? rawTarget;
     matchedIdx = steps.findIndex(
       (s) =>
         (s.status === 'in_progress' || s.status === 'pending') &&
+        /\b(inspect|read|review|examine|check|open)\b/i.test(s.title) &&
         (s.title.toLowerCase().includes(rawTarget) ||
           (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
     );
+  } else if (action.targetPath?.trim()) {
+    const rawTarget = action.targetPath.trim().toLowerCase();
+    const baseName = rawTarget.split(/[\\/]/).pop() ?? rawTarget;
+    matchedIdx = steps.findIndex(
+      (s) =>
+        (s.status === 'in_progress' || s.status === 'pending' || s.status === 'failed') &&
+        !/^\s*(inspect|read|review|examine)\b/i.test(s.title) &&
+        (s.title.toLowerCase().includes(rawTarget) ||
+          (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
+    );
+    if (matchedIdx < 0) {
+      matchedIdx = steps.findIndex(
+        (s) =>
+          (s.status === 'in_progress' || s.status === 'pending' || s.status === 'failed') &&
+          (s.title.toLowerCase().includes(rawTarget) ||
+            (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
+      );
+    }
   } else if (action.toolName === RUN_CHECK_TOOL_NAME) {
     matchedIdx = steps.findIndex(
       (s) =>
-        (s.status === 'in_progress' || s.status === 'pending') &&
+        (s.status === 'in_progress' || s.status === 'pending' || s.status === 'failed') &&
         /\b(test|tests|build|check|verify|lint|compile|run)\b/i.test(s.title),
     );
   }
@@ -357,8 +573,22 @@ export function reconcilePlanStepsAfterToolAction(
 export function finalizeCompletedPlanSteps(
   steps: AgentPlanStep[],
   stopReason?: string,
+  options?: {
+    hadError?: boolean;
+    hadDeniedApproval?: boolean;
+    hitRoundLimit?: boolean;
+    cancelled?: boolean;
+  },
 ): AgentPlanStep[] {
-  if (steps.length === 0 || stopReason === 'max_tokens') {
+  if (
+    steps.length === 0 ||
+    stopReason === 'max_tokens' ||
+    options?.hadError ||
+    options?.hadDeniedApproval ||
+    options?.hitRoundLimit ||
+    options?.cancelled ||
+    steps.some((s) => s.status === 'failed')
+  ) {
     return steps;
   }
   let changed = false;
@@ -466,6 +696,145 @@ export function parseWriteProjectFileArgs(rawArgs: string):
   return { ok: true, path: rawPath.trim(), content };
 }
 
+export interface ParsedEditProjectFileArgs {
+  path: string;
+  oldText?: string;
+  newText?: string;
+  replaceAll?: boolean;
+  edits?: Array<{ oldText: string; newText: string; replaceAll?: boolean }>;
+  startLine?: number;
+  endLine?: number;
+  replacement?: string;
+}
+
+function parseFiniteInt(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.floor(val);
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) return Number(val.trim());
+  return undefined;
+}
+
+export function parseEditProjectFileArgs(rawArgs: string):
+  | { ok: true; args: ParsedEditProjectFileArgs }
+  | { ok: false; error: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid JSON arguments for edit_project_file.' };
+  }
+  const rawPath =
+    typeof parsed.path === 'string'
+      ? parsed.path
+      : typeof parsed.file_path === 'string'
+        ? parsed.file_path
+        : typeof parsed.filename === 'string'
+          ? parsed.filename
+          : '';
+  if (!rawPath.trim()) {
+    return { ok: false, error: 'edit_project_file requires a non-empty "path" string.' };
+  }
+
+  const startLine = parseFiniteInt(parsed.start_line ?? parsed.startLine);
+  const endLine = parseFiniteInt(parsed.end_line ?? parsed.endLine);
+  const replacement =
+    typeof parsed.replacement === 'string'
+      ? parsed.replacement
+      : typeof parsed.new_content === 'string'
+        ? parsed.new_content
+        : typeof parsed.content === 'string' && startLine !== undefined
+          ? parsed.content
+          : undefined;
+
+  if (startLine !== undefined && replacement !== undefined) {
+    return {
+      ok: true,
+      args: {
+        path: rawPath.trim(),
+        startLine,
+        endLine: endLine ?? startLine,
+        replacement,
+      },
+    };
+  }
+
+  if (Array.isArray(parsed.edits) && parsed.edits.length > 0) {
+    const edits: Array<{ oldText: string; newText: string; replaceAll?: boolean }> = [];
+    for (const item of parsed.edits.slice(0, 20)) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const oldText =
+        typeof obj.old_text === 'string'
+          ? obj.old_text
+          : typeof obj.oldText === 'string'
+            ? obj.oldText
+            : typeof obj.old_string === 'string'
+              ? obj.old_string
+              : typeof obj.search === 'string'
+                ? obj.search
+                : null;
+      const newText =
+        typeof obj.new_text === 'string'
+          ? obj.new_text
+          : typeof obj.newText === 'string'
+            ? obj.newText
+            : typeof obj.new_string === 'string'
+              ? obj.new_string
+              : typeof obj.replace === 'string'
+                ? obj.replace
+                : null;
+      if (oldText !== null && newText !== null) {
+        edits.push({
+          oldText,
+          newText,
+          replaceAll: obj.replace_all === true || obj.replaceAll === true,
+        });
+      }
+    }
+    if (edits.length > 0) {
+      return { ok: true, args: { path: rawPath.trim(), edits } };
+    }
+  }
+
+  const oldText =
+    typeof parsed.old_text === 'string'
+      ? parsed.old_text
+      : typeof parsed.oldText === 'string'
+        ? parsed.oldText
+        : typeof parsed.old_string === 'string'
+          ? parsed.old_string
+          : typeof parsed.search === 'string'
+            ? parsed.search
+            : typeof parsed.find === 'string'
+              ? parsed.find
+              : null;
+  const newText =
+    typeof parsed.new_text === 'string'
+      ? parsed.new_text
+      : typeof parsed.newText === 'string'
+        ? parsed.newText
+        : typeof parsed.new_string === 'string'
+          ? parsed.new_string
+          : typeof parsed.replace === 'string'
+            ? parsed.replace
+            : null;
+
+  if (oldText !== null && newText !== null) {
+    return {
+      ok: true,
+      args: {
+        path: rawPath.trim(),
+        oldText,
+        newText,
+        replaceAll: parsed.replace_all === true || parsed.replaceAll === true,
+      },
+    };
+  }
+
+  return {
+    ok: false,
+    error:
+      'edit_project_file requires (old_text + new_text), an "edits" array, or (start_line + end_line + replacement).',
+  };
+}
+
 export function parseRunCheckArgs(rawArgs: string):
   | { ok: true; command: string; timeoutMs?: number }
   | { ok: false; error: string } {
@@ -539,6 +908,7 @@ export async function readProjectFileLinesApi(params: {
   path: string;
   startLine?: number;
   endLine?: number;
+  maxLines?: number;
 }) {
   return postJsonApi<{
     ok: boolean;
@@ -598,12 +968,69 @@ export async function writeProjectFileApi(params: {
   }>('/api/project/write-file', params);
 }
 
+export async function editProjectFileApi(params: {
+  rootDir: string;
+  path: string;
+  oldText?: string;
+  newText?: string;
+  replaceAll?: boolean;
+  edits?: Array<{ oldText: string; newText: string; replaceAll?: boolean }>;
+  startLine?: number;
+  endLine?: number;
+  replacement?: string;
+  approved: boolean;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    path?: string;
+    action?: 'edited';
+    appliedEdits?: number;
+    lines?: number;
+    sizeBytes?: number;
+    linesAdded?: number;
+    linesRemoved?: number;
+    diffPreview?: string;
+    content?: string;
+    error?: string;
+  }>('/api/project/edit-file', params);
+}
+
+export async function previewProjectDiffApi(params: {
+  rootDir: string;
+  path: string;
+  mode: 'write' | 'edit';
+  content?: string;
+  oldText?: string;
+  newText?: string;
+  replaceAll?: boolean;
+  edits?: Array<{ oldText: string; newText: string; replaceAll?: boolean }>;
+  startLine?: number;
+  endLine?: number;
+  replacement?: string;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    path?: string;
+    action?: 'created' | 'overwritten' | 'edited';
+    existed?: boolean;
+    appliedEdits?: number;
+    lines?: number;
+    sizeBytes?: number;
+    linesAdded?: number;
+    linesRemoved?: number;
+    diffPreview?: string;
+    diffTruncated?: boolean;
+    error?: string;
+  }>('/api/project/preview-diff', params);
+}
+
 export async function runProjectCheckApi(params: {
   command: string;
   rootDir?: string;
   sessionFiles?: Array<{ filename: string; content: string }>;
   approved: boolean;
   timeoutMs?: number;
+  maxReturnChars?: number;
 }) {
   return postJsonApi<{
     ok: boolean;

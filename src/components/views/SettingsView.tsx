@@ -1184,8 +1184,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <p className="mt-1 text-[12.5px] text-[var(--lc-surf-mute)]">
               Restricts local filesystem access (`list_files`, `read_file_lines`, `search_in_files`,
-              `write_project_file`) strictly to one chosen project folder. Every disk write and
-              command execution pauses for your explicit confirmation click.
+              `edit_project_file`, `write_project_file`) strictly to one chosen project folder. Every
+              disk edit, write, and command execution pauses for your explicit confirmation click.
             </p>
 
             <div className="mt-4 space-y-3.5">
@@ -1248,8 +1248,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Enable Scoped Local Folder Tools
                   </div>
                   <p className="mt-0.5 text-[12px] text-[var(--lc-surf-mute)]">
-                    Exposes `list_files`, `read_file_lines`, `search_in_files`, and
-                    `write_project_file` (with per-write confirmation) for the folder above.
+                    Exposes `list_files`, `read_file_lines`, `search_in_files`, `edit_project_file`,
+                    and `write_project_file` (with diff previews &amp; per-action confirmation) for the
+                    folder above.
                   </p>
                 </div>
                 <button

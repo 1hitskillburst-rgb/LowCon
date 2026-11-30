@@ -17,6 +17,7 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     filePath: string;
     startLine?: number;
     endLine?: number;
+    maxLines?: number;
   }) => Record<string, unknown>;
   readProjectFileFull: (params: { rootDir: string; filePath: string }) => Record<string, unknown>;
   searchInProjectFiles: (params: {
@@ -33,12 +34,38 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     content: string;
     approved: boolean;
   }) => Record<string, unknown>;
+  editProjectFile: (params: {
+    rootDir: string;
+    filePath: string;
+    oldText?: string;
+    newText?: string;
+    replaceAll?: boolean;
+    edits?: unknown[];
+    startLine?: number;
+    endLine?: number;
+    replacement?: string;
+    approved: boolean;
+  }) => Record<string, unknown>;
+  previewProjectFileDiff: (params: {
+    rootDir: string;
+    filePath: string;
+    mode?: 'write' | 'edit';
+    content?: string;
+    oldText?: string;
+    newText?: string;
+    replaceAll?: boolean;
+    edits?: unknown[];
+    startLine?: number;
+    endLine?: number;
+    replacement?: string;
+  }) => Record<string, unknown>;
   runProjectCheck: (params: {
     command: string;
     rootDir?: string;
     sessionFiles?: Array<{ filename: string; content: string }>;
     approved: boolean;
     timeoutMs?: number;
+    maxReturnChars?: number;
   }) => Promise<Record<string, unknown>>;
 };
 
@@ -143,6 +170,7 @@ export function createProjectToolsRouter(): Router {
       filePath: body.path,
       startLine: typeof body.startLine === 'number' ? body.startLine : 1,
       endLine: typeof body.endLine === 'number' ? body.endLine : undefined,
+      maxLines: typeof body.maxLines === 'number' ? body.maxLines : undefined,
     });
     if (!result.ok) {
       res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
@@ -213,6 +241,57 @@ export function createProjectToolsRouter(): Router {
     res.status(200).json(result);
   });
 
+  router.post('/edit-file', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.path !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and path strings are required.' });
+      return;
+    }
+    const result = projectTools.editProjectFile({
+      rootDir: body.rootDir,
+      filePath: body.path,
+      oldText: typeof body.oldText === 'string' ? body.oldText : undefined,
+      newText: typeof body.newText === 'string' ? body.newText : undefined,
+      replaceAll: body.replaceAll === true,
+      edits: Array.isArray(body.edits) ? body.edits : undefined,
+      startLine: typeof body.startLine === 'number' ? body.startLine : undefined,
+      endLine: typeof body.endLine === 'number' ? body.endLine : undefined,
+      replacement: typeof body.replacement === 'string' ? body.replacement : undefined,
+      approved: body.approved === true,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/preview-diff', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.path !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and path strings are required.' });
+      return;
+    }
+    const result = projectTools.previewProjectFileDiff({
+      rootDir: body.rootDir,
+      filePath: body.path,
+      mode: body.mode === 'edit' ? 'edit' : 'write',
+      content: typeof body.content === 'string' ? body.content : undefined,
+      oldText: typeof body.oldText === 'string' ? body.oldText : undefined,
+      newText: typeof body.newText === 'string' ? body.newText : undefined,
+      replaceAll: body.replaceAll === true,
+      edits: Array.isArray(body.edits) ? body.edits : undefined,
+      startLine: typeof body.startLine === 'number' ? body.startLine : undefined,
+      endLine: typeof body.endLine === 'number' ? body.endLine : undefined,
+      replacement: typeof body.replacement === 'string' ? body.replacement : undefined,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
   router.post('/run-check', async (req: Request, res: Response) => {
     try {
       const body = getBodyObject(req.body);
@@ -236,6 +315,8 @@ export function createProjectToolsRouter(): Router {
         sessionFiles,
         approved: body.approved === true,
         timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+        maxReturnChars:
+          typeof body.maxReturnChars === 'number' ? body.maxReturnChars : undefined,
       });
       if (!result.ok) {
         res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
