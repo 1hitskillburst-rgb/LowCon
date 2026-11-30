@@ -146,8 +146,16 @@ function renderToolActivityBadge(label: string, idx: number): React.ReactNode {
   } else if (lower.startsWith('listed ') || lower.startsWith('searched project')) {
     icon = <Search className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
   } else if (lower.startsWith('plan: ')) {
-    icon = <ClipboardList className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
-    tone = 'border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/8 text-[var(--lc-ink2)]';
+    const countsMatch = /^plan:\s*(\d+)\/(\d+)\s+done/.exec(lower);
+    const allDone = Boolean(countsMatch && Number(countsMatch[2]) > 0 && countsMatch[1] === countsMatch[2]);
+    icon = allDone ? (
+      <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--lc-success)]" />
+    ) : (
+      <ClipboardList className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />
+    );
+    tone = allDone
+      ? 'border-[var(--lc-success)]/30 bg-[var(--lc-success)]/8 text-[var(--lc-success)]'
+      : 'border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/8 text-[var(--lc-ink2)]';
   } else if (lower.startsWith('mcp ')) {
     icon = <Plug className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
   } else if (lower.startsWith('waiting for ') || lower.startsWith('running check')) {
@@ -221,7 +229,7 @@ const AgentPlanCard: React.FC<AgentPlanCardProps> = ({ messageId, steps, isStrea
               step.status === 'in_progress'
                 ? 'font-medium text-[var(--lc-surf-ink)]'
                 : step.status === 'done'
-                  ? 'text-[var(--lc-surf-mute)] line-through decoration-[var(--lc-surf-mute)]/60'
+                  ? 'text-[var(--lc-surf-ink2)]'
                   : step.status === 'failed'
                     ? 'text-[var(--lc-danger)]'
                     : step.status === 'skipped'

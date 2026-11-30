@@ -18,10 +18,12 @@ import { buildProjectTree, filterProjectTree, getBasenameFromPath } from '../src
 import {
   buildMcpToolRegistry,
   executeUpdatePlanTool,
+  finalizeCompletedPlanSteps,
   LIST_FILES_TOOL_NAME,
   parseRunCheckArgs,
   parseWriteProjectFileArgs,
   READ_FILE_LINES_TOOL_NAME,
+  reconcilePlanStepsAfterToolAction,
   RUN_CHECK_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   selectOptInLocalAndMcpTools,
@@ -738,5 +740,42 @@ test('Agent update_plan guides prompt state, renders Plan card, and shows footer
     assert.ok(attrIdx > 0);
     assert.ok(copyIdx > attrIdx);
     assert.match(html, /Qwen 2\.5 Coder/);
+  }
+});
+
+test('Agent plan helpers auto-advance pending steps, reconcile written files, and finalize checkmarks on completion', () => {
+  const initial = executeUpdatePlanTool(
+    JSON.stringify({
+      steps: [
+        { title: 'Create style.css file with basic styling', status: 'pending' },
+        { title: 'Create script.js file with basic interactivity', status: 'pending' },
+        { title: 'Run project build check', status: 'pending' },
+      ],
+    }),
+  );
+  assert.equal(initial.ok, true);
+  if (initial.ok) {
+    // First pending step becomes in_progress automatically
+    assert.equal(initial.steps[0].status, 'in_progress');
+    assert.equal(initial.steps[1].status, 'pending');
+
+    const afterCss = reconcilePlanStepsAfterToolAction(initial.steps, {
+      toolName: WRITE_PROJECT_FILE_TOOL_NAME,
+      targetPath: 'style.css',
+      ok: true,
+    });
+    assert.equal(afterCss[0].status, 'done');
+    assert.equal(afterCss[1].status, 'in_progress');
+    assert.equal(afterCss[2].status, 'pending');
+
+    const afterCutoff = finalizeCompletedPlanSteps(afterCss, 'max_tokens');
+    assert.equal(afterCutoff[1].status, 'in_progress');
+    assert.equal(afterCutoff[2].status, 'pending');
+
+    const finalized = finalizeCompletedPlanSteps(afterCss, 'done');
+    assert.deepEqual(
+      finalized.map((s) => s.status),
+      ['done', 'done', 'done'],
+    );
   }
 });

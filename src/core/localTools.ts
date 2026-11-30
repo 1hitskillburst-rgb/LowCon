@@ -309,6 +309,69 @@ function normalizePlanStepStatus(raw: unknown): AgentPlanStepStatus {
   return 'pending';
 }
 
+export function promoteFirstPendingPlanStep(steps: AgentPlanStep[]): AgentPlanStep[] {
+  if (steps.length === 0 || steps.some((s) => s.status === 'in_progress')) {
+    return steps;
+  }
+  const firstPendingIdx = steps.findIndex((s) => s.status === 'pending');
+  if (firstPendingIdx < 0) {
+    return steps;
+  }
+  return steps.map((s, idx) => (idx === firstPendingIdx ? { ...s, status: 'in_progress' } : s));
+}
+
+export function reconcilePlanStepsAfterToolAction(
+  steps: AgentPlanStep[],
+  action: { toolName: string; targetPath?: string; ok: boolean },
+): AgentPlanStep[] {
+  if (steps.length === 0 || !action.ok) {
+    return steps;
+  }
+
+  let matchedIdx = -1;
+  if (action.targetPath?.trim()) {
+    const rawTarget = action.targetPath.trim().toLowerCase();
+    const baseName = rawTarget.split(/[\\/]/).pop() ?? rawTarget;
+    matchedIdx = steps.findIndex(
+      (s) =>
+        (s.status === 'in_progress' || s.status === 'pending') &&
+        (s.title.toLowerCase().includes(rawTarget) ||
+          (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
+    );
+  } else if (action.toolName === RUN_CHECK_TOOL_NAME) {
+    matchedIdx = steps.findIndex(
+      (s) =>
+        (s.status === 'in_progress' || s.status === 'pending') &&
+        /\b(test|tests|build|check|verify|lint|compile|run)\b/i.test(s.title),
+    );
+  }
+
+  if (matchedIdx < 0) {
+    return steps;
+  }
+
+  const next = steps.map((s, idx) => (idx === matchedIdx ? { ...s, status: 'done' as const } : s));
+  return promoteFirstPendingPlanStep(next);
+}
+
+export function finalizeCompletedPlanSteps(
+  steps: AgentPlanStep[],
+  stopReason?: string,
+): AgentPlanStep[] {
+  if (steps.length === 0 || stopReason === 'max_tokens') {
+    return steps;
+  }
+  let changed = false;
+  const next = steps.map((s) => {
+    if (s.status === 'in_progress' || s.status === 'pending') {
+      changed = true;
+      return { ...s, status: 'done' as const };
+    }
+    return s;
+  });
+  return changed ? next : steps;
+}
+
 export function executeUpdatePlanTool(rawArgs: string):
   | { ok: true; steps: AgentPlanStep[]; completedCount: number; guidance: string; toolResultJson: string }
   | { ok: false; error: string; toolResultJson: string } {
@@ -318,7 +381,7 @@ export function executeUpdatePlanTool(rawArgs: string):
     return { ok: false, error, toolResultJson: JSON.stringify({ status: 'error', error }) };
   }
 
-  const steps: AgentPlanStep[] = [];
+  const parsedSteps: AgentPlanStep[] = [];
   for (const item of parsed.steps.slice(0, 10)) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
@@ -332,17 +395,18 @@ export function executeUpdatePlanTool(rawArgs: string):
             : '';
     const title = rawTitle.trim();
     if (!title) continue;
-    steps.push({
+    parsedSteps.push({
       title: title.slice(0, 180),
       status: normalizePlanStepStatus(obj.status),
     });
   }
 
-  if (steps.length === 0) {
+  if (parsedSteps.length === 0) {
     const error = 'update_plan requires at least 1 step with a non-empty "title".';
     return { ok: false, error, toolResultJson: JSON.stringify({ status: 'error', error }) };
   }
 
+  const steps = promoteFirstPendingPlanStep(parsedSteps);
   const completedCount = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
   const activeStep = steps.find((s) => s.status === 'in_progress');
   const nextPendingStep = steps.find((s) => s.status === 'pending');

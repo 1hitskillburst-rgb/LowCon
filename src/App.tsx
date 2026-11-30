@@ -108,12 +108,14 @@ import {
   buildMcpToolRegistry,
   callMcpToolApi,
   executeUpdatePlanTool,
+  finalizeCompletedPlanSteps,
   LIST_FILES_TOOL_NAME,
   listProjectFilesApi,
   parseRunCheckArgs,
   parseWriteProjectFileArgs,
   READ_FILE_LINES_TOOL_NAME,
   readProjectFileLinesApi,
+  reconcilePlanStepsAfterToolAction,
   RUN_CHECK_TOOL_NAME,
   runProjectCheckApi,
   SEARCH_IN_FILES_TOOL_NAME,
@@ -153,7 +155,7 @@ const CORE_SYSTEM_INSTRUCTION =
   'You are LowCon, a private, deterministic assistant running on this device. Respect all pinned project rules, cite local memory when relevant, and keep responses accurate and concise.';
 
 const AGENT_CORE_SYSTEM_INSTRUCTION =
-  'You are LowCon Agent, a focused coding assistant operating strictly inside the user\'s opened local project directory. Treat ONLY the opened directory (via list_files, search_in_files, read_file_lines, write_project_file) as the workspace file system. For multi-step coding or debugging tasks, start with update_plan (3-6 short steps, step 1 in_progress) and update step statuses as you advance so every step stays anchored. Emit tool calls directly without narrating intermediate "let me check" preambles, inspect before editing, propose disk writes via write_project_file (which confirms per-write with the user), verify with run_check when helpful, mark completed plan steps done, and deliver one concise final answer grounded in exact observed paths, lines, and outputs.';
+  'You are LowCon Agent, a focused coding assistant operating strictly inside the user\'s opened local project directory. Treat ONLY the opened directory (via list_files, search_in_files, read_file_lines, write_project_file) as the workspace file system. For each new multi-step coding or debugging task, create a fresh plan with update_plan (3-6 short steps, step 1 in_progress) and update step statuses as you advance. Emit tool calls directly without narrating intermediate "let me check" preambles, inspect before editing, propose disk writes via write_project_file (which confirms per-write with the user), verify with run_check when helpful, mark completed plan steps done, and deliver one concise final answer grounded in exact observed paths, lines, and outputs.';
 
 export function buildEffectiveCoreInstruction(
   settings: AppSettings,
@@ -1069,9 +1071,16 @@ export const App: React.FC = () => {
         });
 
       const initialTaskPlan =
-        sessionKind === 'agent' &&
-        targetSession.activePlan?.some((s) => s.status === 'pending' || s.status === 'in_progress')
-          ? targetSession.activePlan
+        continueTargetMsg && sessionKind === 'agent'
+          ? continueTargetMsg.planSteps?.some(
+              (s) => s.status === 'pending' || s.status === 'in_progress',
+            )
+            ? continueTargetMsg.planSteps
+            : targetSession.activePlan?.some(
+                  (s) => s.status === 'pending' || s.status === 'in_progress',
+                )
+              ? targetSession.activePlan
+              : undefined
           : undefined;
       let activePlanSteps: AgentPlanStep[] = initialTaskPlan ? [...initialTaskPlan] : [];
 
@@ -1249,6 +1258,7 @@ export const App: React.FC = () => {
                 s.title === 'Context strategy / 8K model');
             return {
               ...s,
+              ...(sessionKind === 'agent' ? { activePlan: undefined } : {}),
               title: shouldRename
                 ? safeTruncateChars(rawInput || currentAttachedFile?.name || 'Attached file', 36)
                 : s.title,
@@ -1335,7 +1345,40 @@ export const App: React.FC = () => {
       }));
     };
 
+    const applyPlanStepsUpdate = (nextSteps: AgentPlanStep[]) => {
+      activePlanSteps = nextSteps;
+      baseAssemblyCandidates.taskState = {
+        ...(baseAssemblyCandidates.taskState ?? {}),
+        planSteps: nextSteps,
+      };
+      const doneCount = nextSteps.filter(
+        (s) => s.status === 'done' || s.status === 'skipped',
+      ).length;
+      const planBadge = `Plan: ${doneCount}/${nextSteps.length} done`;
+      const existingPlanBadgeIdx = toolActivityLabels.findIndex((l) => l.startsWith('Plan: '));
+      if (existingPlanBadgeIdx >= 0) {
+        toolActivityLabels[existingPlanBadgeIdx] = planBadge;
+      } else {
+        toolActivityLabels.push(planBadge);
+      }
+      setWorkspace((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) =>
+          s.id === targetSessionId ? { ...s, activePlan: nextSteps } : s,
+        ),
+      }));
+      updateAssistantMessage((m) => ({
+        ...m,
+        planSteps: nextSteps,
+        toolActivity: toolActivityLabels.length > 0 ? [...toolActivityLabels] : m.toolActivity,
+      }));
+    };
+
     const finalizeStream = (completion: NonNullable<typeof streamCompletion>) => {
+      const finalizedPlan = finalizeCompletedPlanSteps(activePlanSteps, completion.stopReason);
+      if (finalizedPlan !== activePlanSteps) {
+        applyPlanStepsUpdate(finalizedPlan);
+      }
       const thinkingDurationMs =
         thinkingStartedAt !== null
           ? Math.max(100, (thinkingFinishedAt ?? performance.now()) - thinkingStartedAt)
@@ -1352,6 +1395,7 @@ export const App: React.FC = () => {
             completion.tokensPerSecond > 0 ? completion.tokensPerSecond : m.tokensPerSecond,
           stopReason: completion.stopReason,
           thinkingDurationMs: thinkingDurationMs ?? m.thinkingDurationMs,
+          ...(activePlanSteps.length > 0 ? { planSteps: [...activePlanSteps] } : {}),
           ...(collectedFiles.length > 0 ? { generatedFiles: [...collectedFiles] } : {}),
           ...(toolActivityLabels.length > 0 ? { toolActivity: [...toolActivityLabels] } : {}),
         };
@@ -2721,6 +2765,14 @@ export const App: React.FC = () => {
                   executedReadSignatures.clear();
                   setAgentTreeRefreshSeq((n) => n + 1);
                   toolActivityLabels.push(`Wrote ${res.path} (${res.action})`);
+                  const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                    toolName: WRITE_PROJECT_FILE_TOOL_NAME,
+                    targetPath: res.path,
+                    ok: true,
+                  });
+                  if (reconciled !== activePlanSteps) {
+                    applyPlanStepsUpdate(reconciled);
+                  }
                   logger.info('files', `Tool write_project_file ${res.action} ${res.path}`);
                 } else {
                   toolActivityLabels.push(`Failed write_project_file: ${res.error ?? 'error'}`);
@@ -2836,6 +2888,15 @@ export const App: React.FC = () => {
                       ? `Check passed (exit 0): ${safeTruncateChars(parsedCheck.command, 32)}`
                       : `Check failed (exit ${res.exitCode}): ${safeTruncateChars(parsedCheck.command, 32)}`,
                   );
+                  if (res.passed) {
+                    const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                      toolName: RUN_CHECK_TOOL_NAME,
+                      ok: true,
+                    });
+                    if (reconciled !== activePlanSteps) {
+                      applyPlanStepsUpdate(reconciled);
+                    }
+                  }
                 }
               } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
@@ -2917,28 +2978,7 @@ export const App: React.FC = () => {
         } else if (tc.function.name === UPDATE_PLAN_TOOL_NAME) {
           const exec = executeUpdatePlanTool(tc.function.arguments);
           if (exec.ok) {
-            activePlanSteps = exec.steps;
-            baseAssemblyCandidates.taskState = {
-              ...(baseAssemblyCandidates.taskState ?? {}),
-              planSteps: exec.steps,
-            };
-            const planBadge = `Plan: ${exec.completedCount}/${exec.steps.length} done`;
-            const existingPlanBadgeIdx = toolActivityLabels.findIndex((l) => l.startsWith('Plan: '));
-            if (existingPlanBadgeIdx >= 0) {
-              toolActivityLabels[existingPlanBadgeIdx] = planBadge;
-            } else {
-              toolActivityLabels.push(planBadge);
-            }
-            setWorkspace((prev) => ({
-              ...prev,
-              sessions: prev.sessions.map((s) =>
-                s.id === targetSessionId ? { ...s, activePlan: exec.steps } : s,
-              ),
-            }));
-            updateAssistantMessage((m) => ({
-              ...m,
-              planSteps: exec.steps,
-            }));
+            applyPlanStepsUpdate(exec.steps);
             logger.info('chat', `Tool update_plan set ${exec.steps.length} step(s) (${exec.completedCount} done)`);
           } else {
             toolActivityLabels.push(`Failed update_plan: ${exec.error}`);
