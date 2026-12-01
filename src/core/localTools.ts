@@ -5,6 +5,7 @@ import type {
   AgentPlanStep,
   AgentPlanStepStatus,
   AppSettings,
+  LocalPermissionMode,
   McpServerConfig,
   McpToolDescriptor,
   ProjectToolsSettings,
@@ -422,6 +423,35 @@ export function selectOptInLocalAndMcpTools(
     definitions: useCompact ? definitions.map((d) => compactToolDefinition(d, isMicro)) : definitions,
     mcpLookup: mcp.lookup,
   };
+}
+
+const DESTRUCTIVE_OR_RISKY_CMD_PATTERN =
+  /(^|[\s;|&])(rm|del|erase|rmdir|rd|remove-item|format|mkfs|dd|shutdown|reboot|git\s+reset\s+--hard|git\s+push|git\s+clean|curl|wget|invoke-webrequest|iwr)\b/i;
+
+export function shouldAutoApproveToolAction(
+  mode: LocalPermissionMode | undefined,
+  action: {
+    kind: 'write_project_file' | 'edit_project_file' | 'run_check' | 'mcp_tool';
+    command?: string;
+    mcpRequireApproval?: boolean;
+  },
+): boolean {
+  const effectiveMode: LocalPermissionMode = mode ?? 'default';
+  if (effectiveMode === 'turbo') {
+    return true;
+  }
+  if (effectiveMode === 'request_review') {
+    return false;
+  }
+  if (effectiveMode === 'default') {
+    return action.kind === 'mcp_tool' && action.mcpRequireApproval === false;
+  }
+  // 'auto': auto-approve scoped folder writes/edits and non-destructive check/test commands
+  if (action.kind === 'write_project_file' || action.kind === 'edit_project_file' || action.kind === 'mcp_tool') {
+    return true;
+  }
+  const cmd = action.command?.trim() ?? '';
+  return cmd.length > 0 && !DESTRUCTIVE_OR_RISKY_CMD_PATTERN.test(cmd);
 }
 
 export function buildLocalToolsPolicySection(

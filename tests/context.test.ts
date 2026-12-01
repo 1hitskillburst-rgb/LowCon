@@ -294,3 +294,69 @@ test('Stage 2 summary compaction switches to compactText before dropping unpinne
     assert.ok(dropRes.inspection.excludedCandidates.some((e) => e.id === 'sum-unpinned' && e.kind === 'summary'));
   }
 });
+
+test('Stage 3 overflow preserves the sole active user query on tool continuations for Jinja ChatML templates', () => {
+  const res = assembleContext(
+    {
+      coreInstruction: 'Agent core.',
+      currentUserMessage: '',
+      pinnedFacts: [],
+      retrievedMemories: [],
+      summaries: [],
+      conversationTurns: [
+        { id: 'u_now', role: 'user', content: 'Implement app functionality', isPinned: true },
+        {
+          id: 'a_1',
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            {
+              id: 'c_1',
+              type: 'function',
+              function: { name: 'list_files', arguments: '{}' },
+            },
+          ],
+        },
+        {
+          id: 't_1',
+          role: 'tool',
+          toolCallId: 'c_1',
+          name: 'list_files',
+          content: 'file_list '.repeat(80),
+        },
+        {
+          id: 'a_2',
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            {
+              id: 'c_2',
+              type: 'function',
+              function: { name: 'read_file_lines', arguments: '{"path":"index.html"}' },
+            },
+          ],
+        },
+        {
+          id: 't_2',
+          role: 'tool',
+          toolCallId: 'c_2',
+          name: 'read_file_lines',
+          content: '<html>ok</html>',
+        },
+      ],
+    },
+    {
+      modelContextLimit: 512,
+      outputReservePct: 15,
+      safetyMarginPct: 5,
+      templateType: 'ChatML',
+      allowEmptyUserMessage: true,
+    },
+  );
+
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.ok(res.inspection.structuredMessages.some((m) => m.role === 'user'));
+    assert.equal(res.inspection.structuredMessages.find((m) => m.role === 'user')?.content, 'Implement app functionality');
+  }
+});

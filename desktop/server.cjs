@@ -604,13 +604,14 @@ async function handleChatProxy(req, res) {
     }
     const toolChoice = tools && tools.length > 0 ? validateToolChoice(body.tool_choice) : undefined;
 
-    const dispatchUpstream = (requestModel) =>
-      fetch(url, {
+    const dispatchUpstream = (requestModel) => {
+      const safeMessages = lmStudioContext.ensureUserQueryInMessages(messages);
+      return fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: requestModel,
-          messages,
+          messages: safeMessages,
           temperature:
             typeof body.temperature === 'number' && Number.isFinite(body.temperature)
               ? Math.min(2, Math.max(0, body.temperature))
@@ -634,6 +635,7 @@ async function handleChatProxy(req, res) {
         signal: controller.signal,
         redirect: 'error',
       });
+    };
 
     let upstream = await dispatchUpstream(effectiveModel);
     if (!upstream.ok || !upstream.body) {

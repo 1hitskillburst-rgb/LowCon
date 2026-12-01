@@ -287,6 +287,8 @@ export interface PendingToolApproval {
   serverName?: string;
 }
 
+export type LocalPermissionMode = 'request_review' | 'default' | 'auto' | 'turbo';
+
 export interface AppSettings {
   outputReservePct: number;
   safetyMarginPct: number;
@@ -300,6 +302,7 @@ export interface AppSettings {
   modelDisplayAliases?: Record<string, string>;
   modelIconOverrides?: Record<string, ModelOrigin>;
   allowAiFileEdits: boolean;
+  localPermissionMode?: LocalPermissionMode;
   connectionStatus: string;
   storageNamespace: string;
   theme?: ThemeSettings;

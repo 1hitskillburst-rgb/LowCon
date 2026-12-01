@@ -468,8 +468,30 @@ async function ensureLmStudioContextLength({
   };
 }
 
+function ensureUserQueryInMessages(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return messages;
+  const hasRealUserQuery = messages.some((m) => {
+    if (!m || m.role !== 'user' || typeof m.content !== 'string') return false;
+    const trimmed = m.content.trim();
+    return !(trimmed.startsWith('<tool_response>') && trimmed.endsWith('</tool_response>'));
+  });
+  if (hasRealUserQuery) {
+    return messages;
+  }
+  const out = [...messages];
+  const firstNonSystemIdx = out.findIndex((m) => m && m.role !== 'system');
+  const syntheticUser = { role: 'user', content: 'Continue.' };
+  if (firstNonSystemIdx === -1) {
+    out.push(syntheticUser);
+  } else {
+    out.splice(firstNonSystemIdx, 0, syntheticUser);
+  }
+  return out;
+}
+
 module.exports = {
   ensureLmStudioContextLength,
+  ensureUserQueryInMessages,
   formatContextLimitErrorMessage,
   inspectLmStudioModelContext,
   parseExceedContextError,

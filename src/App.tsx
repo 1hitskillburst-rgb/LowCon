@@ -136,6 +136,7 @@ import {
   SEARCH_IN_FILES_TOOL_NAME,
   searchInProjectFilesApi,
   selectOptInLocalAndMcpTools,
+  shouldAutoApproveToolAction,
   UPDATE_PLAN_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
   writeProjectFileApi,
@@ -1132,8 +1133,17 @@ export const App: React.FC = () => {
 
       const requestToolApproval = (
         approval: PendingToolApproval,
-      ): Promise<'allow' | 'deny' | 'cancel'> =>
-        new Promise((resolve) => {
+      ): Promise<'allow' | 'deny' | 'cancel'> => {
+        if (
+          shouldAutoApproveToolAction(workspaceRef.current.settings.localPermissionMode, {
+            kind: approval.kind,
+            command: approval.kind === 'run_check' ? approval.targetLabel : undefined,
+            mcpRequireApproval: true,
+          })
+        ) {
+          return Promise.resolve('allow');
+        }
+        return new Promise((resolve) => {
           if (pendingToolApprovalResolverRef.current) {
             pendingToolApprovalResolverRef.current('cancel');
           }
@@ -1144,6 +1154,7 @@ export const App: React.FC = () => {
           };
           setPendingToolApproval({ ...approval, sessionId: targetSessionId });
         });
+      };
 
       const initialTaskPlan =
         continueTargetMsg && sessionKind === 'agent'
@@ -1848,7 +1859,7 @@ export const App: React.FC = () => {
     // 6. Execute bounded multi-turn tool + anti-stop continuation loop (session-isolated)
     const inTurnToolTurns: ConversationTurnCandidate[] = continueTargetMsg
       ? [...continuationSeedTurns]
-      : [{ id: userMsgId, role: 'user', content: userContent }];
+      : [{ id: userMsgId, role: 'user', content: userContent, isPinned: true }];
     let currentInspection = inspection;
     let cumulativeTokens = continueTargetMsg?.tokenCount ?? 0;
     let latestTps = continueTargetMsg?.tokensPerSecond ?? 0;
@@ -3442,7 +3453,12 @@ export const App: React.FC = () => {
           let toolJson = '';
           let allowCall = true;
           let toolFailed = false;
-          if (mcpEntry.server.requireApproval) {
+          if (
+            !shouldAutoApproveToolAction(workspaceRef.current.settings.localPermissionMode, {
+              kind: 'mcp_tool',
+              mcpRequireApproval: mcpEntry.server.requireApproval,
+            })
+          ) {
             updateAssistantMessage((m) => ({
               ...m,
               toolActivity: [
@@ -4223,6 +4239,13 @@ export const App: React.FC = () => {
                   setWorkspace((prev) => ({
                     ...prev,
                     settings: { ...prev.settings, memoryRetrievalEnabled: enabled },
+                  }));
+                }}
+                localPermissionMode={workspace.settings.localPermissionMode ?? 'default'}
+                onChangeLocalPermissionMode={(mode) => {
+                  setWorkspace((prev) => ({
+                    ...prev,
+                    settings: { ...prev.settings, localPermissionMode: mode },
                   }));
                 }}
                 isGenerating={generatingSessionId === activeSession.id}

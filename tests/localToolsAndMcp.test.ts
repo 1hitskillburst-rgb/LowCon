@@ -27,6 +27,7 @@ import {
   RUN_CHECK_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   selectOptInLocalAndMcpTools,
+  shouldAutoApproveToolAction,
   UPDATE_PLAN_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
 } from '../src/core/localTools.ts';
@@ -778,4 +779,76 @@ test('Agent plan helpers auto-advance pending steps, reconcile written files, an
       ['done', 'done', 'done'],
     );
   }
+});
+
+test('shouldAutoApproveToolAction enforces LocalPermissionMode and ChatView renders Local Permissions trigger', () => {
+  assert.equal(
+    shouldAutoApproveToolAction('request_review', { kind: 'mcp_tool', mcpRequireApproval: false }),
+    false,
+  );
+  assert.equal(shouldAutoApproveToolAction('request_review', { kind: 'write_project_file' }), false);
+
+  assert.equal(shouldAutoApproveToolAction('default', { kind: 'write_project_file' }), false);
+  assert.equal(
+    shouldAutoApproveToolAction('default', { kind: 'mcp_tool', mcpRequireApproval: false }),
+    true,
+  );
+
+  assert.equal(shouldAutoApproveToolAction('auto', { kind: 'edit_project_file' }), true);
+  assert.equal(
+    shouldAutoApproveToolAction('auto', { kind: 'run_check', command: 'npm test' }),
+    true,
+  );
+  assert.equal(
+    shouldAutoApproveToolAction('auto', { kind: 'run_check', command: 'rm -rf dist' }),
+    false,
+  );
+
+  assert.equal(
+    shouldAutoApproveToolAction('turbo', { kind: 'run_check', command: 'rm -rf dist' }),
+    true,
+  );
+
+  const ws = createDefaultWorkspace();
+  const html = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      session: ws.sessions[0],
+      models: ws.models,
+      activeModelId: ws.activeModelId,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      onChangeEffortLevel: () => {},
+      workerStatus: {
+        state: 'loaded',
+        modelId: ws.models[0].id,
+        modelName: ws.models[0].name,
+        backend: 'mock',
+        contextLimit: 8192,
+      },
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFile: null,
+      onAttachFile: () => {},
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      localPermissionMode: 'turbo',
+      onChangeLocalPermissionMode: () => {},
+      isGenerating: false,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onNewSession: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+    }),
+  );
+  assert.match(html, /data-testid="local-permissions-trigger"/);
+  assert.match(html, />Turbo</);
 });

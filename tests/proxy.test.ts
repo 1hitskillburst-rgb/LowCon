@@ -613,6 +613,22 @@ test('HTTP integration: /api/local-llm/chat syncs LM Studio context_length and r
       }),
     });
     assert.equal(remoteEnsure.status, 403);
+
+    // 5. /api/local-llm/ensure-context & upstream messages preserve a non-empty user query for Qwen3.5 Jinja
+    const { ensureUserQueryInMessages } = (await import(
+      '../desktop/lmStudioContext.cjs'
+    )) as {
+      ensureUserQueryInMessages: (
+        msgs: Array<{ role: string; content: string | null }>,
+      ) => Array<{ role: string; content: string | null }>;
+    };
+    const repaired = ensureUserQueryInMessages([
+      { role: 'system', content: 'System prompt' },
+      { role: 'assistant', content: null },
+      { role: 'tool', content: '{"ok":true}' },
+    ]);
+    assert.equal(repaired[1].role, 'user');
+    assert.ok(repaired[1].content);
   } finally {
     await closeServer(proxyServer.server);
     await closeServer(mockLmStudio.server);

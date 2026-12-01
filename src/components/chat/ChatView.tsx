@@ -14,17 +14,21 @@ import {
   Clock,
   Code2,
   Copy,
+  Eye,
   FileCode2,
   FilePenLine,
   FileText,
   FolderOpen,
   Globe,
   Image,
+  Lock,
   MinusCircle,
   Paperclip,
   Plug,
   RotateCcw,
   Search,
+  Shield,
+  ShieldAlert,
   Square,
   Table2,
   Terminal,
@@ -49,6 +53,7 @@ import type {
   ContextSegmentKey,
   EffortLevel,
   GeneratedFileArtifact,
+  LocalPermissionMode,
   ModelProfile,
   PendingToolApproval,
   Session,
@@ -68,6 +73,48 @@ const EFFORT_OPTIONS: Array<{ id: EffortLevel; label: string }> = [
   { id: 'high', label: 'High' },
   { id: 'xhigh', label: 'Extra High' },
 ];
+
+const PERMISSION_MODE_OPTIONS: Array<{
+  id: LocalPermissionMode;
+  label: string;
+  description: string;
+  isDefaultBadge?: boolean;
+}> = [
+  {
+    id: 'request_review',
+    label: 'Request Review',
+    description: 'Every command requires approval.',
+  },
+  {
+    id: 'default',
+    label: 'Default',
+    description: 'Ask before sensitive operations.',
+    isDefaultBadge: true,
+  },
+  {
+    id: 'auto',
+    label: 'Auto',
+    description: 'Automatically decide if commands run.',
+  },
+  {
+    id: 'turbo',
+    label: 'Turbo',
+    description: 'Run all commands without restrictions.',
+  },
+];
+
+function renderPermissionModeIcon(mode: LocalPermissionMode, className = 'h-3.5 w-3.5 shrink-0') {
+  switch (mode) {
+    case 'request_review':
+      return <Eye className={className} />;
+    case 'auto':
+      return <Shield className={className} />;
+    case 'turbo':
+      return <ShieldAlert className={className} />;
+    default:
+      return <Lock className={className} />;
+  }
+}
 
 const CHAT_WIDTH_CLASSES: Record<ChatWidthPreset, { outerPad: string; innerMax: string }> = {
   default: { outerPad: 'px-6', innerMax: 'max-w-[660px]' },
@@ -356,6 +403,8 @@ interface ChatViewProps {
   onAttachFile: (file: { name: string; content: string } | null) => void;
   memoryRetrievalEnabled: boolean;
   onToggleMemoryRetrieval: (enabled: boolean) => void;
+  localPermissionMode?: LocalPermissionMode;
+  onChangeLocalPermissionMode?: (mode: LocalPermissionMode) => void;
   isGenerating: boolean;
   liveTokensPerSecond?: number | null;
   hoveredSegment: ContextSegmentKey | null;
@@ -411,6 +460,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onAttachFile,
   memoryRetrievalEnabled,
   onToggleMemoryRetrieval,
+  localPermissionMode = 'default',
+  onChangeLocalPermissionMode,
   isGenerating,
   liveTokensPerSecond,
   hoveredSegment,
@@ -437,6 +488,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
+  const permissionMenuRef = useRef<HTMLDivElement | null>(null);
   const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
   const prevMessageCountRef = useRef(session.messages.length);
@@ -446,6 +498,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [summaryCreatedNotice, setSummaryCreatedNotice] = useState(false);
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [showModelEffortMenu, setShowModelEffortMenu] = useState(false);
+  const [showPermissionMenu, setShowPermissionMenu] = useState(false);
 
   const widthLayout = CHAT_WIDTH_CLASSES[chatWidth] ?? CHAT_WIDTH_CLASSES.default;
   const lastMessage = session.messages[session.messages.length - 1];
@@ -492,15 +545,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   useEffect(() => {
-    if (!showModelEffortMenu) return;
+    if (!showModelEffortMenu && !showPermissionMenu) return;
     const handleOutsideClick = (e: MouseEvent) => {
       if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
         setShowModelEffortMenu(false);
       }
+      if (permissionMenuRef.current && !permissionMenuRef.current.contains(e.target as Node)) {
+        setShowPermissionMenu(false);
+      }
     };
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [showModelEffortMenu]);
+  }, [showModelEffortMenu, showPermissionMenu]);
+
+  const activePermissionMeta =
+    PERMISSION_MODE_OPTIONS.find((o) => o.id === localPermissionMode) ?? PERMISSION_MODE_OPTIONS[1];
 
   const activeModel = models.find((m) => m.id === activeModelId) ?? models[0];
   const activeModelDisplayName =
@@ -1531,42 +1590,124 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
             </div>
 
-            {isGenerating ? (
-              <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2">
+              <div ref={permissionMenuRef} className="relative">
                 <button
                   type="button"
-                  data-testid="queue-message-button"
-                  onClick={onSendMessage}
-                  disabled={hasQueuedRequestAnywhere || (!composerText.trim() && !attachedFile)}
-                  title={
-                    hasQueuedRequestAnywhere
-                      ? '1 request is already queued'
-                      : 'Queue this message to run right after the current response'
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] font-semibold text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  data-testid="local-permissions-trigger"
+                  onClick={() => {
+                    setShowPermissionMenu((v) => !v);
+                    setShowModelEffortMenu(false);
+                  }}
+                  aria-expanded={showPermissionMenu}
+                  title={`Local Permissions: ${activePermissionMeta.label}`}
+                  className={`inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--lc-surf-hover)] ${
+                    localPermissionMode === 'turbo'
+                      ? 'text-[var(--lc-warn)]'
+                      : localPermissionMode === 'auto'
+                        ? 'text-[var(--lc-accent)]'
+                        : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                  }`}
                 >
-                  <Clock className="h-3.5 w-3.5" />
-                  <span>{hasQueuedRequestAnywhere ? 'Queued (1/1)' : 'Queue'}</span>
+                  {renderPermissionModeIcon(localPermissionMode, 'h-3.5 w-3.5 shrink-0')}
+                  <span>{activePermissionMeta.label}</span>
+                  <ChevronDown className="h-3 w-3 opacity-70" />
                 </button>
-                <button
-                  type="button"
-                  onClick={onStopGeneration}
-                  className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--lc-danger)] px-3.5 py-1.5 text-[13px] font-semibold text-[var(--lc-danger-contrast)] hover:opacity-90"
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                  <span>Stop</span>
-                </button>
+
+                {showPermissionMenu && (
+                  <div
+                    data-testid="local-permissions-menu"
+                    className="absolute right-0 bottom-full z-30 mb-2 w-[310px] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl"
+                  >
+                    <div className="px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--lc-surf-mute)]">
+                      Local Permissions
+                    </div>
+                    <div className="space-y-0.5">
+                      {PERMISSION_MODE_OPTIONS.map((opt) => {
+                        const isSelected = localPermissionMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-testid={`permission-option-${opt.id}`}
+                            onClick={() => {
+                              onChangeLocalPermissionMode?.(opt.id);
+                              setShowPermissionMenu(false);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-colors ${
+                              isSelected
+                                ? 'bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink)]'
+                                : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/70 hover:text-[var(--lc-surf-ink)]'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-start gap-2.5">
+                              <span className="mt-0.5 text-[var(--lc-surf-ink2)]">
+                                {renderPermissionModeIcon(opt.id, 'h-4 w-4 shrink-0')}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                                    {opt.label}
+                                  </span>
+                                  {opt.isDefaultBadge && (
+                                    <span className="rounded-full border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]/50 px-1.5 py-[1px] text-[10px] font-medium text-[var(--lc-surf-mute)]">
+                                      Default
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 text-[11.5px] leading-snug text-[var(--lc-surf-mute)]">
+                                  {opt.description}
+                                </div>
+                              </div>
+                            </div>
+                            {isSelected && (
+                              <Check className="h-4 w-4 shrink-0 text-[var(--lc-surf-ink)]" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={onSendMessage}
-                disabled={!composerText.trim() && !attachedFile}
-                className="rounded-[8px] bg-[var(--lc-accent)] px-4 py-1.5 text-[13px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Send
-              </button>
-            )}
+
+              {isGenerating ? (
+                <>
+                  <button
+                    type="button"
+                    data-testid="queue-message-button"
+                    onClick={onSendMessage}
+                    disabled={hasQueuedRequestAnywhere || (!composerText.trim() && !attachedFile)}
+                    title={
+                      hasQueuedRequestAnywhere
+                        ? '1 request is already queued'
+                        : 'Queue this message to run right after the current response'
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] font-semibold text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Clock className="h-3.5 w-3.5" />
+                    <span>{hasQueuedRequestAnywhere ? 'Queued (1/1)' : 'Queue'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onStopGeneration}
+                    className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--lc-danger)] px-3.5 py-1.5 text-[13px] font-semibold text-[var(--lc-danger-contrast)] hover:opacity-90"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                    <span>Stop</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSendMessage}
+                  disabled={!composerText.trim() && !attachedFile}
+                  className="rounded-[8px] bg-[var(--lc-accent)] px-4 py-1.5 text-[13px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Send
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

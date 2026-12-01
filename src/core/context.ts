@@ -470,6 +470,22 @@ function renderStructuredAndPrompt(
   }
   if (!isToolContinuation) {
     structuredMessages.push({ role: 'user', content: finalUserText });
+  } else if (
+    !structuredMessages.some(
+      (m) =>
+        m.role === 'user' &&
+        typeof m.content === 'string' &&
+        !(m.content.trim().startsWith('<tool_response>') && m.content.trim().endsWith('</tool_response>')),
+    )
+  ) {
+    // Qwen 3 / 3.5 ChatML Jinja templates require at least one user query message before tool turns
+    const insertAt = structuredMessages.findIndex((m) => m.role !== 'system');
+    const fallbackUserMsg: StructuredChatMessage = { role: 'user', content: 'Continue.' };
+    if (insertAt === -1) {
+      structuredMessages.push(fallbackUserMsg);
+    } else {
+      structuredMessages.splice(insertAt, 0, fallbackUserMsg);
+    }
   }
 
   return { exactRenderedPrompt, structuredMessages };

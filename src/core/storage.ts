@@ -3,6 +3,7 @@ import { createDefaultTheme, normalizeHexColor } from './theme';
 import { createEmptyTokenUsage, sanitizeTokenUsageHistory } from './tokenUsage';
 import type {
   AppSettings,
+  LocalPermissionMode,
   MemoryNote,
   ModelProfile,
   PersistedWorkspace,
@@ -110,6 +111,7 @@ export function createDefaultSettings(): AppSettings {
     modelDisplayAliases: {},
     modelIconOverrides: {},
     allowAiFileEdits: true,
+    localPermissionMode: 'default',
     connectionStatus: 'Not tested yet',
     storageNamespace: 'localStorage://lowcon.workspace.v1 (Unsealed — enable Vault for AES-256-GCM at rest)',
     theme: createDefaultTheme(),
@@ -294,6 +296,11 @@ export function loadUnsealedWorkspace(logger: DiagnosticLogger): {
         settings: {
           ...defaults.settings,
           ...(parsed.settings ?? {}),
+          localPermissionMode: (
+            ['request_review', 'default', 'auto', 'turbo'] as const
+          ).includes(parsed.settings?.localPermissionMode as LocalPermissionMode)
+            ? (parsed.settings?.localPermissionMode as LocalPermissionMode)
+            : 'default',
           modelDisplayAliases: {
             ...(parsed.settings?.modelDisplayAliases ?? {}),
           },

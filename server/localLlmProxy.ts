@@ -34,6 +34,7 @@ const lmStudioContext = require('../desktop/lmStudioContext.cjs') as {
     parsedErr: { isContextError: boolean; nPromptTokens: number | null; nCtx: number | null },
     reloadError?: string,
   ) => string;
+  ensureUserQueryInMessages: (messages: SanitizedChatMessage[]) => SanitizedChatMessage[];
 };
 const mcpBridge = require('../desktop/mcpBridge.cjs') as {
   isLoopbackMcpEndpoint: (raw: string) => boolean;
@@ -702,9 +703,10 @@ export function createLocalLlmProxyRouter(): Router {
       const transport = parsedTarget.protocol === 'https:' ? https : http;
 
       const dispatchUpstreamChat = async (requestModel: string): Promise<http.IncomingMessage> => {
+        const safeMessages = lmStudioContext.ensureUserQueryInMessages(messages);
         const requestBody = JSON.stringify({
           model: requestModel,
-          messages,
+          messages: safeMessages,
           temperature,
           top_p: topP,
           max_tokens: maxTokens,
