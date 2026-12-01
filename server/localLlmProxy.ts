@@ -8,6 +8,33 @@ import path from 'node:path';
 import { Router, type Request, type Response } from 'express';
 
 const require = createRequire(import.meta.url);
+const lmStudioContext = require('../desktop/lmStudioContext.cjs') as {
+  ensureLmStudioContextLength: (params: {
+    origin: string;
+    model: string;
+    targetContextLength: number;
+    forceReload?: boolean;
+    signal?: AbortSignal;
+  }) => Promise<{
+    ok: boolean;
+    checked?: boolean;
+    reloaded?: boolean;
+    activeContextLength?: number | null;
+    modelToUse?: string;
+    error?: string;
+  }>;
+  parseExceedContextError: (rawText: string) => {
+    isContextError: boolean;
+    nPromptTokens: number | null;
+    nCtx: number | null;
+  };
+  formatContextLimitErrorMessage: (
+    model: string,
+    targetContextLength: number | undefined,
+    parsedErr: { isContextError: boolean; nPromptTokens: number | null; nCtx: number | null },
+    reloadError?: string,
+  ) => string;
+};
 const mcpBridge = require('../desktop/mcpBridge.cjs') as {
   isLoopbackMcpEndpoint: (raw: string) => boolean;
   listMcpTools: (
@@ -443,7 +470,7 @@ function sanitizeUpstreamErrorSnippet(raw: string): string {
     .replace(/"(?:prompt|content|messages|api[_-]?key|password|token)"\s*:\s*"[^"]*"/gi, '"[redacted]"')
     .replace(/\s{2,}/g, ' ')
     .trim();
-  return singleLine.length > 120 ? `${singleLine.slice(0, 117)}...` : singleLine;
+  return singleLine.length > 400 ? `${singleLine.slice(0, 397)}...` : singleLine;
 }
 
 export function createLocalLlmProxyRouter(): Router {
@@ -638,79 +665,153 @@ export function createLocalLlmProxyRouter(): Router {
         return;
       }
       const toolChoice = tools && tools.length > 0 ? validateToolChoice(body.tool_choice) : undefined;
+      const targetContextLength =
+        typeof body.target_context_length === 'number' &&
+        Number.isFinite(body.target_context_length) &&
+        body.target_context_length >= 256
+          ? Math.min(131072, Math.floor(body.target_context_length))
+          : undefined;
 
       const base = normalizeLocalEndpoint(endpoint);
-      recordTrackedLocalEndpoint(base, model);
+      const origin = new URL(base).origin;
+      let effectiveModel = model;
+      if (targetContextLength !== undefined) {
+        const ensureRes = await lmStudioContext.ensureLmStudioContextLength({
+          origin,
+          model,
+          targetContextLength,
+          forceReload: false,
+          signal: controller.signal,
+        });
+        if (!ensureRes.ok) {
+          if (!res.headersSent && !res.destroyed) {
+            res.status(400).json({
+              error: ensureRes.error || 'Failed to configure model context length in LM Studio.',
+            });
+          }
+          return;
+        }
+        if (ensureRes.modelToUse) {
+          effectiveModel = ensureRes.modelToUse;
+        }
+      }
+
+      recordTrackedLocalEndpoint(base, effectiveModel);
       const url = `${base}/chat/completions`;
       const parsedTarget = new URL(url);
       const transport = parsedTarget.protocol === 'https:' ? https : http;
-      const requestBody = JSON.stringify({
-        model,
-        messages,
-        temperature,
-        top_p: topP,
-        max_tokens: maxTokens,
-        stream,
-        stop,
-        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-        ...(tools && tools.length > 0 ? { tools } : {}),
-        ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
-      });
 
-      const upstreamRes = await new Promise<http.IncomingMessage>((resolve, reject) => {
-        const onAbort = () => {
-          upstreamReq.destroy(new Error('Request aborted'));
-        };
-        if (controller.signal.aborted) {
-          reject(new Error('Request aborted'));
+      const dispatchUpstreamChat = async (requestModel: string): Promise<http.IncomingMessage> => {
+        const requestBody = JSON.stringify({
+          model: requestModel,
+          messages,
+          temperature,
+          top_p: topP,
+          max_tokens: maxTokens,
+          stream,
+          stop,
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+          ...(tools && tools.length > 0 ? { tools } : {}),
+          ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
+        });
+
+        return new Promise<http.IncomingMessage>((resolve, reject) => {
+          const onAbort = () => {
+            upstreamReq.destroy(new Error('Request aborted'));
+          };
+          if (controller.signal.aborted) {
+            reject(new Error('Request aborted'));
+            return;
+          }
+          const upstreamReq = transport.request(
+            parsedTarget,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(requestBody, 'utf8'),
+              },
+              timeout: 0,
+            },
+            (incoming) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              const status = incoming.statusCode ?? 0;
+              if (status >= 300 && status < 400) {
+                incoming.resume();
+                reject(new Error(`Redirect from local server (${status}) rejected.`));
+                return;
+              }
+              resolve(incoming);
+            },
+          );
+          upstreamReq.setTimeout(0);
+          upstreamReq.on('error', (err) => {
+            controller.signal.removeEventListener('abort', onAbort);
+            reject(err);
+          });
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          upstreamReq.write(requestBody);
+          upstreamReq.end();
+        });
+      };
+
+      const readIncomingErrorBody = (incoming: http.IncomingMessage) =>
+        new Promise<string>((resolve) => {
+          const chunks: Buffer[] = [];
+          incoming.on('data', (c: Buffer) => chunks.push(c));
+          incoming.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+          incoming.on('error', () => resolve(''));
+        });
+
+      let upstreamRes = await dispatchUpstreamChat(effectiveModel);
+      let upstreamStatus = upstreamRes.statusCode ?? 502;
+      if (upstreamStatus < 200 || upstreamStatus >= 300) {
+        let errText = await readIncomingErrorBody(upstreamRes);
+        const parsedCtxErr = lmStudioContext.parseExceedContextError(errText);
+        let reloadErrMsg: string | undefined;
+
+        if (
+          parsedCtxErr.isContextError &&
+          targetContextLength !== undefined &&
+          (!parsedCtxErr.nCtx || parsedCtxErr.nCtx < targetContextLength)
+        ) {
+          const retryEnsure = await lmStudioContext.ensureLmStudioContextLength({
+            origin,
+            model,
+            targetContextLength,
+            forceReload: true,
+            signal: controller.signal,
+          });
+          if (retryEnsure.ok && retryEnsure.reloaded) {
+            upstreamRes = await dispatchUpstreamChat(retryEnsure.modelToUse || effectiveModel);
+            upstreamStatus = upstreamRes.statusCode ?? 502;
+            if (upstreamStatus < 200 || upstreamStatus >= 300) {
+              errText = await readIncomingErrorBody(upstreamRes);
+            }
+          } else if (!retryEnsure.ok) {
+            reloadErrMsg = retryEnsure.error;
+          }
+        }
+
+        if (upstreamStatus < 200 || upstreamStatus >= 300) {
+          const finalCtxErr = lmStudioContext.parseExceedContextError(errText);
+          const message = finalCtxErr.isContextError
+            ? lmStudioContext.formatContextLimitErrorMessage(
+                model,
+                targetContextLength,
+                finalCtxErr,
+                reloadErrMsg,
+              )
+            : `Local server ${url} returned HTTP ${upstreamStatus}${
+                sanitizeUpstreamErrorSnippet(errText)
+                  ? `: ${sanitizeUpstreamErrorSnippet(errText)}`
+                  : ''
+              }`;
+          if (!res.headersSent && !res.destroyed) {
+            res.status(upstreamStatus || 502).json({ error: message });
+          }
           return;
         }
-        const upstreamReq = transport.request(
-          parsedTarget,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Content-Length': Buffer.byteLength(requestBody, 'utf8'),
-            },
-            timeout: 0,
-          },
-          (incoming) => {
-            controller.signal.removeEventListener('abort', onAbort);
-            const status = incoming.statusCode ?? 0;
-            if (status >= 300 && status < 400) {
-              incoming.resume();
-              reject(new Error(`Redirect from local server (${status}) rejected.`));
-              return;
-            }
-            resolve(incoming);
-          },
-        );
-        upstreamReq.setTimeout(0);
-        upstreamReq.on('error', (err) => {
-          controller.signal.removeEventListener('abort', onAbort);
-          reject(err);
-        });
-        controller.signal.addEventListener('abort', onAbort, { once: true });
-        upstreamReq.write(requestBody);
-        upstreamReq.end();
-      });
-
-      const upstreamStatus = upstreamRes.statusCode ?? 502;
-      if (upstreamStatus < 200 || upstreamStatus >= 300) {
-        const text = await new Promise<string>((resolve) => {
-          const chunks: Buffer[] = [];
-          upstreamRes.on('data', (c: Buffer) => chunks.push(c));
-          upstreamRes.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-          upstreamRes.on('error', () => resolve(''));
-        });
-        const snippet = sanitizeUpstreamErrorSnippet(text);
-        if (!res.headersSent && !res.destroyed) {
-          res.status(upstreamStatus || 502).json({
-            error: `Local server ${url} returned HTTP ${upstreamStatus}${snippet ? `: ${snippet}` : ''}`,
-          });
-        }
-        return;
       }
 
       const upstreamContentType = String(upstreamRes.headers['content-type'] ?? '').toLowerCase();
@@ -780,6 +881,56 @@ export function createLocalLlmProxyRouter(): Router {
         }
       } else if (!res.writableEnded) {
         res.end();
+      }
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  router.post('/ensure-context', async (req: Request, res: Response) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const body = parseJsonObjectBody(req.body);
+      if (!body) {
+        res.status(400).json({ ok: false, error: 'Invalid request body: expected a JSON object.' });
+        return;
+      }
+      const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+      const model = typeof body.model === 'string' ? body.model.trim() : '';
+      const targetContextLength =
+        typeof body.target_context_length === 'number' && Number.isFinite(body.target_context_length)
+          ? Math.min(131072, Math.max(256, Math.floor(body.target_context_length)))
+          : 0;
+      if (!isLocalLoopbackEndpoint(endpoint)) {
+        res.status(403).json({
+          ok: false,
+          error: `LowCon privacy boundary: Remote endpoint '${endpoint}' rejected.`,
+        });
+        return;
+      }
+      if (!model || !targetContextLength) {
+        res.status(400).json({
+          ok: false,
+          error: 'model and target_context_length (>= 256) are required.',
+        });
+        return;
+      }
+      const origin = new URL(normalizeLocalEndpoint(endpoint)).origin;
+      const result = await lmStudioContext.ensureLmStudioContextLength({
+        origin,
+        model,
+        targetContextLength,
+        forceReload: body.force_reload === true,
+        signal: controller.signal,
+      });
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      if (!res.headersSent && !res.destroyed) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
       }
     } finally {
       res.off('close', onClose);

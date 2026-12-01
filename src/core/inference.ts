@@ -32,6 +32,7 @@ export interface GenerationParams {
   exactRenderedPrompt: string;
   structuredMessages: StructuredChatMessage[];
   maxTokens: number;
+  contextLength?: number;
   temperature: number;
   topP: number;
   stopSequences: string[];
@@ -2138,6 +2139,7 @@ export class InferenceController {
     params: GenerationParams,
     signal: AbortSignal,
     callbacks: StreamCallbacks,
+    allowContextRetry = true,
   ): Promise<void> {
     const endpoint = normalizeApiEndpoint(params.lmStudioEndpoint || activeModel.filePath);
     if (!isLocalEndpoint(endpoint)) {
@@ -2145,9 +2147,15 @@ export class InferenceController {
     }
 
     const modelName = params.selectedLmModel?.trim() || activeModel.name;
+    const targetContextLength =
+      typeof params.contextLength === 'number' &&
+      Number.isFinite(params.contextLength) &&
+      params.contextLength >= 256
+        ? Math.floor(params.contextLength)
+        : undefined;
     this.logger.info(
       'inference',
-      `POST ${endpoint}/chat/completions model=${modelName} max_tokens=${params.maxTokens} messages=${params.structuredMessages.length}${params.reasoningEffort ? ` reasoning_effort=${params.reasoningEffort}` : ''}`,
+      `POST ${endpoint}/chat/completions model=${modelName} max_tokens=${params.maxTokens} messages=${params.structuredMessages.length}${targetContextLength ? ` target_ctx=${targetContextLength}` : ''}${params.reasoningEffort ? ` reasoning_effort=${params.reasoningEffort}` : ''}`,
     );
 
     const resp = await fetch('/api/local-llm/chat', {
@@ -2161,6 +2169,7 @@ export class InferenceController {
         top_p: params.topP,
         max_tokens: params.maxTokens,
         stop: params.stopSequences,
+        ...(targetContextLength ? { target_context_length: targetContextLength } : {}),
         ...(params.reasoningEffort ? { reasoning_effort: params.reasoningEffort } : {}),
         ...(params.tools && params.tools.length > 0 ? { tools: params.tools } : {}),
         ...(params.tools && params.tools.length > 0 && params.toolChoice
@@ -2181,20 +2190,107 @@ export class InferenceController {
     const activeToolNames =
       params.activeToolNames ?? params.tools?.map((t) => t.function.name);
     const respContentType = (resp.headers.get('content-type') ?? '').toLowerCase();
-    if (respContentType.includes('application/json')) {
-      const rawJsonText = await resp.text();
-      const syntheticSse = `data: ${rawJsonText.trim()}\n\ndata: [DONE]\n\n`;
-      const encoder = new TextEncoder();
-      const singleStream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(encoder.encode(syntheticSse));
-          controller.close();
-        },
-      });
-      await consumeSseStream(singleStream, signal, callbacks, activeToolNames);
-      return;
-    }
+    const streamBody = respContentType.includes('application/json')
+      ? (() => {
+          return resp.text().then((rawJsonText) => {
+            const syntheticSse = `data: ${rawJsonText.trim()}\n\ndata: [DONE]\n\n`;
+            const encoder = new TextEncoder();
+            return new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(encoder.encode(syntheticSse));
+                controller.close();
+              },
+            });
+          });
+        })()
+      : Promise.resolve(resp.body);
 
-    await consumeSseStream(resp.body, signal, callbacks, activeToolNames);
+    const resolvedStream = await streamBody;
+
+    let emittedAnyContent = false;
+    let recoverableCtxError: string | null = null;
+    const wrappedCallbacks: StreamCallbacks =
+      allowContextRetry && targetContextLength
+        ? {
+            ...callbacks,
+            onToken: (t) => {
+              emittedAnyContent = true;
+              callbacks.onToken(t);
+            },
+            onThinkingToken: (t) => {
+              emittedAnyContent = true;
+              callbacks.onThinkingToken?.(t);
+            },
+            onToolCallDetected: (name) => {
+              emittedAnyContent = true;
+              callbacks.onToolCallDetected?.(name);
+            },
+            onError: (errMsg) => {
+              const ctxMatch =
+                /exceed_context_size_error|exceeds the available context size|"n_ctx"\s*:\s*(\d+)/i.test(
+                  errMsg,
+                );
+              const nCtxMatch =
+                /"n_ctx"\s*:\s*(\d+)/i.exec(errMsg) ??
+                /available context size\s*\((\d+)\s*tokens?\)/i.exec(errMsg);
+              const detectedNCtx = nCtxMatch ? Number(nCtxMatch[1]) : null;
+              if (
+                !emittedAnyContent &&
+                ctxMatch &&
+                (detectedNCtx === null || detectedNCtx < targetContextLength)
+              ) {
+                recoverableCtxError = errMsg;
+                return;
+              }
+              callbacks.onError(errMsg);
+            },
+          }
+        : callbacks;
+
+    await consumeSseStream(resolvedStream, signal, wrappedCallbacks, activeToolNames);
+
+    if (recoverableCtxError !== null && !signal.aborted && targetContextLength) {
+      this.logger.warn(
+        'inference',
+        `Detected LM Studio context mismatch on SSE stream; attempting reload to ${targetContextLength} tokens.`,
+      );
+      try {
+        const ensureResp = await fetch('/api/local-llm/ensure-context', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpoint,
+            model: modelName,
+            target_context_length: targetContextLength,
+            force_reload: true,
+          }),
+          signal,
+        });
+        const ensureJson = (await ensureResp.json().catch(() => null)) as {
+          ok?: boolean;
+          reloaded?: boolean;
+          modelToUse?: string;
+          error?: string;
+        } | null;
+        if (ensureResp.ok && ensureJson?.ok && ensureJson.reloaded) {
+          await this.streamFromLmStudio(
+            activeModel,
+            {
+              ...params,
+              selectedLmModel: ensureJson.modelToUse || params.selectedLmModel,
+            },
+            signal,
+            callbacks,
+            false,
+          );
+          return;
+        }
+        callbacks.onError(ensureJson?.error || recoverableCtxError);
+      } catch (retryErr) {
+        callbacks.onError(
+          retryErr instanceof Error ? retryErr.message : recoverableCtxError,
+        );
+      }
+    }
   }
 }

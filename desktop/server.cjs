@@ -5,6 +5,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const projectTools = require('./projectTools.cjs');
 const mcpBridge = require('./mcpBridge.cjs');
+const lmStudioContext = require('./lmStudioContext.cjs');
 
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const DEFAULT_DESKTOP_PORTS = [41735, 41736, 41737, 41738, 41739, 0];
@@ -227,7 +228,7 @@ function sanitizeUpstreamErrorSnippet(raw) {
     .replace(/"(?:prompt|content|messages|api[_-]?key|password|token)"\s*:\s*"[^"]*"/gi, '"[redacted]"')
     .replace(/\s{2,}/g, ' ')
     .trim();
-  return singleLine.length > 120 ? `${singleLine.slice(0, 117)}...` : singleLine;
+  return singleLine.length > 400 ? `${singleLine.slice(0, 397)}...` : singleLine;
 }
 
 function validateProxyRequestOrigin(req, res) {
@@ -561,8 +562,35 @@ async function handleChatProxy(req, res) {
 
     const stream = body.stream !== false;
     const base = normalizeLocalEndpoint(endpoint);
+    const origin = new URL(base).origin;
     const modelName = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'local-model';
-    recordTrackedLocalEndpoint(base, modelName);
+    const targetContextLength =
+      typeof body.target_context_length === 'number' &&
+      Number.isFinite(body.target_context_length) &&
+      body.target_context_length >= 256
+        ? Math.min(131072, Math.floor(body.target_context_length))
+        : undefined;
+    let effectiveModel = modelName;
+    if (targetContextLength !== undefined) {
+      const ensureRes = await lmStudioContext.ensureLmStudioContextLength({
+        origin,
+        model: modelName,
+        targetContextLength,
+        forceReload: false,
+        signal: controller.signal,
+      });
+      if (!ensureRes.ok) {
+        sendJson(res, 400, {
+          error: ensureRes.error || 'Failed to configure model context length in LM Studio.',
+        });
+        return;
+      }
+      if (ensureRes.modelToUse) {
+        effectiveModel = ensureRes.modelToUse;
+      }
+    }
+
+    recordTrackedLocalEndpoint(base, effectiveModel);
     const url = `${base}/chat/completions`;
     const allowedEfforts = new Set(['low', 'medium', 'high', 'xhigh']);
     const reasoningEffort =
@@ -576,43 +604,78 @@ async function handleChatProxy(req, res) {
     }
     const toolChoice = tools && tools.length > 0 ? validateToolChoice(body.tool_choice) : undefined;
 
-    const upstream = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: modelName,
-        messages,
-        temperature:
-          typeof body.temperature === 'number' && Number.isFinite(body.temperature)
-            ? Math.min(2, Math.max(0, body.temperature))
-            : 0.7,
-        top_p:
-          typeof body.top_p === 'number' && Number.isFinite(body.top_p)
-            ? Math.min(1, Math.max(0.01, body.top_p))
-            : 0.9,
-        max_tokens:
-          typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
-            ? Math.min(131072, Math.max(16, Math.floor(body.max_tokens)))
-            : 512,
-        stream,
-        stop: Array.isArray(body.stop)
-          ? body.stop.filter((s) => typeof s === 'string' && s.length > 0).slice(0, 8)
-          : undefined,
-        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-        ...(tools && tools.length > 0 ? { tools } : {}),
-        ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
-      }),
-      signal: controller.signal,
-      redirect: 'error',
-    });
-
-    if (!upstream.ok || !upstream.body) {
-      const text = await upstream.text().catch(() => '');
-      const snippet = sanitizeUpstreamErrorSnippet(text);
-      sendJson(res, upstream.status || 502, {
-        error: `Local server ${url} returned HTTP ${upstream.status}${snippet ? `: ${snippet}` : ''}`,
+    const dispatchUpstream = (requestModel) =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: requestModel,
+          messages,
+          temperature:
+            typeof body.temperature === 'number' && Number.isFinite(body.temperature)
+              ? Math.min(2, Math.max(0, body.temperature))
+              : 0.7,
+          top_p:
+            typeof body.top_p === 'number' && Number.isFinite(body.top_p)
+              ? Math.min(1, Math.max(0.01, body.top_p))
+              : 0.9,
+          max_tokens:
+            typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
+              ? Math.min(131072, Math.max(16, Math.floor(body.max_tokens)))
+              : 512,
+          stream,
+          stop: Array.isArray(body.stop)
+            ? body.stop.filter((s) => typeof s === 'string' && s.length > 0).slice(0, 8)
+            : undefined,
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+          ...(tools && tools.length > 0 ? { tools } : {}),
+          ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
+        }),
+        signal: controller.signal,
+        redirect: 'error',
       });
-      return;
+
+    let upstream = await dispatchUpstream(effectiveModel);
+    if (!upstream.ok || !upstream.body) {
+      let text = await upstream.text().catch(() => '');
+      const parsedCtxErr = lmStudioContext.parseExceedContextError(text);
+      let reloadErrMsg;
+      if (
+        parsedCtxErr.isContextError &&
+        targetContextLength !== undefined &&
+        (!parsedCtxErr.nCtx || parsedCtxErr.nCtx < targetContextLength)
+      ) {
+        const retryEnsure = await lmStudioContext.ensureLmStudioContextLength({
+          origin,
+          model: modelName,
+          targetContextLength,
+          forceReload: true,
+          signal: controller.signal,
+        });
+        if (retryEnsure.ok && retryEnsure.reloaded) {
+          upstream = await dispatchUpstream(retryEnsure.modelToUse || effectiveModel);
+          if (!upstream.ok || !upstream.body) {
+            text = await upstream.text().catch(() => '');
+          }
+        } else if (!retryEnsure.ok) {
+          reloadErrMsg = retryEnsure.error;
+        }
+      }
+
+      if (!upstream.ok || !upstream.body) {
+        const finalCtxErr = lmStudioContext.parseExceedContextError(text);
+        const snippet = sanitizeUpstreamErrorSnippet(text);
+        const message = finalCtxErr.isContextError
+          ? lmStudioContext.formatContextLimitErrorMessage(
+              modelName,
+              targetContextLength,
+              finalCtxErr,
+              reloadErrMsg,
+            )
+          : `Local server ${url} returned HTTP ${upstream.status}${snippet ? `: ${snippet}` : ''}`;
+        sendJson(res, upstream.status || 502, { error: message });
+        return;
+      }
     }
 
     const upstreamContentType = (upstream.headers.get('content-type') || '').toLowerCase();
@@ -664,6 +727,51 @@ async function handleChatProxy(req, res) {
     }
   } finally {
     res.off('close', onResponseClose);
+  }
+}
+
+async function handleEnsureContextProxy(req, res) {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  res.on('close', onClose);
+  try {
+    const body = await readJsonBody(req);
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    const model = typeof body.model === 'string' ? body.model.trim() : '';
+    const targetContextLength =
+      typeof body.target_context_length === 'number' && Number.isFinite(body.target_context_length)
+        ? Math.min(131072, Math.max(256, Math.floor(body.target_context_length)))
+        : 0;
+    if (!isLocalLoopbackEndpoint(endpoint)) {
+      sendJson(res, 403, {
+        ok: false,
+        error: `LowCon privacy boundary: Remote endpoint '${endpoint}' rejected.`,
+      });
+      return;
+    }
+    if (!model || !targetContextLength) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'model and target_context_length (>= 256) are required.',
+      });
+      return;
+    }
+    const origin = new URL(normalizeLocalEndpoint(endpoint)).origin;
+    const result = await lmStudioContext.ensureLmStudioContextLength({
+      origin,
+      model,
+      targetContextLength,
+      forceReload: body.force_reload === true,
+      signal: controller.signal,
+    });
+    sendJson(res, result.ok ? 200 : 400, result);
+  } catch (err) {
+    const status = err instanceof HttpError ? err.statusCode : 502;
+    sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    res.off('close', onClose);
   }
 }
 
@@ -743,6 +851,12 @@ function startDesktopServer(distDir, options = {}) {
     if (urlPath === '/api/local-llm/chat' && req.method === 'POST') {
       if (validateProxyRequestOrigin(req, res)) {
         void handleChatProxy(req, res);
+      }
+      return;
+    }
+    if (urlPath === '/api/local-llm/ensure-context' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        void handleEnsureContextProxy(req, res);
       }
       return;
     }

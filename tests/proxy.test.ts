@@ -442,3 +442,179 @@ test('HTTP integration: /api/health, /api/local-llm/models, and /api/local-llm/c
     await closeServer(mockLlm.server);
   }
 });
+
+test('HTTP integration: /api/local-llm/chat syncs LM Studio context_length and retries exceed_context_size_error', async () => {
+  let loadedCtx: number | null = 8192;
+  let loadCalls = 0;
+  let unloadCalls = 0;
+  let chatAttempts = 0;
+  let hideLoadedConfigOnce = false;
+
+  const mockLmStudio = await listenServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/api/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          models: [
+            {
+              key: 'qwen/qwen3.5-9b',
+              max_context_length: 131072,
+              loaded_instances:
+                loadedCtx !== null
+                  ? [
+                      {
+                        id: 'qwen/qwen3.5-9b',
+                        ...(hideLoadedConfigOnce ? {} : { config: { context_length: loadedCtx } }),
+                      },
+                    ]
+                  : [],
+            },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/api/v1/models/unload') {
+      req.resume();
+      req.on('end', () => {
+        unloadCalls += 1;
+        loadedCtx = null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ instance_id: 'qwen/qwen3.5-9b' }));
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/api/v1/models/load') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          model?: string;
+          context_length?: number;
+        };
+        loadCalls += 1;
+        loadedCtx = parsed.context_length ?? 8192;
+        hideLoadedConfigOnce = false;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            instance_id: parsed.model || 'qwen/qwen3.5-9b',
+            status: 'loaded',
+            load_config: { context_length: loadedCtx },
+          }),
+        );
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      req.resume();
+      req.on('end', () => {
+        chatAttempts += 1;
+        if ((loadedCtx ?? 8192) < 65536) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              error: {
+                code: 400,
+                message:
+                  'request (9690 tokens) exceeds the available context size (8192 tokens), try increasing it',
+                type: 'exceed_context_size_error',
+                n_prompt_tokens: 9690,
+                n_ctx: loadedCtx ?? 8192,
+              },
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            choices: [{ index: 0, message: { role: 'assistant', content: 'Synced 64K reply' } }],
+          }),
+        );
+      });
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not found' }));
+  });
+
+  const proxyServer = await listenServer(createApiApp());
+
+  try {
+    // 1. Loaded at 8192 while request wants 65536 -> proactively unloads + reloads at 65536 before chat
+    const resp1 = await fetch(`${proxyServer.baseUrl}/api/local-llm/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: mockLmStudio.baseUrl,
+        model: 'qwen/qwen3.5-9b',
+        target_context_length: 65536,
+        stream: false,
+        messages: [{ role: 'user', content: 'Implement app functionality' }],
+      }),
+    });
+    assert.equal(resp1.status, 200);
+    const json1 = (await resp1.json()) as { choices: Array<{ message: { content: string } }> };
+    assert.equal(json1.choices[0]?.message.content, 'Synced 64K reply');
+    assert.equal(unloadCalls, 1);
+    assert.equal(loadCalls, 1);
+    assert.equal(loadedCtx, 65536);
+
+    // 2. Subsequent turn already has 65536 loaded -> 0 extra unloads/loads
+    const resp2 = await fetch(`${proxyServer.baseUrl}/api/local-llm/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: mockLmStudio.baseUrl,
+        model: 'qwen/qwen3.5-9b',
+        target_context_length: 65536,
+        stream: false,
+        messages: [{ role: 'user', content: 'Follow-up turn' }],
+      }),
+    });
+    assert.equal(resp2.status, 200);
+    assert.equal(unloadCalls, 1);
+    assert.equal(loadCalls, 1);
+
+    // 3. Even if /api/v1/models hid config.context_length and 400 exceed_context_size_error happens,
+    // proxy reloads to 65536 and retries automatically
+    loadedCtx = 8192;
+    hideLoadedConfigOnce = true;
+    chatAttempts = 0;
+    const resp3 = await fetch(`${proxyServer.baseUrl}/api/local-llm/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: mockLmStudio.baseUrl,
+        model: 'qwen/qwen3.5-9b',
+        target_context_length: 65536,
+        stream: false,
+        messages: [{ role: 'user', content: 'Retry on 400 n_ctx' }],
+      }),
+    });
+    assert.equal(resp3.status, 200);
+    assert.equal(chatAttempts, 2);
+    assert.equal(loadCalls, 2);
+    assert.equal(loadedCtx, 65536);
+
+    // 4. /api/local-llm/ensure-context enforces loopback boundary
+    const remoteEnsure = await fetch(`${proxyServer.baseUrl}/api/local-llm/ensure-context`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: 'https://api.openai.com/v1',
+        model: 'gpt-4o',
+        target_context_length: 65536,
+      }),
+    });
+    assert.equal(remoteEnsure.status, 403);
+  } finally {
+    await closeServer(proxyServer.server);
+    await closeServer(mockLmStudio.server);
+  }
+});

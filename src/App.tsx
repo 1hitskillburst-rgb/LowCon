@@ -1707,6 +1707,7 @@ export const App: React.FC = () => {
             exactRenderedPrompt: stepInspection.exactRenderedPrompt,
             structuredMessages: stepInspection.structuredMessages,
             maxTokens: stepMaxTokens,
+            contextLength: stepInspection.budgetPartition.modelLimit,
             temperature: sessionKind === 'agent' ? agentProfile.toolTemperature : 0.7,
             topP: 0.9,
             stopSequences: stopSequencesForTemplate(currentModel.chatTemplate),
