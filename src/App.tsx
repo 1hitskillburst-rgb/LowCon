@@ -20,10 +20,19 @@ import { SettingsView } from './components/views/SettingsView';
 import {
   assembleContext,
   buildTurnContextBudget,
+  calculateBudgetPartition,
+  estimateTokensConservative,
   stopSequencesForTemplate,
   type AssemblyCandidates,
   type ConversationTurnCandidate,
 } from './core/context';
+import {
+  attachWorkingStateToToolResult,
+  compactAgentSessionHistoryIfNeeded,
+  createEmptyWorkingState,
+  formatWorkingStateDigest,
+  recordToolActionInWorkingState,
+} from './core/agentContext';
 import {
   buildContinuationInstruction,
   buildEmptyReplyFallbackSummary,
@@ -127,10 +136,13 @@ import {
   EDIT_PROJECT_FILE_TOOL_NAME,
   editProjectFileApi,
   executeUpdatePlanTool,
+  FILE_OUTLINE_TOOL_NAME,
   finalizeCompletedPlanSteps,
   LIST_FILES_TOOL_NAME,
   listProjectFilesApi,
+  outlineProjectFileApi,
   parseEditProjectFileArgs,
+  parseFileOutlineArgs,
   parseListFilesArgs,
   parseReadFileLinesArgs,
   parseRunCheckArgs,
@@ -394,6 +406,8 @@ function buildLivePreviewInspection(
     allowAiFileEdits: settings.allowAiFileEdits,
     sessionKind,
     hasScopedProjectFolder,
+    memoryRetrievalEnabled: settings.memoryRetrievalEnabled,
+    useCompactToolSchemas: sessionKind === 'agent' ? previewAgentProfile.useCompactToolSchemas : false,
   });
   const optInSelectedTools =
     effectiveLimit >= 1024
@@ -404,14 +418,40 @@ function buildLivePreviewInspection(
       : [];
   const selectedTools = [...baseSelectedTools, ...optInSelectedTools];
 
+  const previewCoreInstruction = buildEffectiveCoreInstruction(
+    settings,
+    selectedTools,
+    workspaceFiles,
+    sessionKind,
+    sessionKind === 'agent' ? previewAgentProfile : undefined,
+  );
+  const previewPartition = calculateBudgetPartition(
+    effectiveLimit,
+    settings.outputReservePct,
+    settings.safetyMarginPct,
+  );
+  const previewCoreAndToolsTokens =
+    estimateTokensConservative(previewCoreInstruction) +
+    (selectedTools.length > 0 ? estimateTokensConservative(JSON.stringify(selectedTools)) : 0);
+  const previewHistoryCompaction =
+    sessionKind === 'agent'
+      ? compactAgentSessionHistoryIfNeeded(historyTurns, {
+          promptBudget: previewPartition.ok
+            ? previewPartition.partition.promptBudget
+            : effectiveLimit,
+          coreAndToolsTokens: previewCoreAndToolsTokens,
+          currentUserTokens: estimateTokensConservative(previewUserMsg),
+          sessionMessages: session?.messages,
+          taskGoal: session?.taskGoal,
+          activePlan: session?.activePlan,
+        })
+      : { compacted: false, turns: historyTurns, compactedTurnCount: 0, tokensSaved: 0 };
+  const previewSummaries = previewHistoryCompaction.checkpointSummary
+    ? [previewHistoryCompaction.checkpointSummary, ...summaries]
+    : summaries;
+
   const candidates: AssemblyCandidates = {
-    coreInstruction: buildEffectiveCoreInstruction(
-      settings,
-      selectedTools,
-      workspaceFiles,
-      sessionKind,
-      sessionKind === 'agent' ? previewAgentProfile : undefined,
-    ),
+    coreInstruction: previewCoreInstruction,
     currentUserMessage: previewUserMsg,
     pinnedFacts: pinnedNotes.map((n) => ({
       id: n.id,
@@ -436,8 +476,8 @@ function buildLivePreviewInspection(
       relevanceScore: s.finalScore,
       isPinned: false,
     })),
-    conversationTurns: historyTurns,
-    summaries,
+    conversationTurns: previewHistoryCompaction.turns,
+    summaries: previewSummaries,
     ...(selectedTools.length > 0 ? { tools: selectedTools } : {}),
   };
 
@@ -1246,6 +1286,8 @@ export const App: React.FC = () => {
         allowAiFileEdits: currentWs.settings.allowAiFileEdits,
         sessionKind,
         hasScopedProjectFolder,
+        memoryRetrievalEnabled: currentWs.settings.memoryRetrievalEnabled,
+        useCompactToolSchemas: sessionKind === 'agent' ? agentProfile.useCompactToolSchemas : false,
       });
       const optInLocal =
         effectiveLimit >= 1024
@@ -1295,18 +1337,52 @@ export const App: React.FC = () => {
               : undefined
           : undefined;
       let activePlanSteps: AgentPlanStep[] = initialTaskPlan ? [...initialTaskPlan] : [];
+      const workingState = createEmptyWorkingState();
+
+      const turnCoreInstruction = buildEffectiveCoreInstruction(
+        currentWs.settings,
+        selectedTools,
+        turnWorkspaceFiles,
+        sessionKind,
+        sessionKind === 'agent' ? agentProfile : undefined,
+      );
+      const turnBudgetPartition = calculateBudgetPartition(
+        effectiveLimit,
+        currentWs.settings.outputReservePct,
+        currentWs.settings.safetyMarginPct,
+      );
+      const turnCoreAndToolsTokens =
+        estimateTokensConservative(turnCoreInstruction) +
+        (selectedTools.length > 0 ? estimateTokensConservative(JSON.stringify(selectedTools)) : 0);
+      const historyCompaction =
+        sessionKind === 'agent'
+          ? compactAgentSessionHistoryIfNeeded(historyTurns, {
+              promptBudget: turnBudgetPartition.ok
+                ? turnBudgetPartition.partition.promptBudget
+                : effectiveLimit,
+              coreAndToolsTokens: turnCoreAndToolsTokens,
+              currentUserTokens: estimateTokensConservative(userContent),
+              sessionMessages: priorMessages,
+              taskGoal: targetSession.taskGoal,
+              activePlan: targetSession.activePlan,
+            })
+          : { compacted: false, turns: historyTurns, compactedTurnCount: 0, tokensSaved: 0 };
+      if (historyCompaction.compacted) {
+        logger.info(
+          'context',
+          `Auto-compacted ${historyCompaction.compactedTurnCount} older Agent turn(s) into checkpoint (~${historyCompaction.tokensSaved} tokens saved).`,
+        );
+      }
+      const effectiveHistoryTurns = historyCompaction.turns;
+      const effectiveSummaries = historyCompaction.checkpointSummary
+        ? [historyCompaction.checkpointSummary, ...summaryCandidates]
+        : summaryCandidates;
 
       const baseAssemblyCandidates: Omit<
         AssemblyCandidates,
         'currentUserMessage' | 'conversationTurns'
       > = {
-        coreInstruction: buildEffectiveCoreInstruction(
-          currentWs.settings,
-          selectedTools,
-          turnWorkspaceFiles,
-          sessionKind,
-          sessionKind === 'agent' ? agentProfile : undefined,
-        ),
+        coreInstruction: turnCoreInstruction,
         pinnedFacts: pinnedNotes.map((n) => ({
           id: n.id,
           title: n.title,
@@ -1328,7 +1404,7 @@ export const App: React.FC = () => {
           relevanceScore: s.finalScore,
           isPinned: false,
         })),
-        summaries: summaryCandidates,
+        summaries: effectiveSummaries,
         ...(selectedTools.length > 0 ? { tools: selectedTools } : {}),
       };
 
@@ -1338,7 +1414,7 @@ export const App: React.FC = () => {
             {
               ...baseAssemblyCandidates,
               currentUserMessage: '',
-              conversationTurns: [...historyTurns, ...continuationSeedTurns],
+              conversationTurns: [...effectiveHistoryTurns, ...continuationSeedTurns],
             },
             {
               modelContextLimit: effectiveLimit,
@@ -1352,7 +1428,7 @@ export const App: React.FC = () => {
             {
               ...baseAssemblyCandidates,
               currentUserMessage: userContent,
-              conversationTurns: historyTurns,
+              conversationTurns: effectiveHistoryTurns,
             },
             {
               modelContextLimit: effectiveLimit,
@@ -1568,12 +1644,11 @@ export const App: React.FC = () => {
       }));
     };
 
+    // KV-cache prefix stability: keep `baseAssemblyCandidates.taskState` frozen during
+    // a multi-round turn so the top system message stays byte-identical across rounds;
+    // live plan progress is delivered in the trailing tool result's `_working_state` digest.
     const applyPlanStepsUpdate = (nextSteps: AgentPlanStep[]) => {
       activePlanSteps = nextSteps;
-      baseAssemblyCandidates.taskState = {
-        ...(baseAssemblyCandidates.taskState ?? {}),
-        planSteps: nextSteps,
-      };
       setWorkspace((prev) => ({
         ...prev,
         sessions: prev.sessions.map((s) =>
@@ -1721,7 +1796,7 @@ export const App: React.FC = () => {
         {
           ...baseAssemblyCandidates,
           currentUserMessage: '',
-          conversationTurns: [...historyTurns, ...turnCandidates],
+          conversationTurns: [...effectiveHistoryTurns, ...turnCandidates],
         },
         baseOptions,
       );
@@ -1731,7 +1806,7 @@ export const App: React.FC = () => {
           {
             ...baseAssemblyCandidates,
             currentUserMessage: '',
-            conversationTurns: [...historyTurns, ...compactedCandidateTurns],
+            conversationTurns: [...effectiveHistoryTurns, ...compactedCandidateTurns],
           },
           baseOptions,
         );
@@ -1747,7 +1822,7 @@ export const App: React.FC = () => {
           {
             ...baseAssemblyCandidates,
             currentUserMessage: '',
-            conversationTurns: [...historyTurns, ...compactedAll],
+            conversationTurns: [...effectiveHistoryTurns, ...compactedAll],
           },
           baseOptions,
         );
@@ -1762,7 +1837,7 @@ export const App: React.FC = () => {
           {
             ...baseAssemblyCandidates,
             currentUserMessage: '',
-            conversationTurns: [...historyTurns, ...distilled],
+            conversationTurns: [...effectiveHistoryTurns, ...distilled],
           },
           baseOptions,
         );
@@ -1782,7 +1857,7 @@ export const App: React.FC = () => {
           {
             ...baseAssemblyCandidates,
             currentUserMessage: '',
-            conversationTurns: [...historyTurns, ...emergency],
+            conversationTurns: [...effectiveHistoryTurns, ...emergency],
           },
           baseOptions,
         );
@@ -3171,6 +3246,11 @@ export const App: React.FC = () => {
                     : `${count} ${count === 1 ? 'path' : 'paths'}`,
                   status: 'ok',
                 });
+                recordToolActionInWorkingState(workingState, {
+                  kind: 'list_files',
+                  subdir: targetSub || '.',
+                  entryCount: count,
+                });
                 const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
                   toolName: LIST_FILES_TOOL_NAME,
                   targetPath: targetSub || undefined,
@@ -3197,6 +3277,129 @@ export const App: React.FC = () => {
                 status: 'failed',
               });
               toolActivityLabels.push(`Failed list_files: ${msg}`);
+            }
+          }
+          if (toolFailed) {
+            hadUnresolvedToolError = true;
+            const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
+            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
+            failedCallCounts.set(sig, repeatCount);
+            if (repeatCount >= 2) forceFinalTextRound = true;
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: compactToolResultForPrompt(
+              tc.function.name,
+              toolJson,
+              agentProfile.maxToolResultChars,
+            ),
+          });
+        } else if (tc.function.name === FILE_OUTLINE_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
+          const parsedOutlineArgs = parseFileOutlineArgs(tc.function.arguments);
+          const relPath = parsedOutlineArgs.path;
+          let toolJson: string;
+          let toolFailed = false;
+          if (!folderToolsActive || !projectCfg) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'file_outline: no folder opened',
+              status: 'failed',
+            });
+            toolActivityLabels.push('Failed file_outline: no folder opened');
+          } else if (!relPath) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'file_outline requires a non-empty "path" string.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'file_outline: missing path',
+              status: 'failed',
+            });
+            toolActivityLabels.push('Failed file_outline: missing path');
+          } else {
+            try {
+              const res = await outlineProjectFileApi({
+                rootDir: projectCfg.rootDir,
+                path: relPath,
+                maxSymbols: parsedOutlineArgs.maxSymbols,
+              });
+              toolJson = JSON.stringify(res);
+              if (res.ok && readSig) {
+                executedReadSignatures.add(readSig);
+              }
+              if (!res.ok) {
+                toolFailed = true;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `file_outline: ${res.error ?? 'error'}`,
+                  status: 'failed',
+                });
+              } else {
+                hadUnresolvedToolError = false;
+                const outlinedPath = res.path || relPath;
+                const symCount = res.symbols?.length ?? 0;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'read',
+                  verb: 'Outlined',
+                  label: `${getDisplayBasename(outlinedPath)} (${symCount} ${symCount === 1 ? 'symbol' : 'symbols'})`,
+                  path: outlinedPath,
+                  ext: getFileExtMeta(outlinedPath)?.tag,
+                  status: 'ok',
+                });
+                recordToolActionInWorkingState(workingState, {
+                  kind: 'file_outline',
+                  path: outlinedPath,
+                  totalLines: res.totalLines,
+                  symbols: res.symbols?.map((s) => ({ line: s.line, text: s.text })),
+                });
+                const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                  toolName: FILE_OUTLINE_TOOL_NAME,
+                  targetPath: outlinedPath,
+                  ok: true,
+                });
+                if (reconciled !== activePlanSteps) {
+                  applyPlanStepsUpdate(reconciled);
+                }
+              }
+              toolActivityLabels.push(
+                res.ok
+                  ? `Outlined ${res.path || relPath} (${res.symbols?.length ?? 0} symbols)`
+                  : `Failed file_outline: ${res.error ?? 'error'}`,
+              );
+            } catch (err) {
+              toolFailed = true;
+              const msg = err instanceof Error ? err.message : String(err);
+              toolJson = JSON.stringify({ status: 'error', error: msg });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `file_outline: ${msg}`,
+                status: 'failed',
+              });
+              toolActivityLabels.push(`Failed file_outline: ${msg}`);
             }
           }
           if (toolFailed) {
@@ -3283,6 +3486,13 @@ export const App: React.FC = () => {
                   : `Failed read_file_lines: ${res.error ?? 'error'}`,
               );
               if (res.ok && res.path) {
+                recordToolActionInWorkingState(workingState, {
+                  kind: 'read_file',
+                  path: res.path,
+                  startLine: res.startLine ?? parsedReadArgs.startLine,
+                  endLine: res.endLine ?? parsedReadArgs.endLine ?? parsedReadArgs.startLine,
+                  totalLines: res.totalLines,
+                });
                 const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
                   toolName: READ_FILE_LINES_TOOL_NAME,
                   targetPath: res.path,
@@ -3382,6 +3592,12 @@ export const App: React.FC = () => {
                   verb: 'Searched',
                   label: `"${safeTruncateChars(query, 36)}" (${matchCount} ${matchCount === 1 ? 'match' : 'matches'})`,
                   status: 'ok',
+                });
+                recordToolActionInWorkingState(workingState, {
+                  kind: 'search',
+                  query,
+                  matchCount,
+                  matchedPaths: Array.from(new Set((res.matches ?? []).map((m) => m.path))).slice(0, 3),
                 });
                 const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
                   toolName: SEARCH_IN_FILES_TOOL_NAME,
@@ -3588,6 +3804,13 @@ export const App: React.FC = () => {
                       addedLines: resAdded,
                       removedLines: resRemoved,
                       diffText: previewRes.diffPreview || '',
+                    });
+                    recordToolActionInWorkingState(workingState, {
+                      kind: 'modify_file',
+                      path: resPath,
+                      action: 'edited',
+                      linesAdded: resAdded,
+                      linesRemoved: resRemoved,
                     });
                     const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
                       toolName: EDIT_PROJECT_FILE_TOOL_NAME,
@@ -3838,6 +4061,13 @@ export const App: React.FC = () => {
                     addedLines: writeAdded,
                     removedLines: writeRemoved,
                     diffText: writeDiffText,
+                  });
+                  recordToolActionInWorkingState(workingState, {
+                    kind: 'modify_file',
+                    path: resPath,
+                    action: isCreated ? 'created' : 'overwritten',
+                    linesAdded: writeAdded,
+                    linesRemoved: writeRemoved,
                   });
                   const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
                     toolName: WRITE_PROJECT_FILE_TOOL_NAME,
@@ -4123,6 +4353,15 @@ export const App: React.FC = () => {
                           ? `Check timed out: ${safeTruncateChars(parsedCheck.command, 32)}`
                           : `Check failed (exit ${res.exitCode}): ${safeTruncateChars(parsedCheck.command, 32)}`,
                   );
+                  recordToolActionInWorkingState(workingState, {
+                    kind: 'run_check',
+                    command: parsedCheck.command,
+                    passed: Boolean(res.passed),
+                    exitCode: res.exitCode,
+                    timedOut: res.timedOut,
+                    serverProbe: res.serverProbe,
+                    summary: res.hint || res.stderr?.split('\n').pop() || res.stdout?.split('\n').pop(),
+                  });
                   const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
                     toolName: RUN_CHECK_TOOL_NAME,
                     ok: Boolean(res.passed),
@@ -4372,6 +4611,29 @@ export const App: React.FC = () => {
         fileChanges: turnFileChanges.length > 0 ? [...turnFileChanges] : m.fileChanges,
         planSteps: activePlanSteps.length > 0 ? activePlanSteps : m.planSteps,
       }));
+
+      // Attach the rolling [Working State] digest (files seen, symbols, edits, checks,
+      // and live plan status) to this round's trailing tool result so the top system
+      // message never mutates mid-turn (preserving KV prefix cache) and compacted older
+      // tool turns never cause compaction amnesia.
+      if (sessionKind === 'agent') {
+        const digest = formatWorkingStateDigest(
+          workingState,
+          activePlanSteps,
+          agentProfile.contextTier === 'micro' ? 420 : 720,
+        );
+        if (digest) {
+          for (let ti = inTurnToolTurns.length - 1; ti >= 0; ti -= 1) {
+            if (inTurnToolTurns[ti]?.role === 'tool') {
+              inTurnToolTurns[ti] = {
+                ...inTurnToolTurns[ti],
+                content: attachWorkingStateToToolResult(inTurnToolTurns[ti].content, digest),
+              };
+              break;
+            }
+          }
+        }
+      }
 
       const withCompactLatestCallArgs = inTurnToolTurns.map((t) =>
         t.role === 'assistant' && t.toolCalls === normalizedRoundToolCalls

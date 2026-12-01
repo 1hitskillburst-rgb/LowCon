@@ -1,3 +1,4 @@
+import { compactTier1ToolDefinition } from './agentContext';
 import { retrieveMemoryNotes } from './memory';
 import { safeTruncateChars } from './privacy';
 import {
@@ -367,37 +368,47 @@ export function selectToolsForPromptBudget(
     allowAiFileEdits?: boolean;
     sessionKind?: 'chat' | 'agent';
     hasScopedProjectFolder?: boolean;
+    memoryRetrievalEnabled?: boolean;
+    useCompactToolSchemas?: boolean;
   } = {
     hasAttachments: false,
     hasGeneratedFiles: false,
   },
 ): ToolDefinition[] {
   const allowEdits = options.allowAiFileEdits !== false;
-  const filterEditable = (list: ToolDefinition[]) =>
-    allowEdits ? list : list.filter((t) => t.function.name !== EDIT_FILE_TOOL_NAME);
+  const shouldCompact =
+    Boolean(options.useCompactToolSchemas) ||
+    (options.sessionKind === 'agent' && modelContextLimit <= 16384);
+  const finalize = (list: ToolDefinition[]) => {
+    const filtered = allowEdits
+      ? list
+      : list.filter((t) => t.function.name !== EDIT_FILE_TOOL_NAME);
+    return shouldCompact ? filtered.map(compactTier1ToolDefinition) : filtered;
+  };
 
   if (options.sessionKind === 'agent' && options.hasScopedProjectFolder) {
     if (modelContextLimit < 2048) {
       return [];
     }
     if (modelContextLimit < 8192) {
-      return options.hasAttachments ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION] : [];
+      return finalize(options.hasAttachments ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION] : []);
     }
-    return [
+    const includeMemoryTools =
+      options.memoryRetrievalEnabled !== false && modelContextLimit > 8192;
+    return finalize([
       ...(options.hasAttachments ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION] : []),
       CALCULATE_TOOL_DEFINITION,
-      SEARCH_MEMORY_TOOL_DEFINITION,
-      SAVE_MEMORY_TOOL_DEFINITION,
-    ];
+      ...(includeMemoryTools ? [SEARCH_MEMORY_TOOL_DEFINITION, SAVE_MEMORY_TOOL_DEFINITION] : []),
+    ]);
   }
 
   if (modelContextLimit >= 4096) {
     const base = options.includeWorkspaceFileTool ? ALL_WORKSPACE_TOOLS : ALL_FILE_AND_TIER1_TOOLS;
-    return filterEditable(base);
+    return finalize(base);
   }
   if (modelContextLimit < 1536) {
     if (options.sessionKind === 'agent' && modelContextLimit >= 1024) {
-      return filterEditable([CREATE_FILE_TOOL_DEFINITION, EDIT_FILE_TOOL_DEFINITION]);
+      return finalize([CREATE_FILE_TOOL_DEFINITION, EDIT_FILE_TOOL_DEFINITION]);
     }
     return [];
   }
@@ -407,17 +418,17 @@ export function selectToolsForPromptBudget(
   const hasEditable =
     options.hasAttachments || options.hasGeneratedFiles || Boolean(options.hasWorkspaceFiles);
   if (hasReadable && hasEditable) {
-    return filterEditable([READ_ATTACHED_CHUNK_TOOL_DEFINITION, EDIT_FILE_TOOL_DEFINITION]);
+    return finalize([READ_ATTACHED_CHUNK_TOOL_DEFINITION, EDIT_FILE_TOOL_DEFINITION]);
   }
   if (hasReadable) {
-    return filterEditable([
+    return finalize([
       READ_ATTACHED_CHUNK_TOOL_DEFINITION,
       CALCULATE_TOOL_DEFINITION,
       CREATE_FILE_TOOL_DEFINITION,
     ]);
   }
   if (hasEditable) {
-    return filterEditable([EDIT_FILE_TOOL_DEFINITION, CALCULATE_TOOL_DEFINITION]);
+    return finalize([EDIT_FILE_TOOL_DEFINITION, CALCULATE_TOOL_DEFINITION]);
   }
   const defaults2k: ToolDefinition[] = [
     CREATE_FILE_TOOL_DEFINITION,
@@ -427,7 +438,7 @@ export function selectToolsForPromptBudget(
   if (options.includeWorkspaceFileTool) {
     defaults2k.push(SAVE_WORKSPACE_FILE_TOOL_DEFINITION);
   }
-  return filterEditable(defaults2k);
+  return finalize(defaults2k);
 }
 
 export function getToolPendingActivityLabel(toolName: string): string {
@@ -448,6 +459,8 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Saving to Files tab...';
     case 'list_files':
       return 'Listing project files...';
+    case 'file_outline':
+      return 'Outlining file symbols...';
     case 'read_file_lines':
       return 'Reading project file...';
     case 'search_in_files':

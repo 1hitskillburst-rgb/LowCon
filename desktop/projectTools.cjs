@@ -1523,6 +1523,241 @@ async function runProjectCheck({
   }
 }
 
+const MAX_OUTLINE_SYMBOLS = 80;
+const MAX_OUTLINE_FILE_BYTES = 512 * 1024;
+
+function inferOutlineLanguage(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase().replace(/^\./, '');
+  if (['js', 'jsx', 'mjs', 'cjs'].includes(ext)) return 'javascript';
+  if (['ts', 'tsx', 'mts', 'cts'].includes(ext)) return 'typescript';
+  if (ext === 'py') return 'python';
+  if (['html', 'htm', 'svelte', 'vue'].includes(ext)) return 'html';
+  if (['css', 'scss', 'sass', 'less'].includes(ext)) return 'css';
+  if (ext === 'rs') return 'rust';
+  if (ext === 'go') return 'go';
+  if (['java', 'kt', 'cs'].includes(ext)) return 'jvm';
+  if (['c', 'h', 'cpp', 'hpp', 'cc'].includes(ext)) return 'c_cpp';
+  if (ext === 'json') return 'json';
+  if (['md', 'markdown'].includes(ext)) return 'markdown';
+  return ext || 'text';
+}
+
+function extractFileOutlineSymbols(text, language, limit) {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const symbols = [];
+  let truncated = false;
+
+  const pushSymbol = (lineNumber, kind, rawText) => {
+    if (symbols.length >= limit) {
+      truncated = true;
+      return false;
+    }
+    const clean = String(rawText || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return true;
+    symbols.push({
+      line: lineNumber,
+      kind,
+      text: clean.length > 96 ? `${clean.slice(0, 93)}...` : clean,
+    });
+    return true;
+  };
+
+  if (language === 'json') {
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^\s{0,2}"([^"]{1,60})"\s*:\s*(.*)$/.exec(lines[i]);
+      if (m) {
+        const valPreview = m[2].trim().slice(0, 32);
+        if (!pushSymbol(i + 1, 'key', `"${m[1]}": ${valPreview}`)) break;
+      }
+    }
+    return { totalLines: lines.length, symbols, truncated };
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+
+    if (language === 'python') {
+      if (/^@(?:app|router|bp|blueprint)\.[a-z_]+\s*\(/i.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'route', trimmed)) break;
+        continue;
+      }
+      if (/^(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\(/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'fn', trimmed.replace(/:$/, ''))) break;
+        continue;
+      }
+      if (/^class\s+[A-Za-z_][A-Za-z0-9_]*/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'class', trimmed.replace(/:$/, ''))) break;
+        continue;
+      }
+      if (/^if\s+__name__\s*==/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'entry', trimmed)) break;
+      }
+      continue;
+    }
+
+    if (language === 'javascript' || language === 'typescript') {
+      if (/^(?:app|router|server|fastify)\.(?:get|post|put|patch|delete|use|route)\s*\(/i.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'route', trimmed.replace(/\{\s*$/, ''))) break;
+        continue;
+      }
+      if (/^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+[A-Za-z_$][A-Za-z0-9_$]*/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'fn', trimmed.replace(/\{\s*$/, ''))) break;
+        continue;
+      }
+      if (/^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+[A-Za-z_$][A-Za-z0-9_$]*/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'class', trimmed.replace(/\{\s*$/, ''))) break;
+        continue;
+      }
+      if (/^(?:export\s+)?(?:interface|type|enum)\s+[A-Za-z_$][A-Za-z0-9_$]*/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'type', trimmed.replace(/\{\s*$/, ''))) break;
+        continue;
+      }
+      if (
+        /^(?:export\s+)?(?:const|let)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>/.test(
+          trimmed,
+        ) ||
+        /^export\s+(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*/.test(trimmed)
+      ) {
+        if (!pushSymbol(i + 1, 'export', trimmed.replace(/\{\s*$/, ''))) break;
+        continue;
+      }
+      if (
+        /^\s{2,4}(?:public|private|protected|static|async|get|set)?\s*[A-Za-z_$][A-Za-z0-9_$]*\s*\([^)]*\)\s*(?::[^{]+)?\{/.test(
+          raw,
+        ) &&
+        !/^\s*(?:if|for|while|switch|catch|return|else)\b/.test(raw)
+      ) {
+        if (!pushSymbol(i + 1, 'method', trimmed.replace(/\{\s*$/, ''))) break;
+      }
+      continue;
+    }
+
+    if (language === 'html') {
+      const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(trimmed);
+      if (titleMatch) {
+        if (!pushSymbol(i + 1, 'title', `<title>${titleMatch[1].trim()}</title>`)) break;
+        continue;
+      }
+      if (/<(?:form|header|nav|main|section|footer|dialog|table|canvas|script|link)\b/i.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'tag', trimmed.slice(0, 88))) break;
+        continue;
+      }
+      const idMatch = /<([a-z0-9-]+)\b[^>]*\bid=["']([^"']+)["']/i.exec(trimmed);
+      if (idMatch) {
+        if (!pushSymbol(i + 1, 'id', `<${idMatch[1]} id="${idMatch[2]}">`)) break;
+        continue;
+      }
+      const hMatch = /<(h[1-3])\b[^>]*>([^<]{1,60})/i.exec(trimmed);
+      if (hMatch) {
+        if (!pushSymbol(i + 1, 'heading', `<${hMatch[1]}> ${hMatch[2].trim()}`)) break;
+      }
+      continue;
+    }
+
+    if (language === 'css') {
+      if (/^@(?:media|keyframes|layer|supports|import)\b/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'at-rule', trimmed.replace(/\{\s*$/, ''))) break;
+        continue;
+      }
+      if (/^(?::root|[.#a-zA-Z][^{};]{0,75})\{\s*$/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'selector', trimmed.replace(/\{\s*$/, ''))) break;
+      }
+      continue;
+    }
+
+    if (language === 'markdown') {
+      if (/^#{1,4}\s+\S/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'heading', trimmed)) break;
+      }
+      continue;
+    }
+
+    if (language === 'rust') {
+      if (/^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'symbol', trimmed.replace(/\{\s*$/, ''))) break;
+      }
+      continue;
+    }
+
+    if (language === 'go') {
+      if (/^(?:func|type)\s+/.test(trimmed)) {
+        if (!pushSymbol(i + 1, 'symbol', trimmed.replace(/\{\s*$/, ''))) break;
+      }
+      continue;
+    }
+
+    if (
+      /^(?:public|private|protected|static|final|abstract|export|async|virtual|inline)?\s*(?:class|interface|struct|enum|record|function|def|fn|void|int|bool|string|auto)\s+[A-Za-z_][A-Za-z0-9_]*/.test(
+        trimmed,
+      )
+    ) {
+      if (!pushSymbol(i + 1, 'symbol', trimmed.replace(/\{\s*$/, ''))) break;
+    }
+  }
+
+  return { totalLines: lines.length, symbols, truncated };
+}
+
+function outlineProjectFile({ rootDir, filePath, maxSymbols = 60 }) {
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const targetCheck = resolveScopedPath(rootCheck.root, filePath, { forWrite: false });
+  if (!targetCheck.ok) return targetCheck;
+
+  let stat;
+  try {
+    stat = fs.statSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Cannot inspect '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (stat.isDirectory()) {
+    return { ok: false, error: `'${targetCheck.relPath}' is a directory, not a file.` };
+  }
+  if (stat.size > MAX_OUTLINE_FILE_BYTES) {
+    return {
+      ok: false,
+      error: `'${targetCheck.relPath}' is too large (${Math.round(stat.size / 1024)} KB) for file_outline. Use search_in_files or read_file_lines.`,
+    };
+  }
+
+  let buf;
+  try {
+    buf = fs.readFileSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Cannot read '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const probeLen = Math.min(buf.length, 4096);
+  for (let i = 0; i < probeLen; i++) {
+    if (buf[i] === 0) {
+      return { ok: false, error: `'${targetCheck.relPath}' appears to be a binary file.` };
+    }
+  }
+
+  const limit = Math.max(10, Math.min(MAX_OUTLINE_SYMBOLS, Math.floor(Number(maxSymbols) || 60)));
+  const language = inferOutlineLanguage(targetCheck.relPath);
+  const text = buf.toString('utf8');
+  const { totalLines, symbols, truncated } = extractFileOutlineSymbols(text, language, limit);
+
+  return {
+    ok: true,
+    path: targetCheck.relPath,
+    language,
+    totalLines,
+    symbols,
+    truncated,
+  };
+}
+
 module.exports = {
   IGNORED_DIR_NAMES,
   MAX_READ_LINES,
@@ -1533,6 +1768,7 @@ module.exports = {
   validateProjectRoot,
   resolveScopedPath,
   listProjectFiles,
+  outlineProjectFile,
   readProjectFileLines,
   readProjectFileFull,
   searchInProjectFiles,

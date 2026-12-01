@@ -12,6 +12,11 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     maxEntries?: number;
     maxDepth?: number;
   }) => Record<string, unknown>;
+  outlineProjectFile: (params: {
+    rootDir: string;
+    filePath: string;
+    maxSymbols?: number;
+  }) => Record<string, unknown>;
   readProjectFileLines: (params: {
     rootDir: string;
     filePath: string;
@@ -152,6 +157,24 @@ export function createProjectToolsRouter(): Router {
       subdir: typeof body.subdir === 'string' ? body.subdir : '',
       maxEntries: typeof body.maxEntries === 'number' ? body.maxEntries : undefined,
       maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : undefined,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/file-outline', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.path !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and path strings are required.' });
+      return;
+    }
+    const result = projectTools.outlineProjectFile({
+      rootDir: body.rootDir,
+      filePath: body.path,
+      maxSymbols: typeof body.maxSymbols === 'number' ? body.maxSymbols : undefined,
     });
     if (!result.ok) {
       res.status(statusFromProjectError(String(result.error ?? ''))).json(result);

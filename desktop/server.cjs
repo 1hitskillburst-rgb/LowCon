@@ -1066,6 +1066,13 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           maxLines: typeof body.maxLines === 'number' ? body.maxLines : undefined,
         });
         break;
+      case '/api/project/file-outline':
+        result = projectTools.outlineProjectFile({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          filePath: typeof body.path === 'string' ? body.path : '',
+          maxSymbols: typeof body.maxSymbols === 'number' ? body.maxSymbols : undefined,
+        });
+        break;
       case '/api/project/read-file':
         result = projectTools.readProjectFileFull({
           rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',

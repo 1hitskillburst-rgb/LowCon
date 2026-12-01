@@ -13,6 +13,7 @@ import type {
 } from './types';
 
 export const LIST_FILES_TOOL_NAME = 'list_files';
+export const FILE_OUTLINE_TOOL_NAME = 'file_outline';
 export const READ_FILE_LINES_TOOL_NAME = 'read_file_lines';
 export const SEARCH_IN_FILES_TOOL_NAME = 'search_in_files';
 export const WRITE_PROJECT_FILE_TOOL_NAME = 'write_project_file';
@@ -22,6 +23,7 @@ export const UPDATE_PLAN_TOOL_NAME = 'update_plan';
 
 export const SCOPED_FOLDER_TOOL_NAMES = new Set([
   LIST_FILES_TOOL_NAME,
+  FILE_OUTLINE_TOOL_NAME,
   READ_FILE_LINES_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
@@ -41,6 +43,24 @@ export const LIST_FILES_TOOL_DEFINITION: ToolDefinition = {
         max_entries: { type: 'integer', minimum: 1, maximum: 500 },
         max_depth: { type: 'integer', minimum: 1, maximum: 8 },
       },
+      additionalProperties: false,
+    },
+  },
+};
+
+export const FILE_OUTLINE_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: FILE_OUTLINE_TOOL_NAME,
+    description:
+      'Extract a compact symbol/section outline (functions, classes, routes, exports, HTML IDs/forms) with line numbers from a file so you can jump straight to target lines with read_file_lines.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        max_symbols: { type: 'integer', minimum: 10, maximum: 80 },
+      },
+      required: ['path'],
       additionalProperties: false,
     },
   },
@@ -289,14 +309,15 @@ function stripSchemaDescriptions(schema: unknown): unknown {
 function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefinition {
   const shortDescriptions: Record<string, string> = {
     [LIST_FILES_TOOL_NAME]: 'List files.',
+    [FILE_OUTLINE_TOOL_NAME]: 'File symbol outline with line numbers.',
     [READ_FILE_LINES_TOOL_NAME]: 'Read lines.',
     [SEARCH_IN_FILES_TOOL_NAME]: 'Search files.',
     [WRITE_PROJECT_FILE_TOOL_NAME]: 'Write file.',
     [EDIT_PROJECT_FILE_TOOL_NAME]: micro
       ? 'Edit file.'
       : 'Edit file via old_text/new_text or start_line/end_line.',
-    [RUN_CHECK_TOOL_NAME]: 'Run check.',
-    [UPDATE_PLAN_TOOL_NAME]: 'Update plan.',
+    [RUN_CHECK_TOOL_NAME]: 'Run finite check/test.',
+    [UPDATE_PLAN_TOOL_NAME]: 'Update plan steps.',
   };
   const compactDesc =
     shortDescriptions[def.function.name] ??
@@ -325,6 +346,14 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
         subdir: { type: 'string' },
       },
     };
+  } else if (def.function.name === FILE_OUTLINE_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+      },
+      required: ['path'],
+    };
   } else if (def.function.name === READ_FILE_LINES_TOOL_NAME) {
     compactParams = {
       type: 'object',
@@ -351,6 +380,27 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
         command: { type: 'string' },
       },
       required: ['command'],
+    };
+  } else if (def.function.name === UPDATE_PLAN_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              status: {
+                type: 'string',
+                enum: ['pending', 'in_progress', 'done', 'failed', 'skipped'],
+              },
+            },
+            required: ['title', 'status'],
+          },
+        },
+      },
+      required: ['steps'],
     };
   }
 
@@ -385,6 +435,7 @@ export function selectOptInLocalAndMcpTools(
   const ctxLimit = profile?.effectiveContextLimit ?? options?.modelContextLimit;
   const isMicro = profile ? profile.contextTier === 'micro' : ctxLimit !== undefined && ctxLimit < 2048;
   const includeWriteProjectFile = ctxLimit === undefined || ctxLimit >= 1536;
+  const includeOutline = ctxLimit === undefined || ctxLimit >= 2048;
   const includeSearch = profile ? profile.includeSearchTool : ctxLimit === undefined || ctxLimit >= 1536;
   const includeUpdatePlan = profile ? profile.includeUpdatePlan : ctxLimit === undefined || ctxLimit >= 3072;
   const includeRunCheck =
@@ -397,10 +448,15 @@ export function selectOptInLocalAndMcpTools(
       : ctxLimit !== undefined && ctxLimit < 4096
         ? 2
         : 16;
-  const useCompact = Boolean(profile?.useCompactToolSchemas) || (ctxLimit !== undefined && ctxLimit <= 4096);
+  const useCompact =
+    Boolean(profile?.useCompactToolSchemas) || (ctxLimit !== undefined && ctxLimit <= 16384);
 
   if (hasScopedFolder) {
-    definitions.push(LIST_FILES_TOOL_DEFINITION, READ_FILE_LINES_TOOL_DEFINITION);
+    definitions.push(LIST_FILES_TOOL_DEFINITION);
+    if (includeOutline) {
+      definitions.push(FILE_OUTLINE_TOOL_DEFINITION);
+    }
+    definitions.push(READ_FILE_LINES_TOOL_DEFINITION);
     if (includeSearch) {
       definitions.push(SEARCH_IN_FILES_TOOL_DEFINITION);
     }
@@ -479,7 +535,7 @@ export function buildLocalToolsPolicySection(
         ? `[Project Root] ${projectTools.rootDir.trim()}`
         : `[Scoped Local Project Folder]
 Root folder: ${projectTools.rootDir.trim()}
-- \`list_files\`, \`read_file_lines\`, \`search_in_files\`: Inspect files strictly inside this project folder.
+- \`list_files\`, \`file_outline\`, \`read_file_lines\`, \`search_in_files\`: Inspect files strictly inside this project folder (call \`file_outline\` first on large files to locate exact line numbers).
 - \`edit_project_file\`: Make targeted surgical edits to existing files (preferred over full rewrites; asks user confirmation with diff preview).
 - \`write_project_file\`: Create a new file or overwrite an entire file in this folder (always asks the user for per-write confirmation).`,
     );
@@ -579,7 +635,10 @@ export function reconcilePlanStepsAfterToolAction(
           s.title,
         ),
     );
-  } else if (action.toolName === READ_FILE_LINES_TOOL_NAME && action.targetPath?.trim()) {
+  } else if (
+    (action.toolName === READ_FILE_LINES_TOOL_NAME || action.toolName === FILE_OUTLINE_TOOL_NAME) &&
+    action.targetPath?.trim()
+  ) {
     const rawTarget = action.targetPath.trim().toLowerCase();
     const baseName = rawTarget.split(/[\\/]/).pop() ?? rawTarget;
     const kwRegex = buildTargetKeywordRegex(baseName);
@@ -783,6 +842,27 @@ export function parseListFilesArgs(rawArgs: string): {
     subdir,
     ...(maxEntries !== undefined ? { maxEntries } : {}),
     ...(maxDepth !== undefined ? { maxDepth } : {}),
+  };
+}
+
+export function parseFileOutlineArgs(rawArgs: string): {
+  path: string;
+  maxSymbols?: number;
+} {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) return { path: '' };
+  const filePath = pickFirstString(parsed, [
+    'path',
+    'file_path',
+    'filepath',
+    'filename',
+    'file',
+    'target',
+  ]);
+  const maxSymbols = parseFiniteInt(parsed.max_symbols ?? parsed.maxSymbols ?? parsed.limit);
+  return {
+    path: filePath,
+    ...(maxSymbols !== undefined ? { maxSymbols } : {}),
   };
 }
 
@@ -1069,6 +1149,22 @@ export async function listProjectFilesApi(params: {
     truncated?: boolean;
     error?: string;
   }>('/api/project/list-files', params);
+}
+
+export async function outlineProjectFileApi(params: {
+  rootDir: string;
+  path: string;
+  maxSymbols?: number;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    path?: string;
+    language?: string;
+    totalLines?: number;
+    symbols?: Array<{ line: number; kind: string; text: string }>;
+    truncated?: boolean;
+    error?: string;
+  }>('/api/project/file-outline', params);
 }
 
 export async function readProjectFileLinesApi(params: {

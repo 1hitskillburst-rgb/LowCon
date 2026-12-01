@@ -107,7 +107,8 @@ test('agentPolicy resolves adaptive execution profiles from 1K tiny models to 12
   assert.equal(medium8k.contextTier, 'standard');
   assert.equal(medium8k.maxToolRounds, 10);
   assert.equal(medium8k.maxReadLines, 120);
-  assert.equal(medium8k.useCompactToolSchemas, false);
+  assert.equal(medium8k.useCompactToolSchemas, true);
+  assert.equal(medium8k.promptStyle, 'compact');
 
   const large128k = resolveAgentExecutionProfile({
     effectiveContextLimit: 131072,
@@ -119,6 +120,7 @@ test('agentPolicy resolves adaptive execution profiles from 1K tiny models to 12
   assert.equal(large128k.maxReadLines, 300);
   assert.equal(large128k.maxMcpTools, 24);
   assert.equal(large128k.toolTemperature, 0.3);
+  assert.equal(large128k.useCompactToolSchemas, false);
 });
 
 test('Agent mode context assembly fits cleanly across 1K, 2K, 4K, 32K, and 128K context windows', () => {

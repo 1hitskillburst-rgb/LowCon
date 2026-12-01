@@ -55,6 +55,7 @@ export function buildThinkingHandoffInstruction(
 
 const READ_ONLY_TOOL_NAMES = new Set([
   'list_files',
+  'file_outline',
   'read_file_lines',
   'search_in_files',
   'read_attached_chunk',
@@ -83,6 +84,20 @@ export function buildReadToolSignature(toolName: string, rawArguments: string): 
       subdir: typeof parsed.subdir === 'string' ? parsed.subdir.trim() : '',
       maxEntries: typeof parsed.max_entries === 'number' ? parsed.max_entries : null,
       maxDepth: typeof parsed.max_depth === 'number' ? parsed.max_depth : null,
+    })}`;
+  }
+  if (toolName === 'file_outline') {
+    const targetPath =
+      typeof parsed.path === 'string'
+        ? parsed.path.trim()
+        : typeof parsed.file_path === 'string'
+          ? parsed.file_path.trim()
+          : typeof parsed.filename === 'string'
+            ? parsed.filename.trim()
+            : '';
+    return `${toolName}:${JSON.stringify({
+      path: targetPath,
+      maxSymbols: typeof parsed.max_symbols === 'number' ? parsed.max_symbols : null,
     })}`;
   }
   if (toolName === 'read_file_lines') {

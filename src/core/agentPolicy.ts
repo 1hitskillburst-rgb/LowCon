@@ -192,7 +192,7 @@ export function resolveAgentExecutionProfile(params: {
       maxSearchMatches = 40;
       maxCheckOutputChars = 3600;
       maxMcpTools = 8;
-      promptStyle = sizeTier === 'tiny' ? 'compact' : 'full';
+      promptStyle = sizeTier === 'large' ? 'full' : 'compact';
       keepRecentToolGroups = 2;
       break;
     case 'large':
@@ -231,7 +231,8 @@ export function resolveAgentExecutionProfile(params: {
   const includeUpdatePlan = effectiveContextLimit >= 3072;
   const includeSearchTool = effectiveContextLimit >= 1536;
   const includeRunCheck = effectiveContextLimit >= 1536;
-  const useCompactToolSchemas = effectiveContextLimit <= 4096 || sizeTier === 'tiny';
+  const useCompactToolSchemas =
+    effectiveContextLimit <= 16384 || sizeTier === 'tiny' || sizeTier === 'small';
 
   const sizeLabel =
     estimatedParamsB !== null
@@ -292,9 +293,9 @@ export function buildAgentCoreSystemInstruction(params: {
   if (promptStyle === 'compact') {
     if (hasScopedFolder) {
       return `You are LowCon Coding Agent operating inside a local project folder.
-- Inspect first with list_files${params.hasEditProjectFile ? ', search_in_files, and read_file_lines' : ' and read_file_lines'}.
-- ${hasEditProjectFile ? 'Prefer edit_project_file for surgical edits to existing files; use write_project_file for new files.' : 'Use write_project_file to create or update files.'}
-- ${hasUpdatePlan ? 'Use update_plan for multi-step work.' : 'Work step by step.'}${hasRunCheck ? ' Verify changes with run_check when helpful.' : ''}
+- Inspect with list_files, file_outline (on large files first to find line numbers), search_in_files, and targeted read_file_lines.
+- ${hasEditProjectFile ? 'Use edit_project_file for targeted edits; write_project_file for new files.' : 'Use write_project_file to create or update files.'}
+- ${hasUpdatePlan ? 'Use update_plan for multi-step work.' : 'Work step by step.'}${hasRunCheck ? ' Verify with finite one-shot run_check commands (never blocking servers/--watch).' : ''}
 - Never fabricate paths, line numbers, or command results.`;
     }
     return `You are LowCon Coding Agent in sandbox mode (no local disk folder is open yet).
@@ -304,12 +305,12 @@ export function buildAgentCoreSystemInstruction(params: {
   }
 
   if (hasScopedFolder) {
-    return `You are LowCon Coding Agent — an engineering assistant operating inside a user-scoped local project directory.
-- Inspect the codebase before proposing edits using \`list_files\`, \`search_in_files\`, and \`read_file_lines\`.
-- ${hasUpdatePlan ? 'For multi-step tasks, call `update_plan` first with 3-6 short imperative steps, keep the active step `in_progress`, and update statuses as you finish each step.' : 'Break multi-step tasks into clear sequential steps.'}
-- ${hasEditProjectFile ? 'Prefer `edit_project_file` for targeted surgical edits on existing files (via `old_text`/`new_text`, `edits`, or `start_line`/`end_line`). Use `write_project_file` for brand-new files or full rewrites.' : 'Use `write_project_file` to create or update files.'}
-- ${hasRunCheck ? 'After modifying code, verify with `run_check` using finite one-shot test/build commands (never blocking dev servers or `--watch` modes; for web APIs prefer `pytest`, `app.test_client()`, or a short script that exits) and fix any reported errors before wrapping up.' : 'Double-check your edits carefully before wrapping up.'}
-- Be direct, cite exact relative file paths and line numbers, never fabricate unseen file contents or command output, and keep final summaries concise.`;
+    return `You are LowCon Coding Agent operating inside a user-scoped local project folder.
+- Inspect before editing: use \`list_files\`, \`file_outline\` (for large files to jump straight to target line numbers), \`search_in_files\`, and \`read_file_lines\`.
+- ${hasUpdatePlan ? 'For multi-step tasks, call `update_plan` with 3-6 short imperative steps and update statuses as you progress.' : 'Break multi-step tasks into clear sequential steps.'}
+- ${hasEditProjectFile ? 'Prefer `edit_project_file` for surgical edits (`old_text`/`new_text`, `edits`, or `start_line`/`end_line`); use `write_project_file` for new files or full rewrites.' : 'Use `write_project_file` to create or update files.'}
+- ${hasRunCheck ? 'Verify edits with finite one-shot `run_check` commands (never blocking dev servers or `--watch`; for web APIs prefer `pytest`, `app.test_client()`, or a short script that exits).' : 'Double-check your edits before wrapping up.'}
+- Cite exact relative paths/lines, never fabricate unseen content or command output, and keep final summaries concise.`;
   }
 
   return `You are LowCon Coding Agent running in session sandbox mode (no local project folder is currently open).
@@ -355,6 +356,13 @@ export function compactToolResultForPrompt(
       if (entries.length > keepCount) {
         out.entries = entries.slice(0, keepCount);
         out.omitted_entries = entries.length - keepCount;
+      }
+    } else if (toolName === 'file_outline' && Array.isArray(out.symbols)) {
+      const symbols = out.symbols as unknown[];
+      const keepCount = clamp(Math.floor(cap / 55), 8, symbols.length);
+      if (symbols.length > keepCount) {
+        out.symbols = symbols.slice(0, keepCount);
+        out.omitted_symbols = symbols.length - keepCount;
       }
     } else if (toolName === 'search_in_files' && Array.isArray(out.matches)) {
       const matches = out.matches as unknown[];
@@ -429,6 +437,24 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
       });
     }
 
+    if (tool === 'file_outline') {
+      const symbols = Array.isArray(parsed.symbols) ? parsed.symbols : [];
+      const sample = symbols
+        .slice(0, aggressive ? 4 : 8)
+        .map((s) =>
+          s && typeof s === 'object'
+            ? `L${(s as { line?: number }).line}:${String((s as { text?: string }).text ?? '').slice(0, 32)}`
+            : String(s),
+        );
+      return JSON.stringify({
+        status: 'ok',
+        path: parsed.path ?? 'file',
+        total_lines: parsed.totalLines ?? parsed.total_lines,
+        symbol_count: symbols.length,
+        sample,
+      });
+    }
+
     if (tool === 'read_file_lines' || tool === 'read_attached_chunk' || tool === 'read_workspace_file') {
       return JSON.stringify({
         status: 'ok',
@@ -437,7 +463,7 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
           parsed.start_line !== undefined && parsed.end_line !== undefined
             ? `${parsed.start_line}-${parsed.end_line}/${parsed.total_lines ?? '?'}`
             : parsed.lines ?? undefined,
-        note: 'Older read compacted. Re-read lines if exact text is needed.',
+        note: 'Older read compacted. See [Working State] or re-read lines if exact text is needed.',
       });
     }
 
