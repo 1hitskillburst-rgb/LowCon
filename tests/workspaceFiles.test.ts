@@ -432,6 +432,7 @@ test('RightSidebarPanel Files tab and SettingsView global edit toggle render cle
       activeModel: ws.models[0],
       diagnosticEntries: [],
       isTestingConnection: false,
+      initialCategory: 'tools',
       onUpdateSettings: () => {},
       onSwitchBackend: () => {},
       onTestLmStudioConnection: async () => {},

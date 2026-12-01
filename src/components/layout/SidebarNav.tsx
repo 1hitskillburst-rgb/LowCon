@@ -1,5 +1,5 @@
 import React from 'react';
-import { Plus, Trash2, User } from 'lucide-react';
+import { Plus, Settings, Trash2, User } from 'lucide-react';
 import { safeTruncateChars } from '../../core/privacy';
 import {
   LEFT_SIDEBAR_DEFAULT,
@@ -8,10 +8,12 @@ import {
 } from '../../core/sidebarLayout';
 import { formatCompactTokens } from '../../core/tokenUsage';
 import type { NavigationTab, Session } from '../../core/types';
+import type { WorkspaceOverlayKind } from '../../core/workspaceOverlay';
 import { SidebarResizeHandle } from './SidebarToggleIcons';
 
 interface SidebarNavProps {
   currentTab: NavigationTab;
+  activeOverlay?: WorkspaceOverlayKind | null;
   onSelectTab: (tab: NavigationTab) => void;
   sessions: Session[];
   activeSessionId: string;
@@ -27,6 +29,7 @@ interface SidebarNavProps {
 
 export const SidebarNav: React.FC<SidebarNavProps> = ({
   currentTab,
+  activeOverlay = null,
   onSelectTab,
   sessions,
   activeSessionId,
@@ -49,13 +52,13 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     { id: 'agent', label: 'Agent', count: agentSessions.length },
     { id: 'models', label: 'Models' },
     { id: 'memory', label: 'Memory' },
-    { id: 'settings', label: 'Settings' },
   ];
 
   const trimmedUsername = username?.trim() ?? '';
   const displayName = trimmedUsername || 'Profile';
   const displayInitial = trimmedUsername ? Array.from(trimmedUsername)[0].toUpperCase() : null;
-  const isProfileActive = currentTab === 'profile';
+  const isProfileActive = activeOverlay === 'profile' || currentTab === 'profile';
+  const isSettingsActive = activeOverlay === 'settings' || currentTab === 'settings';
 
   return (
     <aside
@@ -189,14 +192,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         })}
       </div>
 
-      {/* Bottom Profile Entry */}
-      <div className="mt-3 border-t border-[var(--lc-line)] pt-2.5">
+      {/* Bottom Profile & Settings Entry */}
+      <div className="mt-3 flex items-stretch gap-1.5 border-t border-[var(--lc-line)] pt-2.5">
         <button
           type="button"
           data-testid="sidebar-profile-button"
           onClick={() => onSelectTab('profile')}
           aria-current={isProfileActive ? 'page' : undefined}
-          className={`flex w-full items-center gap-2.5 rounded-[7px] border px-2 py-1.5 text-left transition-colors ${
+          className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-[7px] border px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)] ${
             isProfileActive
               ? 'border-[var(--lc-active-pill-bg)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink)]'
               : 'border-transparent bg-transparent text-[var(--lc-side-ink)] hover:bg-[var(--lc-hover)]'
@@ -224,6 +227,22 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               {formatCompactTokens(totalLifetimeTokens)} tokens lifetime
             </div>
           </div>
+        </button>
+
+        <button
+          type="button"
+          data-testid="sidebar-settings-button"
+          onClick={() => onSelectTab('settings')}
+          aria-label="Settings"
+          title="Settings"
+          aria-current={isSettingsActive ? 'page' : undefined}
+          className={`flex w-10 shrink-0 items-center justify-center rounded-[7px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)] ${
+            isSettingsActive
+              ? 'border-[var(--lc-active-pill-bg)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink)]'
+              : 'border-transparent bg-transparent text-[var(--lc-side-ink2)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)]'
+          }`}
+        >
+          <Settings className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 

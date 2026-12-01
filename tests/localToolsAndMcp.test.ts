@@ -391,6 +391,7 @@ test('Opt-in tool selection, argument parsers, SettingsView panels, and ChatView
       activeModel: ws.models[0],
       diagnosticEntries: [],
       isTestingConnection: false,
+      initialCategory: 'tools',
       onUpdateSettings: () => {},
       onSwitchBackend: () => {},
       onTestLmStudioConnection: async () => {},

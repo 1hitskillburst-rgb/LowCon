@@ -13,10 +13,18 @@ import { DiffReviewModal } from './components/modals/DiffReviewModal';
 import { PromptInspectorModal } from './components/modals/PromptInspectorModal';
 import { SourcesModal } from './components/modals/SourcesModal';
 import { VaultLockOverlay } from './components/modals/VaultLockOverlay';
+import { WorkspaceOverlayModal } from './components/modals/WorkspaceOverlayModal';
 import { MemoryView, type MemoryFilter } from './components/views/MemoryView';
 import { ModelsView } from './components/views/ModelsView';
 import { ProfileView } from './components/views/ProfileView';
 import { SettingsView } from './components/views/SettingsView';
+import type { SettingsCategoryId } from './core/settingsCategories';
+import {
+  isWorkspaceOverlayTab,
+  resolveNavigationTransition,
+  type WorkspaceBaseTab,
+  type WorkspaceOverlayKind,
+} from './core/workspaceOverlay';
 import {
   assembleContext,
   buildTurnContextBudget,
@@ -567,7 +575,8 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const [currentTab, setCurrentTab] = useState<NavigationTab>('chat');
+  const [currentTab, setCurrentTab] = useState<WorkspaceBaseTab>('chat');
+  const [activeOverlay, setActiveOverlay] = useState<WorkspaceOverlayKind | null>(null);
   const [rightSidebarTab, setRightSidebarTab] = useState<RightSidebarTab>('context');
   const [sidebarLayout, setSidebarLayout] = useState<SidebarLayoutState>(() =>
     loadSidebarLayoutState(),
@@ -669,6 +678,10 @@ export const App: React.FC = () => {
   );
   const [requestedMemoryFilter, setRequestedMemoryFilter] = useState<{
     filter: MemoryFilter;
+    seq: number;
+  } | null>(null);
+  const [requestedSettingsCategory, setRequestedSettingsCategory] = useState<{
+    category: SettingsCategoryId;
     seq: number;
   } | null>(null);
   const manuallyUnloadedRef = useRef(false);
@@ -777,6 +790,8 @@ export const App: React.FC = () => {
     applyThemeToDocument(workspace.settings.theme);
     if (!vaultLocked) {
       saveThemePreference(workspace.settings.theme);
+    } else {
+      setActiveOverlay(null);
     }
   }, [workspace.settings.theme, vaultLocked]);
 
@@ -1040,6 +1055,7 @@ export const App: React.FC = () => {
       sessions: [newSession, ...prev.sessions],
       ...(kind === 'agent' ? { activeAgentSessionId: id } : { activeSessionId: id }),
     }));
+    setActiveOverlay(null);
     setCurrentTab(kind);
     if (kind === 'agent') {
       setRightSidebarTab('explorer');
@@ -1051,9 +1067,15 @@ export const App: React.FC = () => {
   }, [createSessionForMode, currentTab]);
 
   const handleSelectTab = useCallback((tab: NavigationTab) => {
+    if (isWorkspaceOverlayTab(tab)) {
+      setActiveOverlay(tab);
+      return;
+    }
     setLastTurnInspection(null);
-    setCurrentTab(tab);
-    if (tab === 'agent') {
+    const next = resolveNavigationTransition({ tab: currentTab, overlay: activeOverlay }, tab);
+    setCurrentTab(next.tab);
+    setActiveOverlay(next.overlay);
+    if (next.tab === 'agent') {
       setRightSidebarTab('explorer');
       setWorkspace((prev) => {
         const existingAgent =
@@ -1082,13 +1104,14 @@ export const App: React.FC = () => {
           activeAgentSessionId: id,
         };
       });
-    } else if (tab === 'chat') {
+    } else if (next.tab === 'chat') {
       setRightSidebarTab((prev) => (prev === 'explorer' ? 'context' : prev));
     }
-  }, []);
+  }, [activeOverlay, currentTab]);
 
   const handleSelectSession = useCallback((sessionId: string) => {
     setLastTurnInspection(null);
+    setActiveOverlay(null);
     setPreviewFile((curr) => (curr && curr.sessionId === sessionId ? curr : null));
     const target = workspaceRef.current.sessions.find((s) => s.id === sessionId);
     const kind: SessionKind = target?.kind ?? 'chat';
@@ -5210,6 +5233,7 @@ export const App: React.FC = () => {
         >
           <SidebarNav
             currentTab={currentTab}
+            activeOverlay={activeOverlay}
             onSelectTab={(tab) => {
               handleSelectTab(tab);
               if (isCompactViewport) setMobileDrawer('none');
@@ -5506,7 +5530,13 @@ export const App: React.FC = () => {
                       workspaceFileId: wf.id,
                     })
                   }
-                  onOpenFileSettings={() => setCurrentTab('settings')}
+                  onOpenFileSettings={() => {
+                    setRequestedSettingsCategory((prev) => ({
+                      category: 'tools',
+                      seq: (prev?.seq ?? 0) + 1,
+                    }));
+                    setActiveOverlay('settings');
+                  }}
                   width={isCompactViewport ? compactRightWidth : sidebarLayout.rightWidth}
                   onResizeWidth={isCompactViewport ? undefined : handleResizeRightSidebar}
                 />
@@ -5578,62 +5608,74 @@ export const App: React.FC = () => {
               onDeleteNote={handleDeleteNote}
             />
           )}
-
-          {currentTab === 'settings' && (
-            <SettingsView
-              settings={workspace.settings}
-              activeModel={activeModel}
-              diagnosticEntries={diagnosticEntries}
-              isTestingConnection={isTestingConnection}
-              leftSidebarOpen={effectiveLeftOpen}
-              onToggleLeftSidebar={handleToggleLeftSidebar}
-              onUpdateSettings={(patch) => {
-                setLastTurnInspection(null);
-                setWorkspace((prev) => ({
-                  ...prev,
-                  settings: { ...prev.settings, ...patch },
-                }));
-              }}
-              onSwitchBackend={handleSwitchBackend}
-              onTestLmStudioConnection={handleTestLmStudioConnection}
-              onSelectLmModel={handleSelectLmModel}
-              vaultModeActive={vaultModeActive}
-              onLockVault={handleLockVault}
-              onLockActiveVaultNow={() => void handleLockActiveVaultNow()}
-              onDisableVaultEncryption={handleDisableVaultEncryption}
-              onClearDiagnostics={() => logger.clear()}
-            />
-          )}
-
-          {currentTab === 'profile' && (
-            <ProfileView
-              profile={
-                workspace.settings.userProfile ?? {
-                  username: '',
-                  customSystemPrompt: '',
-                }
-              }
-              tokenUsage={workspace.tokenUsage ?? createEmptyTokenUsage()}
-              leftSidebarOpen={effectiveLeftOpen}
-              onToggleLeftSidebar={handleToggleLeftSidebar}
-              onUpdateProfile={(patch) => {
-                setLastTurnInspection(null);
-                setWorkspace((prev) => ({
-                  ...prev,
-                  settings: {
-                    ...prev.settings,
-                    userProfile: {
-                      username: prev.settings.userProfile?.username ?? '',
-                      customSystemPrompt: prev.settings.userProfile?.customSystemPrompt ?? '',
-                      ...patch,
-                    },
-                  },
-                }));
-              }}
-            />
-          )}
         </main>
       </div>
+
+      {/* Floating Curved Overlays (Settings & Profile) */}
+      <WorkspaceOverlayModal
+        isOpen={activeOverlay === 'settings'}
+        ariaLabel="Settings"
+        testId="settings-overlay-dialog"
+        maxWidthClass="max-w-[1040px]"
+        onClose={() => setActiveOverlay(null)}
+      >
+        <SettingsView
+          settings={workspace.settings}
+          activeModel={activeModel}
+          diagnosticEntries={diagnosticEntries}
+          isTestingConnection={isTestingConnection}
+          onClose={() => setActiveOverlay(null)}
+          requestedCategory={requestedSettingsCategory}
+          onUpdateSettings={(patch) => {
+            setLastTurnInspection(null);
+            setWorkspace((prev) => ({
+              ...prev,
+              settings: { ...prev.settings, ...patch },
+            }));
+          }}
+          onSwitchBackend={handleSwitchBackend}
+          onTestLmStudioConnection={handleTestLmStudioConnection}
+          onSelectLmModel={handleSelectLmModel}
+          vaultModeActive={vaultModeActive}
+          onLockVault={handleLockVault}
+          onLockActiveVaultNow={() => void handleLockActiveVaultNow()}
+          onDisableVaultEncryption={handleDisableVaultEncryption}
+          onClearDiagnostics={() => logger.clear()}
+        />
+      </WorkspaceOverlayModal>
+
+      <WorkspaceOverlayModal
+        isOpen={activeOverlay === 'profile'}
+        ariaLabel="Profile"
+        testId="profile-overlay-dialog"
+        maxWidthClass="max-w-[940px]"
+        onClose={() => setActiveOverlay(null)}
+      >
+        <ProfileView
+          profile={
+            workspace.settings.userProfile ?? {
+              username: '',
+              customSystemPrompt: '',
+            }
+          }
+          tokenUsage={workspace.tokenUsage ?? createEmptyTokenUsage()}
+          onClose={() => setActiveOverlay(null)}
+          onUpdateProfile={(patch) => {
+            setLastTurnInspection(null);
+            setWorkspace((prev) => ({
+              ...prev,
+              settings: {
+                ...prev.settings,
+                userProfile: {
+                  username: prev.settings.userProfile?.username ?? '',
+                  customSystemPrompt: prev.settings.userProfile?.customSystemPrompt ?? '',
+                  ...patch,
+                },
+              },
+            }));
+          }}
+        />
+      </WorkspaceOverlayModal>
 
       {/* Modals */}
       <PromptInspectorModal

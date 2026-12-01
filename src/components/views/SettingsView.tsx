@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
+  Cpu,
   FolderLock,
   FolderOpen,
+  Gauge,
   Lock,
   Palette,
   Plug,
@@ -12,6 +14,8 @@ import {
   Terminal,
   Trash2,
   Unlock,
+  Wrench,
+  X,
 } from 'lucide-react';
 import { calculateBudgetPartition } from '../../core/context';
 import { discoverMcpToolsApi, validateProjectDirectory } from '../../core/localTools';
@@ -26,6 +30,13 @@ import {
 import { formatNumber, isLocalEndpoint } from '../../core/privacy';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
 import { createUuid, DEFAULT_PROMPT_EFFORT_PROMPTS } from '../../core/storage';
+import {
+  getAdjacentSettingsCategory,
+  getSettingsCategoryMeta,
+  resolveSettingsCategory,
+  SETTINGS_CATEGORIES,
+  type SettingsCategoryId,
+} from '../../core/settingsCategories';
 import { createDefaultTheme, THEME_PRESETS } from '../../core/theme';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
 import {
@@ -57,7 +68,18 @@ interface SettingsViewProps {
   onClearDiagnostics: () => void;
   leftSidebarOpen?: boolean;
   onToggleLeftSidebar?: () => void;
+  onClose?: () => void;
+  initialCategory?: SettingsCategoryId;
+  requestedCategory?: { category: SettingsCategoryId; seq: number } | null;
 }
+
+const CATEGORY_ICONS: Record<SettingsCategoryId, React.ComponentType<{ className?: string }>> = {
+  appearance: Palette,
+  inference: Cpu,
+  context: Gauge,
+  tools: Wrench,
+  security: ShieldCheck,
+};
 
 const CONTEXT_PRESETS = [
   { label: '2K', value: 2048 },
@@ -92,7 +114,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClearDiagnostics,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
+  onClose,
+  initialCategory,
+  requestedCategory = null,
 }) => {
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(() =>
+    resolveSettingsCategory(requestedCategory?.category ?? initialCategory),
+  );
+  const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const [vaultPassphrase, setVaultPassphrase] = useState('');
   const [vaultConfirm, setVaultConfirm] = useState('');
   const [vaultError, setVaultError] = useState<string | null>(null);
@@ -108,6 +137,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [mcpEndpointDraft, setMcpEndpointDraft] = useState('http://127.0.0.1:8000/mcp');
   const [mcpNotice, setMcpNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [discoveringMcpId, setDiscoveringMcpId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!requestedCategory) return;
+    setActiveCategory(resolveSettingsCategory(requestedCategory.category));
+    contentScrollRef.current?.scrollTo({ top: 0 });
+  }, [requestedCategory]);
+
+  const handleSelectCategory = (categoryId: SettingsCategoryId) => {
+    setActiveCategory(categoryId);
+    setShowIconMenu(false);
+    contentScrollRef.current?.scrollTo({ top: 0 });
+  };
+
+  const activeCategoryMeta = getSettingsCategoryMeta(activeCategory);
 
   const projectCfg = settings.projectTools ?? {
     enabled: false,
@@ -227,7 +270,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowIconMenu(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowIconMenu(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleKey);
@@ -319,29 +365,102 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-bg)] text-[var(--lc-ink)]">
       {/* Header */}
-      <header className="flex shrink-0 items-center justify-between border-b border-[var(--lc-line)] px-7 py-3">
-        <div className="flex items-center text-[13px]">
-          <span className="text-[var(--lc-mute)]">Workspace /</span>
-          <span className="ml-1 font-semibold text-[var(--lc-ink)]">Settings</span>
+      <header className="flex shrink-0 items-center justify-between border-b border-[var(--lc-line)] px-6 py-3.5">
+        <div className="flex items-center text-[13px] whitespace-nowrap">
+          {!onClose && <span className="mr-1 text-[var(--lc-mute)]">Workspace /</span>}
+          <span className="text-[var(--lc-mute)]">Settings /</span>
+          <span className="ml-1 font-semibold text-[var(--lc-ink)]">
+            {activeCategoryMeta.label}
+          </span>
         </div>
-        {onToggleLeftSidebar && (
-          <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
+        {onClose ? (
+          <button
+            type="button"
+            data-testid="close-settings-overlay"
+            onClick={onClose}
+            aria-label="Close settings"
+            title="Close (Esc)"
+            className="flex h-8 w-8 items-center justify-center rounded-[7px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : (
+          onToggleLeftSidebar && (
+            <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
+          )
         )}
       </header>
 
-      {/* Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6">
-        <div className="mx-auto max-w-[780px] space-y-5 pb-8">
-          <div>
-            <h1 className="text-[22px] font-bold tracking-tight text-[var(--lc-ink)]">
-              Workbench Settings & Local Security
-            </h1>
-            <p className="mt-1 text-[13.5px] text-[var(--lc-ink2)]">
-              All configuration persists locally in this workspace and is respected immediately by
-              the theme, context packer, inference worker, and encrypted storage vault.
-            </p>
+      {/* Categorized Settings Shell */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+        {/* Settings Category Sidebar */}
+        <aside
+          aria-label="Settings categories"
+          data-testid="settings-category-sidebar"
+          className="shrink-0 border-b border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-3 py-2.5 text-[var(--lc-panel-ink)] md:w-[224px] md:overflow-y-auto md:border-r md:border-b-0 md:px-3 md:py-5"
+        >
+          <div className="mb-2 hidden px-2.5 text-[12px] font-semibold text-[var(--lc-panel-mute)] md:block">
+            Categories
           </div>
+          <nav
+            aria-label="Settings sections"
+            className="flex flex-row gap-1 overflow-x-auto md:flex-col md:overflow-x-visible"
+          >
+            {SETTINGS_CATEGORIES.map((category) => {
+              const Icon = CATEGORY_ICONS[category.id];
+              const isSelected = activeCategory === category.id;
+              return (
+                <button
+                  key={category.id}
+                  type="button"
+                  data-testid={`settings-category-${category.id}`}
+                  aria-current={isSelected ? 'page' : undefined}
+                  onClick={() => handleSelectCategory(category.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      handleSelectCategory(getAdjacentSettingsCategory(category.id, 'next'));
+                    } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      handleSelectCategory(getAdjacentSettingsCategory(category.id, 'prev'));
+                    }
+                  }}
+                  className={`flex h-9 shrink-0 items-center gap-2.5 rounded-[7px] border px-2.5 text-left text-[13.5px] whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)] md:w-full ${
+                    isSelected
+                      ? 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] font-semibold text-[var(--lc-surf-ink)] shadow-xs'
+                      : 'border-transparent bg-transparent text-[var(--lc-panel-ink2)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-panel-ink)]'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      isSelected ? 'text-[var(--lc-accent)]' : 'text-[var(--lc-panel-mute)]'
+                    }`}
+                  />
+                  <span>{category.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
 
+        {/* Active Category Content Pane */}
+        <div
+          ref={contentScrollRef}
+          data-testid={`settings-panel-${activeCategory}`}
+          className="min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-8"
+        >
+          <div className="mx-auto max-w-[780px] space-y-5 pb-10">
+            <div>
+              <h1 className="text-[22px] font-bold tracking-tight text-[var(--lc-ink)]">
+                {activeCategoryMeta.title}
+              </h1>
+              <p className="mt-1 text-[13.5px] text-[var(--lc-ink2)]">
+                {activeCategoryMeta.description}
+              </p>
+            </div>
+
+            {activeCategory === 'appearance' && (
+              <>
           {/* 1. Appearance & Theme */}
           <section className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -462,7 +581,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
           </section>
+              </>
+            )}
 
+            {activeCategory === 'inference' && (
+              <>
           {/* 2. Local Inference Backend & LM Studio */}
           <section className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]">
             <h2 className="text-[15px] font-bold text-[var(--lc-surf-ink)]">
@@ -860,7 +983,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
           </section>
+              </>
+            )}
 
+            {activeCategory === 'context' && (
+              <>
           {/* 3. Context Budget Allocation */}
           <section className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]">
             <h2 className="text-[15px] font-bold text-[var(--lc-surf-ink)]">Context Budget Allocation</h2>
@@ -1120,7 +1247,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
           </section>
+              </>
+            )}
 
+            {activeCategory === 'tools' && (
+              <>
           {/* 3b. Workspace Files & AI Edit Permissions */}
           <section className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1474,7 +1605,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
           </section>
+              </>
+            )}
 
+            {activeCategory === 'security' && (
+              <>
           {/* 4. Encrypted Local Storage Vault */}
           <section className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1695,6 +1830,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               optional LM Studio HTTP request.
             </p>
           </section>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>

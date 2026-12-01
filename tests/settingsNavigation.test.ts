@@ -1,0 +1,233 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { SidebarNav } from '../src/components/layout/SidebarNav';
+import { WorkspaceOverlayModal } from '../src/components/modals/WorkspaceOverlayModal';
+import { ProfileView } from '../src/components/views/ProfileView';
+import { SettingsView } from '../src/components/views/SettingsView';
+import {
+  DEFAULT_SETTINGS_CATEGORY,
+  SETTINGS_CATEGORIES,
+  getAdjacentSettingsCategory,
+  getSettingsCategoryMeta,
+  isSettingsCategoryId,
+  resolveSettingsCategory,
+} from '../src/core/settingsCategories';
+import {
+  isWorkspaceOverlayTab,
+  resolveNavigationTransition,
+} from '../src/core/workspaceOverlay';
+import { createDefaultWorkspace } from '../src/core/storage';
+import { createEmptyTokenUsage } from '../src/core/tokenUsage';
+
+test('settings category helpers resolve, validate, and cycle categories deterministically', () => {
+  assert.equal(DEFAULT_SETTINGS_CATEGORY, 'appearance');
+  assert.equal(SETTINGS_CATEGORIES.length, 5);
+
+  assert.equal(isSettingsCategoryId('appearance'), true);
+  assert.equal(isSettingsCategoryId('security'), true);
+  assert.equal(isSettingsCategoryId('unknown'), false);
+  assert.equal(isSettingsCategoryId(null), false);
+
+  assert.equal(resolveSettingsCategory('tools'), 'tools');
+  assert.equal(resolveSettingsCategory('invalid'), 'appearance');
+  assert.equal(resolveSettingsCategory(undefined), 'appearance');
+
+  assert.equal(getSettingsCategoryMeta('inference').label, 'Inference');
+  assert.equal(getAdjacentSettingsCategory('appearance', 'next'), 'inference');
+  assert.equal(getAdjacentSettingsCategory('appearance', 'prev'), 'security');
+  assert.equal(getAdjacentSettingsCategory('security', 'next'), 'appearance');
+});
+
+test('resolveNavigationTransition keeps background workspace tab active when opening Settings or Profile overlays', () => {
+  assert.equal(isWorkspaceOverlayTab('settings'), true);
+  assert.equal(isWorkspaceOverlayTab('profile'), true);
+  assert.equal(isWorkspaceOverlayTab('chat'), false);
+
+  const openSettings = resolveNavigationTransition({ tab: 'chat', overlay: null }, 'settings');
+  assert.deepEqual(openSettings, { tab: 'chat', overlay: 'settings' });
+
+  const switchToProfile = resolveNavigationTransition(openSettings, 'profile');
+  assert.deepEqual(switchToProfile, { tab: 'chat', overlay: 'profile' });
+
+  const openFromModels = resolveNavigationTransition({ tab: 'models', overlay: null }, 'settings');
+  assert.deepEqual(openFromModels, { tab: 'models', overlay: 'settings' });
+
+  const backToMemory = resolveNavigationTransition(openFromModels, 'memory');
+  assert.deepEqual(backToMemory, { tab: 'memory', overlay: null });
+});
+
+test('SidebarNav removes Settings from primary nav and places Settings cog right of Profile button', () => {
+  const ws = createDefaultWorkspace();
+  const html = renderToStaticMarkup(
+    React.createElement(SidebarNav, {
+      currentTab: 'chat',
+      activeOverlay: 'settings',
+      onSelectTab: () => {},
+      sessions: ws.sessions,
+      activeSessionId: ws.activeSessionId,
+      generatingSessionId: null,
+      onSelectSession: () => {},
+      onNewSession: () => {},
+      onDeleteSession: () => {},
+      username: 'Alex',
+      totalLifetimeTokens: 4200,
+    }),
+  );
+
+  // Primary nav must contain Chat, Agent, Models, Memory and NOT Settings text item
+  const navMatch = html.match(/<nav aria-label="Main sections"[\s\S]*?<\/nav>/);
+  assert.ok(navMatch, 'Main sections nav should be rendered');
+  const mainNavHtml = navMatch[0];
+  assert.ok(mainNavHtml.includes('>Chat<'));
+  assert.ok(mainNavHtml.includes('>Agent<'));
+  assert.ok(mainNavHtml.includes('>Models<'));
+  assert.ok(mainNavHtml.includes('>Memory<'));
+  assert.equal(mainNavHtml.includes('Settings'), false);
+
+  // Settings cog button appears right after Profile button and marks current page when activeOverlay is settings
+  const profileIdx = html.indexOf('data-testid="sidebar-profile-button"');
+  const settingsIdx = html.indexOf('data-testid="sidebar-settings-button"');
+  assert.ok(profileIdx > 0 && settingsIdx > profileIdx);
+  assert.match(
+    html,
+    /data-testid="sidebar-settings-button"[^>]*aria-label="Settings"[^>]*aria-current="page"/,
+  );
+});
+
+test('WorkspaceOverlayModal renders blurred backdrop and curved dialog box with overlay close buttons', () => {
+  const ws = createDefaultWorkspace();
+
+  const closedHtml = renderToStaticMarkup(
+    React.createElement(
+      WorkspaceOverlayModal,
+      {
+        isOpen: false,
+        ariaLabel: 'Settings',
+        testId: 'settings-overlay-dialog',
+        onClose: () => {},
+      },
+      React.createElement('div', null, 'hidden'),
+    ),
+  );
+  assert.equal(closedHtml, '');
+
+  const settingsOverlayHtml = renderToStaticMarkup(
+    React.createElement(
+      WorkspaceOverlayModal,
+      {
+        isOpen: true,
+        ariaLabel: 'Settings',
+        testId: 'settings-overlay-dialog',
+        onClose: () => {},
+      },
+      React.createElement(SettingsView, {
+        settings: ws.settings,
+        activeModel: ws.models[0],
+        diagnosticEntries: [],
+        isTestingConnection: false,
+        onClose: () => {},
+        onUpdateSettings: () => {},
+        onSwitchBackend: () => {},
+        onTestLmStudioConnection: async () => {},
+        onSelectLmModel: () => {},
+        onLockVault: async () => ({ ok: true as const }),
+        onClearDiagnostics: () => {},
+      }),
+    ),
+  );
+
+  assert.ok(settingsOverlayHtml.includes('data-testid="workspace-overlay-backdrop"'));
+  assert.ok(settingsOverlayHtml.includes('backdrop-blur-[5px]'));
+  assert.ok(settingsOverlayHtml.includes('data-testid="settings-overlay-dialog"'));
+  assert.ok(settingsOverlayHtml.includes('role="dialog"'));
+  assert.ok(settingsOverlayHtml.includes('aria-modal="true"'));
+  assert.ok(settingsOverlayHtml.includes('rounded-[18px]'));
+  assert.ok(settingsOverlayHtml.includes('data-testid="close-settings-overlay"'));
+
+  const profileOverlayHtml = renderToStaticMarkup(
+    React.createElement(
+      WorkspaceOverlayModal,
+      {
+        isOpen: true,
+        ariaLabel: 'Profile',
+        testId: 'profile-overlay-dialog',
+        maxWidthClass: 'max-w-[940px]',
+        onClose: () => {},
+      },
+      React.createElement(ProfileView, {
+        profile: { username: 'Alex', customSystemPrompt: '' },
+        tokenUsage: createEmptyTokenUsage(),
+        onClose: () => {},
+        onUpdateProfile: () => {},
+      }),
+    ),
+  );
+
+  assert.ok(profileOverlayHtml.includes('data-testid="profile-overlay-dialog"'));
+  assert.ok(profileOverlayHtml.includes('data-testid="close-profile-overlay"'));
+});
+
+test('SettingsView renders internal category sidebar and isolates panels per category', () => {
+  const ws = createDefaultWorkspace();
+  const baseProps = {
+    settings: ws.settings,
+    activeModel: ws.models[0],
+    diagnosticEntries: [],
+    isTestingConnection: false,
+    onUpdateSettings: () => {},
+    onSwitchBackend: () => {},
+    onTestLmStudioConnection: async () => {},
+    onSelectLmModel: () => {},
+    onLockVault: async () => ({ ok: true as const }),
+    onClearDiagnostics: () => {},
+  };
+
+  // Default category is Appearance
+  const appearanceHtml = renderToStaticMarkup(React.createElement(SettingsView, baseProps));
+  assert.ok(appearanceHtml.includes('data-testid="settings-category-sidebar"'));
+  for (const cat of SETTINGS_CATEGORIES) {
+    assert.ok(appearanceHtml.includes(`data-testid="settings-category-${cat.id}"`));
+  }
+  assert.ok(appearanceHtml.includes('data-testid="settings-panel-appearance"'));
+  assert.ok(appearanceHtml.includes('data-testid="theme-preset-white"'));
+  assert.equal(appearanceHtml.includes('data-testid="settings-mcp-section"'), false);
+  assert.equal(appearanceHtml.includes('data-testid="diagnostic-log-viewer"'), false);
+
+  // Inference category renders backend + prompt effort only
+  const inferenceHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, { ...baseProps, initialCategory: 'inference' }),
+  );
+  assert.ok(inferenceHtml.includes('data-testid="settings-panel-inference"'));
+  assert.ok(inferenceHtml.includes('data-testid="prompt-effort-toggle"'));
+  assert.ok(inferenceHtml.includes('lm-endpoint-input'));
+  assert.equal(inferenceHtml.includes('data-testid="theme-preset-white"'), false);
+
+  // Context category renders budget controls only
+  const contextHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, { ...baseProps, initialCategory: 'context' }),
+  );
+  assert.ok(contextHtml.includes('data-testid="settings-panel-context"'));
+  assert.ok(contextHtml.includes('data-testid="output-reserve-value"'));
+  assert.equal(contextHtml.includes('data-testid="prompt-effort-toggle"'), false);
+
+  // Tools category renders file edits, folder tools, and MCP only
+  const toolsHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, { ...baseProps, initialCategory: 'tools' }),
+  );
+  assert.ok(toolsHtml.includes('data-testid="settings-panel-tools"'));
+  assert.ok(toolsHtml.includes('data-testid="ai-file-edits-toggle"'));
+  assert.ok(toolsHtml.includes('data-testid="settings-project-tools-section"'));
+  assert.ok(toolsHtml.includes('data-testid="settings-mcp-section"'));
+  assert.equal(toolsHtml.includes('data-testid="output-reserve-value"'), false);
+
+  // Security category renders vault, diagnostics, and privacy boundary only
+  const securityHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, { ...baseProps, initialCategory: 'security' }),
+  );
+  assert.ok(securityHtml.includes('data-testid="settings-panel-security"'));
+  assert.ok(securityHtml.includes('data-testid="diagnostic-log-viewer"'));
+  assert.ok(securityHtml.includes('Local Privacy &amp; Loopback Boundary'));
+  assert.equal(securityHtml.includes('data-testid="settings-mcp-section"'), false);
+});

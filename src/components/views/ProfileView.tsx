@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Sparkles, User } from 'lucide-react';
+import { Sparkles, User, X } from 'lucide-react';
 import { estimateTokensConservative } from '../../core/context';
 import { formatNumber } from '../../core/privacy';
 import {
@@ -19,6 +19,7 @@ interface ProfileViewProps {
   onUpdateProfile: (patch: Partial<UserProfileSettings>) => void;
   leftSidebarOpen?: boolean;
   onToggleLeftSidebar?: () => void;
+  onClose?: () => void;
 }
 
 const HEATMAP_WEEKS = 26;
@@ -29,6 +30,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onUpdateProfile,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
+  onClose,
 }) => {
   const now = useMemo(() => new Date(), []);
   const heatmapCardRef = useRef<HTMLDivElement | null>(null);
@@ -73,13 +75,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-bg)] text-[var(--lc-ink)]">
       {/* Header */}
-      <header className="flex shrink-0 items-center justify-between border-b border-[var(--lc-line)] px-7 py-3">
-        <div className="flex items-center text-[13px]">
-          <span className="text-[var(--lc-mute)]">Workspace /</span>
-          <span className="ml-1 font-semibold text-[var(--lc-ink)]">Profile</span>
+      <header className="flex shrink-0 items-center justify-between border-b border-[var(--lc-line)] px-6 py-3.5">
+        <div className="flex items-center text-[13px] whitespace-nowrap">
+          {!onClose && <span className="mr-1 text-[var(--lc-mute)]">Workspace /</span>}
+          <span className="font-semibold text-[var(--lc-ink)]">Profile</span>
         </div>
-        {onToggleLeftSidebar && (
-          <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
+        {onClose ? (
+          <button
+            type="button"
+            data-testid="close-profile-overlay"
+            onClick={onClose}
+            aria-label="Close profile"
+            title="Close (Esc)"
+            className="flex h-8 w-8 items-center justify-center rounded-[7px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : (
+          onToggleLeftSidebar && (
+            <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
+          )
         )}
       </header>
 
