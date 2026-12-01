@@ -1,9 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { ChatView } from './components/chat/ChatView';
-import { FilePreviewPanel } from './components/chat/FilePreviewPanel';
+import {
+  FILE_PREVIEW_DEFAULT_WIDTH,
+  FILE_PREVIEW_MAX_WIDTH,
+  FILE_PREVIEW_MIN_WIDTH,
+  FilePreviewPanel,
+} from './components/chat/FilePreviewPanel';
 import { RightSidebarPanel, type RightSidebarTab } from './components/chat/RightSidebarPanel';
 import { SidebarNav } from './components/layout/SidebarNav';
+import { DiffReviewModal } from './components/modals/DiffReviewModal';
 import { PromptInspectorModal } from './components/modals/PromptInspectorModal';
 import { SourcesModal } from './components/modals/SourcesModal';
 import { VaultLockOverlay } from './components/modals/VaultLockOverlay';
@@ -146,7 +152,14 @@ import {
   writeProjectFileApi,
 } from './core/localTools';
 import {
+  buildSyntheticCreateDiff,
+  getDisplayBasename,
+  getFileExtMeta,
+  upsertMessageFileChange,
+} from './core/agentActions';
+import {
   getEffectiveContextLimit,
+  type AgentActionEntry,
   type AgentPlanStep,
   type AppSettings,
   type AttachedFileAttachment,
@@ -156,6 +169,7 @@ import {
   type DiagnosticEntry,
   type GeneratedFileArtifact,
   type MemoryNote,
+  type MessageFileChange,
   type ModelProfile,
   type NavigationTab,
   type PendingToolApproval,
@@ -578,6 +592,16 @@ export const App: React.FC = () => {
   const [hoveredSegment, setHoveredSegment] = useState<ContextSegmentKey | null>(null);
   const [showPromptInspector, setShowPromptInspector] = useState(false);
   const [activeSources, setActiveSources] = useState<string[] | null>(null);
+  const [activeDiffReview, setActiveDiffReview] = useState<{
+    changes: MessageFileChange[];
+    initialPath?: string;
+  } | null>(null);
+  const [filePreviewWidth, setFilePreviewWidth] = useState<number>(FILE_PREVIEW_DEFAULT_WIDTH);
+  const handleResizeFilePreview = useCallback((nextWidth: number) => {
+    setFilePreviewWidth(
+      Math.max(FILE_PREVIEW_MIN_WIDTH, Math.min(FILE_PREVIEW_MAX_WIDTH, Math.round(nextWidth))),
+    );
+  }, []);
   const [previewFile, setPreviewFile] = useState<{
     file: GeneratedFileArtifact;
     sessionId: string;
@@ -612,6 +636,73 @@ export const App: React.FC = () => {
   const pendingUnloadRef = useRef<Promise<unknown> | null>(null);
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
+
+  const handleOpenProjectFileByPath = useCallback(
+    async (relPath: string, explicitSessionId?: string) => {
+      const cleanPath = relPath.trim();
+      if (!cleanPath) return;
+      const ws = workspaceRef.current;
+      const sessionId =
+        explicitSessionId ||
+        (currentTab === 'agent' ? ws.activeAgentSessionId : ws.activeSessionId) ||
+        ws.activeSessionId;
+      const rootDir = ws.settings.projectTools?.rootDir?.trim() ?? '';
+
+    if (rootDir) {
+      try {
+        const res = await readProjectFileFullApi({ rootDir, path: cleanPath });
+        if (res.ok && typeof res.content === 'string') {
+          const filename = getDisplayBasename(res.path || cleanPath);
+          const artifact: GeneratedFileArtifact = {
+            id: `proj_${res.path || cleanPath}`,
+            filename,
+            title: formatTitleFromFilename(filename),
+            language: inferLanguageFromFilename(res.path || cleanPath),
+            content: res.content,
+            createdAt: Date.now(),
+          };
+          setPreviewFile({
+            file: artifact,
+            sessionId,
+            explorerPath: res.path || cleanPath,
+          });
+          return;
+        }
+      } catch {
+        // Fall through to workspace/session generated file lookup
+      }
+    }
+
+    const basenameLower = getDisplayBasename(cleanPath).toLowerCase();
+    const matchedWf = ws.workspaceFiles.find(
+      (wf) =>
+        wf.filename.toLowerCase() === cleanPath.toLowerCase() ||
+        wf.filename.toLowerCase() === basenameLower,
+    );
+    if (matchedWf) {
+      setPreviewFile({
+        file: workspaceFileToArtifact(matchedWf),
+        sessionId,
+        workspaceFileId: matchedWf.id,
+      });
+      return;
+    }
+
+    const currSession = ws.sessions.find((s) => s.id === sessionId);
+    if (currSession) {
+      for (let i = currSession.messages.length - 1; i >= 0; i -= 1) {
+        const gen = currSession.messages[i].generatedFiles?.find(
+          (f) =>
+            f.filename.toLowerCase() === cleanPath.toLowerCase() ||
+            f.filename.toLowerCase() === basenameLower,
+        );
+        if (gen) {
+          setPreviewFile({ file: gen, sessionId });
+          return;
+        }
+      }
+    }
+  }, [currentTab]);
 
   useEffect(() => {
     let unloadedForExit = false;
@@ -1422,6 +1513,16 @@ export const App: React.FC = () => {
         ...(continueTargetMsg?.generatedFiles ?? []),
       ];
       const toolActivityLabels: string[] = [...(continueTargetMsg?.toolActivity ?? [])];
+      const actionEntries: AgentActionEntry[] = [...(continueTargetMsg?.actionEntries ?? [])];
+      let turnFileChanges: MessageFileChange[] = [...(continueTargetMsg?.fileChanges ?? [])];
+      const pushActionEntry = (entry: AgentActionEntry) => {
+        const idx = actionEntries.findIndex((e) => e.id === entry.id);
+        if (idx >= 0) {
+          actionEntries[idx] = entry;
+        } else {
+          actionEntries.push(entry);
+        }
+      };
       const sessionAttachedFiles: AttachedFileAttachment[] = [
         ...priorMessages.flatMap((m) => m.attachedFiles ?? []),
         ...(currentAttachedFile ? [currentAttachedFile] : []),
@@ -1472,16 +1573,6 @@ export const App: React.FC = () => {
         ...(baseAssemblyCandidates.taskState ?? {}),
         planSteps: nextSteps,
       };
-      const doneCount = nextSteps.filter(
-        (s) => s.status === 'done' || s.status === 'skipped',
-      ).length;
-      const planBadge = `Plan: ${doneCount}/${nextSteps.length} done`;
-      const existingPlanBadgeIdx = toolActivityLabels.findIndex((l) => l.startsWith('Plan: '));
-      if (existingPlanBadgeIdx >= 0) {
-        toolActivityLabels[existingPlanBadgeIdx] = planBadge;
-      } else {
-        toolActivityLabels.push(planBadge);
-      }
       setWorkspace((prev) => ({
         ...prev,
         sessions: prev.sessions.map((s) =>
@@ -1491,11 +1582,10 @@ export const App: React.FC = () => {
       updateAssistantMessage((m) => ({
         ...m,
         planSteps: nextSteps,
-        toolActivity: toolActivityLabels.length > 0 ? [...toolActivityLabels] : m.toolActivity,
       }));
     };
 
-      let hadToolError = false;
+      let hadUnresolvedToolError = false;
       let hadDeniedApproval = false;
       let hitRoundLimit = false;
       let cancelledDuringApproval = false;
@@ -1503,7 +1593,7 @@ export const App: React.FC = () => {
 
       const finalizeStream = (completion: NonNullable<typeof streamCompletion>) => {
       const finalizedPlan = finalizeCompletedPlanSteps(activePlanSteps, completion.stopReason, {
-        hadError: hadToolError,
+        hadError: hadUnresolvedToolError,
         hadDeniedApproval,
         hitRoundLimit,
         cancelled: cancelledDuringApproval,
@@ -1530,6 +1620,8 @@ export const App: React.FC = () => {
           ...(activePlanSteps.length > 0 ? { planSteps: [...activePlanSteps] } : {}),
           ...(collectedFiles.length > 0 ? { generatedFiles: [...collectedFiles] } : {}),
           ...(toolActivityLabels.length > 0 ? { toolActivity: [...toolActivityLabels] } : {}),
+          ...(actionEntries.length > 0 ? { actionEntries: [...actionEntries] } : {}),
+          ...(turnFileChanges.length > 0 ? { fileChanges: [...turnFileChanges] } : {}),
         };
       });
       setLiveTokensPerSecond(null);
@@ -1807,11 +1899,19 @@ export const App: React.FC = () => {
               }
             },
             onToolCallDetected: (toolName) => {
-              if (dripStopped) return;
+              if (dripStopped || toolName === UPDATE_PLAN_TOOL_NAME) return;
               const label = getToolPendingActivityLabel(toolName);
+              const liveEntry: AgentActionEntry = {
+                id: 'live_pending_action',
+                kind: toolName === RUN_CHECK_TOOL_NAME ? 'command' : 'other',
+                verb: 'Running',
+                label,
+                status: 'running',
+              };
               updateAssistantMessage((m) => ({
                 ...m,
                 toolActivity: [...toolActivityLabels, label],
+                actionEntries: [...actionEntries, liveEntry],
               }));
             },
             onToken: (token) => {
@@ -2274,8 +2374,32 @@ export const App: React.FC = () => {
         if (tc.function.name === CREATE_FILE_TOOL_NAME) {
           const exec = executeCreateFileTool(tc.function.arguments, createUuid);
           if (exec.ok) {
+            hadUnresolvedToolError = false;
             executedReadSignatures.clear();
             upsertCollectedFile(exec.artifact);
+            const synthetic = buildSyntheticCreateDiff(
+              exec.artifact.filename,
+              exec.artifact.content,
+            );
+            turnFileChanges = upsertMessageFileChange(turnFileChanges, {
+              id: `fc_${tc.id}`,
+              path: exec.artifact.filename,
+              action: 'created',
+              addedLines: synthetic.addedLines,
+              removedLines: 0,
+              diffText: synthetic.diffText,
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'write',
+              verb: 'Created',
+              label: getDisplayBasename(exec.artifact.filename),
+              path: exec.artifact.filename,
+              ext: getFileExtMeta(exec.artifact.filename)?.tag,
+              addedLines: synthetic.addedLines,
+              removedLines: 0,
+              status: 'ok',
+            });
             toolActivityLabels.push(`Created ${exec.artifact.filename}`);
             logger.info(
               'chat',
@@ -2294,6 +2418,14 @@ export const App: React.FC = () => {
               },
             });
           } else {
+            hadUnresolvedToolError = true;
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `create_file: ${exec.error}`,
+              status: 'failed',
+            });
             toolActivityLabels.push(`Failed create_file: ${exec.error}`);
             logger.warn('chat', `Tool create_file error: ${exec.error}`);
             compactCallsForBudget.push({
@@ -2566,6 +2698,53 @@ export const App: React.FC = () => {
                   : `Renamed ${exec.renamedFrom} → ${updatedArtifact.filename}`
                 : `Updated ${updatedArtifact.filename} (${exec.linesChanged} ${exec.linesChanged === 1 ? 'line' : 'lines'})`,
             );
+            hadUnresolvedToolError = false;
+            const beforeContent = mergedEditableByLower.get(previousFilenameLower)?.content ?? '';
+            const beforeLines = beforeContent ? beforeContent.split('\n') : [];
+            const afterLines = updatedArtifact.content.split('\n');
+            const editDiffLines: string[] = [
+              `--- a/${exec.renamedFrom ?? updatedArtifact.filename}`,
+              `+++ b/${updatedArtifact.filename}`,
+              `@@ -1,${beforeLines.length} +1,${afterLines.length} @@`,
+            ];
+            let diffAdded = 0;
+            let diffRemoved = 0;
+            const maxLen = Math.max(beforeLines.length, afterLines.length);
+            for (let li = 0; li < maxLen; li += 1) {
+              const bLine = beforeLines[li];
+              const aLine = afterLines[li];
+              if (bLine === aLine) {
+                editDiffLines.push(` ${aLine ?? ''}`);
+              } else {
+                if (bLine !== undefined) {
+                  editDiffLines.push(`-${bLine}`);
+                  diffRemoved += 1;
+                }
+                if (aLine !== undefined) {
+                  editDiffLines.push(`+${aLine}`);
+                  diffAdded += 1;
+                }
+              }
+            }
+            turnFileChanges = upsertMessageFileChange(turnFileChanges, {
+              id: `fc_${tc.id}`,
+              path: updatedArtifact.filename,
+              action: 'modified',
+              addedLines: diffAdded || exec.linesChanged,
+              removedLines: diffRemoved,
+              diffText: editDiffLines.join('\n'),
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'edit',
+              verb: exec.renamedFrom ? 'Renamed' : 'Edited',
+              label: getDisplayBasename(updatedArtifact.filename),
+              path: updatedArtifact.filename,
+              ext: getFileExtMeta(updatedArtifact.filename)?.tag,
+              addedLines: diffAdded || exec.linesChanged,
+              removedLines: diffRemoved,
+              status: 'ok',
+            });
             executedReadSignatures.clear();
             logger.info(
               'chat',
@@ -2583,12 +2762,20 @@ export const App: React.FC = () => {
               },
             });
           } else {
+            hadUnresolvedToolError = true;
             const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
             const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
             failedCallCounts.set(sig, repeatCount);
             if (repeatCount >= 2) {
               forceFinalTextRound = true;
             }
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `edit_file: ${exec.error}`,
+              status: 'failed',
+            });
             toolActivityLabels.push(`Failed edit_file: ${exec.error}`);
             logger.warn('chat', `Tool edit_file error: ${exec.error}`);
             compactCallsForBudget.push({
@@ -2624,9 +2811,24 @@ export const App: React.FC = () => {
         } else if (tc.function.name === CALCULATE_TOOL_NAME) {
           const exec = executeCalculateTool(tc.function.arguments);
           if (exec.ok) {
+            hadUnresolvedToolError = false;
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'calc',
+              verb: 'Calculated',
+              label: safeTruncateChars(exec.formatted, 48),
+              status: 'ok',
+            });
             toolActivityLabels.push(`Calculated: ${safeTruncateChars(exec.formatted, 48)}`);
             logger.info('chat', `Tool calculate (${exec.mode}) succeeded`);
           } else {
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `calculate: ${exec.error}`,
+              status: 'failed',
+            });
             toolActivityLabels.push(`Failed calculate: ${exec.error}`);
             logger.warn('chat', `Tool calculate error: ${exec.error}`);
           }
@@ -2674,7 +2876,18 @@ export const App: React.FC = () => {
             Array.from(readableByLower.values()),
           );
           if (exec.ok) {
+            hadUnresolvedToolError = false;
             if (readSig) executedReadSignatures.add(readSig);
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'read',
+              verb: 'Analyzed',
+              label: getDisplayBasename(exec.filename),
+              path: exec.filename,
+              lineRange: `#L${exec.startLine}-${exec.endLine}`,
+              ext: getFileExtMeta(exec.filename)?.tag,
+              status: 'ok',
+            });
             toolActivityLabels.push(
               `Read ${exec.filename} L${exec.startLine}-${exec.endLine}`,
             );
@@ -2683,6 +2896,13 @@ export const App: React.FC = () => {
               `Tool read_attached_chunk read L${exec.startLine}-${exec.endLine}/${exec.totalLines}`,
             );
           } else {
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `read_attached_chunk: ${exec.error}`,
+              status: 'failed',
+            });
             toolActivityLabels.push(`Failed read_attached_chunk: ${exec.error}`);
             logger.warn('chat', `Tool read_attached_chunk error: ${exec.error}`);
           }
@@ -2701,12 +2921,27 @@ export const App: React.FC = () => {
             targetSessionId,
           );
           if (exec.ok) {
+            hadUnresolvedToolError = false;
             if (readSig) executedReadSignatures.add(readSig);
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'search',
+              verb: 'Searched',
+              label: `memory (${exec.count} ${exec.count === 1 ? 'hit' : 'hits'})`,
+              status: 'ok',
+            });
             toolActivityLabels.push(
               `Searched memory (${exec.count} ${exec.count === 1 ? 'hit' : 'hits'})`,
             );
             logger.info('memory', `Tool search_memory matched ${exec.count} note(s)`);
           } else {
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `search_memory: ${exec.error}`,
+              status: 'failed',
+            });
             toolActivityLabels.push(`Failed search_memory: ${exec.error}`);
             logger.warn('memory', `Tool search_memory error: ${exec.error}`);
           }
@@ -2726,18 +2961,33 @@ export const App: React.FC = () => {
             targetSessionId,
           );
           if (exec.ok) {
+            hadUnresolvedToolError = false;
             executedReadSignatures.clear();
             sessionMemoryNotes = [exec.note, ...sessionMemoryNotes];
             setWorkspace((prev) => ({
               ...prev,
               memoryNotes: [exec.note, ...prev.memoryNotes],
             }));
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'memory',
+              verb: 'Saved note',
+              label: safeTruncateChars(exec.note.title, 40),
+              status: 'ok',
+            });
             toolActivityLabels.push(`Saved note: ${safeTruncateChars(exec.note.title, 40)}`);
             logger.info(
               'memory',
               `Tool save_memory_note created note ${exec.note.id} (pinned=${exec.note.isPinned})`,
             );
           } else {
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `save_memory_note: ${exec.error}`,
+              status: 'failed',
+            });
             toolActivityLabels.push(`Failed save_memory_note: ${exec.error}`);
             logger.warn('memory', `Tool save_memory_note error: ${exec.error}`);
           }
@@ -2753,6 +3003,13 @@ export const App: React.FC = () => {
           if (!hasExplicitWorkspaceFileSaveIntent(rawInput)) {
             const blockedMsg =
               'save_workspace_file is only allowed when the user explicitly asks to save a file to the persistent Files tab. Use create_file or edit_file instead.';
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'denied',
+              verb: 'Skipped',
+              label: 'Files tab save (not requested)',
+              status: 'denied',
+            });
             toolActivityLabels.push(`Skipped Files tab save: not requested by user`);
             logger.warn('files', `Blocked unrequested save_workspace_file call`);
             compactCallsForBudget.push(tc);
@@ -2781,6 +3038,7 @@ export const App: React.FC = () => {
             { allowAiFileEdits: workspaceRef.current.settings.allowAiFileEdits },
           );
           if (exec.ok) {
+            hadUnresolvedToolError = false;
             executedReadSignatures.clear();
             turnWorkspaceFiles = exec.files;
             setWorkspace((prev) => ({
@@ -2802,6 +3060,15 @@ export const App: React.FC = () => {
                 ? buildPromptBasedToolsInstruction(selectedTools, agentProfile.useCompactToolSchemas)
                 : undefined,
             );
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'write',
+              verb: exec.action === 'updated' ? 'Updated' : 'Saved',
+              label: exec.file.filename,
+              path: exec.file.filename,
+              ext: getFileExtMeta(exec.file.filename)?.tag,
+              status: 'ok',
+            });
             toolActivityLabels.push(
               `${exec.action === 'updated' ? 'Updated Files' : 'Saved to Files'}: ${exec.file.filename}`,
             );
@@ -2810,6 +3077,13 @@ export const App: React.FC = () => {
               `Tool save_workspace_file ${exec.action} file ${exec.file.id} (${exec.file.sizeBytes} bytes)`,
             );
           } else {
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `save_workspace_file: ${exec.error}`,
+              status: 'failed',
+            });
             toolActivityLabels.push(`Failed save_workspace_file: ${exec.error}`);
             logger.warn('files', `Tool save_workspace_file error: ${exec.error}`);
           }
@@ -2852,6 +3126,13 @@ export const App: React.FC = () => {
               status: 'error',
               error: 'Scoped local project folder tools are not enabled or no folder is opened.',
             });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'list_files: no folder opened',
+              status: 'failed',
+            });
             toolActivityLabels.push('Failed list_files: no folder opened');
           } else {
             try {
@@ -2867,7 +3148,37 @@ export const App: React.FC = () => {
               if (res.ok && readSig) {
                 executedReadSignatures.add(readSig);
               }
-              if (!res.ok) toolFailed = true;
+              if (!res.ok) {
+                toolFailed = true;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `list_files: ${res.error ?? 'error'}`,
+                  status: 'failed',
+                });
+              } else {
+                hadUnresolvedToolError = false;
+                const count = res.entries?.length ?? 0;
+                const targetSub = parsedListArgs.subdir?.trim();
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'list',
+                  verb: 'Listed',
+                  label: targetSub
+                    ? `${targetSub} (${count} ${count === 1 ? 'path' : 'paths'})`
+                    : `${count} ${count === 1 ? 'path' : 'paths'}`,
+                  status: 'ok',
+                });
+                const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                  toolName: LIST_FILES_TOOL_NAME,
+                  targetPath: targetSub || undefined,
+                  ok: true,
+                });
+                if (reconciled !== activePlanSteps) {
+                  applyPlanStepsUpdate(reconciled);
+                }
+              }
               toolActivityLabels.push(
                 res.ok
                   ? `Listed ${res.entries?.length ?? 0} path(s)`
@@ -2877,11 +3188,18 @@ export const App: React.FC = () => {
               toolFailed = true;
               const msg = err instanceof Error ? err.message : String(err);
               toolJson = JSON.stringify({ status: 'error', error: msg });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `list_files: ${msg}`,
+                status: 'failed',
+              });
               toolActivityLabels.push(`Failed list_files: ${msg}`);
             }
           }
           if (toolFailed) {
-            hadToolError = true;
+            hadUnresolvedToolError = true;
             const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
             const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
             failedCallCounts.set(sig, repeatCount);
@@ -2914,6 +3232,13 @@ export const App: React.FC = () => {
               status: 'error',
               error: 'Scoped local project folder tools are not enabled or no folder is opened.',
             });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'read_file_lines: no folder opened',
+              status: 'failed',
+            });
             toolActivityLabels.push('Failed read_file_lines: no folder opened');
           } else {
             try {
@@ -2928,7 +3253,29 @@ export const App: React.FC = () => {
               if (res.ok && readSig) {
                 executedReadSignatures.add(readSig);
               }
-              if (!res.ok) toolFailed = true;
+              if (!res.ok) {
+                toolFailed = true;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `read_file_lines: ${res.error ?? 'error'}`,
+                  status: 'failed',
+                });
+              } else {
+                hadUnresolvedToolError = false;
+                const readPath = res.path || relPath;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'read',
+                  verb: 'Analyzed',
+                  label: getDisplayBasename(readPath),
+                  path: readPath,
+                  lineRange: `#L${res.startLine}-${res.endLine}`,
+                  ext: getFileExtMeta(readPath)?.tag,
+                  status: 'ok',
+                });
+              }
               toolActivityLabels.push(
                 res.ok
                   ? `Read ${res.path} L${res.startLine}-${res.endLine}`
@@ -2948,11 +3295,18 @@ export const App: React.FC = () => {
               toolFailed = true;
               const msg = err instanceof Error ? err.message : String(err);
               toolJson = JSON.stringify({ status: 'error', error: msg });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `read_file_lines: ${msg}`,
+                status: 'failed',
+              });
               toolActivityLabels.push(`Failed read_file_lines: ${msg}`);
             }
           }
           if (toolFailed) {
-            hadToolError = true;
+            hadUnresolvedToolError = true;
             const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
             const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
             failedCallCounts.set(sig, repeatCount);
@@ -2985,6 +3339,13 @@ export const App: React.FC = () => {
               status: 'error',
               error: 'Scoped local project folder tools are not enabled or no folder is opened.',
             });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'search_in_files: no folder opened',
+              status: 'failed',
+            });
             toolActivityLabels.push('Failed search_in_files: no folder opened');
           } else {
             try {
@@ -3002,7 +3363,33 @@ export const App: React.FC = () => {
               if (res.ok && readSig) {
                 executedReadSignatures.add(readSig);
               }
-              if (!res.ok) toolFailed = true;
+              if (!res.ok) {
+                toolFailed = true;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `search_in_files: ${res.error ?? 'error'}`,
+                  status: 'failed',
+                });
+              } else {
+                hadUnresolvedToolError = false;
+                const matchCount = res.matches?.length ?? 0;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'search',
+                  verb: 'Searched',
+                  label: `"${safeTruncateChars(query, 36)}" (${matchCount} ${matchCount === 1 ? 'match' : 'matches'})`,
+                  status: 'ok',
+                });
+                const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                  toolName: SEARCH_IN_FILES_TOOL_NAME,
+                  ok: true,
+                });
+                if (reconciled !== activePlanSteps) {
+                  applyPlanStepsUpdate(reconciled);
+                }
+              }
               toolActivityLabels.push(
                 res.ok
                   ? `Searched project (${res.matches?.length ?? 0} match${(res.matches?.length ?? 0) === 1 ? '' : 'es'})`
@@ -3012,11 +3399,18 @@ export const App: React.FC = () => {
               toolFailed = true;
               const msg = err instanceof Error ? err.message : String(err);
               toolJson = JSON.stringify({ status: 'error', error: msg });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `search_in_files: ${msg}`,
+                status: 'failed',
+              });
               toolActivityLabels.push(`Failed search_in_files: ${msg}`);
             }
           }
           if (toolFailed) {
-            hadToolError = true;
+            hadUnresolvedToolError = true;
             const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
             const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
             failedCallCounts.set(sig, repeatCount);
@@ -3049,10 +3443,24 @@ export const App: React.FC = () => {
               status: 'error',
               error: 'Scoped local project folder tools are not enabled or no folder is opened.',
             });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'edit_project_file: no folder opened',
+              status: 'failed',
+            });
             toolActivityLabels.push('Failed edit_project_file: no folder opened');
           } else if (!parsedEdit.ok) {
             toolFailed = true;
             toolJson = JSON.stringify({ status: 'error', error: parsedEdit.error });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `edit_project_file: ${parsedEdit.error}`,
+              status: 'failed',
+            });
             toolActivityLabels.push(`Failed edit_project_file: ${parsedEdit.error}`);
           } else {
             editedPath = parsedEdit.args.path;
@@ -3073,6 +3481,14 @@ export const App: React.FC = () => {
               toolFailed = true;
               const errMsg = previewRes?.error || 'Proposed edit could not be applied cleanly.';
               toolJson = JSON.stringify({ status: 'error', path: editedPath, error: errMsg });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `edit_project_file: ${errMsg}`,
+                path: editedPath,
+                status: 'failed',
+              });
               toolActivityLabels.push(`Failed edit_project_file: ${errMsg}`);
             } else {
               const added = previewRes.linesAdded ?? 0;
@@ -3083,6 +3499,18 @@ export const App: React.FC = () => {
                 toolActivity: [
                   ...toolActivityLabels,
                   `Waiting for edit confirmation: ${editedPath}`,
+                ],
+                actionEntries: [
+                  ...actionEntries,
+                  {
+                    id: 'live_pending_action',
+                    kind: 'edit',
+                    verb: 'Awaiting approval',
+                    label: getDisplayBasename(editedPath),
+                    path: editedPath,
+                    ext: getFileExtMeta(editedPath)?.tag,
+                    status: 'running',
+                  },
                 ],
               }));
               const decision = await requestToolApproval({
@@ -3105,6 +3533,14 @@ export const App: React.FC = () => {
                   path: editedPath,
                   message: 'User declined editing this file in the local project folder.',
                 });
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'denied',
+                  verb: 'Denied edit',
+                  label: editedPath,
+                  path: editedPath,
+                  status: 'denied',
+                });
                 toolActivityLabels.push(`Denied edit: ${editedPath}`);
               } else {
                 try {
@@ -3114,6 +3550,7 @@ export const App: React.FC = () => {
                     approved: true,
                   });
                   if (res.ok) {
+                    hadUnresolvedToolError = false;
                     executedReadSignatures.clear();
                     setAgentTreeRefreshSeq((n) => n + 1);
                     const resPath = res.path || editedPath;
@@ -3132,6 +3569,25 @@ export const App: React.FC = () => {
                     toolActivityLabels.push(
                       `Edited ${resPath} (+${resAdded}/-${resRemoved})`,
                     );
+                    pushActionEntry({
+                      id: `act_${tc.id}`,
+                      kind: 'edit',
+                      verb: 'Edited',
+                      label: getDisplayBasename(resPath),
+                      path: resPath,
+                      ext: getFileExtMeta(resPath)?.tag,
+                      addedLines: resAdded,
+                      removedLines: resRemoved,
+                      status: 'ok',
+                    });
+                    turnFileChanges = upsertMessageFileChange(turnFileChanges, {
+                      id: `fc_${tc.id}`,
+                      path: resPath,
+                      action: 'modified',
+                      addedLines: resAdded,
+                      removedLines: resRemoved,
+                      diffText: previewRes.diffPreview || '',
+                    });
                     const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
                       toolName: EDIT_PROJECT_FILE_TOOL_NAME,
                       targetPath: resPath,
@@ -3172,19 +3628,35 @@ export const App: React.FC = () => {
                   } else {
                     toolFailed = true;
                     toolJson = JSON.stringify(res);
+                    pushActionEntry({
+                      id: `act_${tc.id}`,
+                      kind: 'error',
+                      verb: 'Failed',
+                      label: `edit_project_file: ${res.error ?? 'error'}`,
+                      path: editedPath,
+                      status: 'failed',
+                    });
                     toolActivityLabels.push(`Failed edit_project_file: ${res.error ?? 'error'}`);
                   }
                 } catch (err) {
                   toolFailed = true;
                   const msg = err instanceof Error ? err.message : String(err);
                   toolJson = JSON.stringify({ status: 'error', error: msg });
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'error',
+                    verb: 'Failed',
+                    label: `edit_project_file: ${msg}`,
+                    path: editedPath,
+                    status: 'failed',
+                  });
                   toolActivityLabels.push(`Failed edit_project_file: ${msg}`);
                 }
               }
             }
           }
           if (toolFailed) {
-            hadToolError = true;
+            hadUnresolvedToolError = true;
             const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
             const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
             failedCallCounts.set(sig, repeatCount);
@@ -3234,10 +3706,24 @@ export const App: React.FC = () => {
               status: 'error',
               error: 'Scoped local project folder tools are not enabled or no folder is opened.',
             });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'write_project_file: no folder opened',
+              status: 'failed',
+            });
             toolActivityLabels.push('Failed write_project_file: no folder opened');
           } else if (!parsedWrite.ok) {
             toolFailed = true;
             toolJson = JSON.stringify({ status: 'error', error: parsedWrite.error });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `write_project_file: ${parsedWrite.error}`,
+              status: 'failed',
+            });
             toolActivityLabels.push(`Failed write_project_file: ${parsedWrite.error}`);
           } else {
             writtenPath = parsedWrite.path;
@@ -3258,6 +3744,18 @@ export const App: React.FC = () => {
               toolActivity: [
                 ...toolActivityLabels,
                 `Waiting for write confirmation: ${parsedWrite.path}`,
+              ],
+              actionEntries: [
+                ...actionEntries,
+                {
+                  id: 'live_pending_action',
+                  kind: 'write',
+                  verb: 'Awaiting approval',
+                  label: getDisplayBasename(parsedWrite.path),
+                  path: parsedWrite.path,
+                  ext: getFileExtMeta(parsedWrite.path)?.tag,
+                  status: 'running',
+                },
               ],
             }));
             const decision = await requestToolApproval({
@@ -3285,6 +3783,14 @@ export const App: React.FC = () => {
                 path: parsedWrite.path,
                 message: 'User declined writing this file to the local project folder.',
               });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'denied',
+                verb: 'Denied write',
+                label: parsedWrite.path,
+                path: parsedWrite.path,
+                status: 'denied',
+              });
               toolActivityLabels.push(`Denied write: ${parsedWrite.path}`);
             } else {
               try {
@@ -3296,10 +3802,42 @@ export const App: React.FC = () => {
                 });
                 toolJson = JSON.stringify(res);
                 if (res.ok) {
+                  hadUnresolvedToolError = false;
                   executedReadSignatures.clear();
                   setAgentTreeRefreshSeq((n) => n + 1);
                   const resPath = res.path || parsedWrite.path;
+                  const syntheticDiff = buildSyntheticCreateDiff(resPath, parsedWrite.content);
+                  const writeAdded =
+                    previewRes?.ok && previewRes.existed
+                      ? previewRes.linesAdded ?? syntheticDiff.addedLines
+                      : syntheticDiff.addedLines;
+                  const writeRemoved =
+                    previewRes?.ok && previewRes.existed ? previewRes.linesRemoved ?? 0 : 0;
+                  const writeDiffText =
+                    previewRes?.ok && previewRes.diffPreview
+                      ? previewRes.diffPreview
+                      : syntheticDiff.diffText;
+                  const isCreated = res.action === 'created' || !previewRes?.existed;
                   toolActivityLabels.push(`Wrote ${resPath} (${res.action})`);
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'write',
+                    verb: isCreated ? 'Created' : 'Wrote',
+                    label: getDisplayBasename(resPath),
+                    path: resPath,
+                    ext: getFileExtMeta(resPath)?.tag,
+                    addedLines: writeAdded,
+                    removedLines: writeRemoved,
+                    status: 'ok',
+                  });
+                  turnFileChanges = upsertMessageFileChange(turnFileChanges, {
+                    id: `fc_${tc.id}`,
+                    path: resPath,
+                    action: isCreated ? 'created' : 'modified',
+                    addedLines: writeAdded,
+                    removedLines: writeRemoved,
+                    diffText: writeDiffText,
+                  });
                   const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
                     toolName: WRITE_PROJECT_FILE_TOOL_NAME,
                     targetPath: resPath,
@@ -3324,18 +3862,34 @@ export const App: React.FC = () => {
                   logger.info('files', `Tool write_project_file ${res.action} ${resPath}`);
                 } else {
                   toolFailed = true;
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'error',
+                    verb: 'Failed',
+                    label: `write_project_file: ${res.error ?? 'error'}`,
+                    path: parsedWrite.path,
+                    status: 'failed',
+                  });
                   toolActivityLabels.push(`Failed write_project_file: ${res.error ?? 'error'}`);
                 }
               } catch (err) {
                 toolFailed = true;
                 const msg = err instanceof Error ? err.message : String(err);
                 toolJson = JSON.stringify({ status: 'error', error: msg });
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `write_project_file: ${msg}`,
+                  path: parsedWrite.path,
+                  status: 'failed',
+                });
                 toolActivityLabels.push(`Failed write_project_file: ${msg}`);
               }
             }
           }
           if (toolFailed) {
-            hadToolError = true;
+            hadUnresolvedToolError = true;
             const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
             const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
             failedCallCounts.set(sig, repeatCount);
@@ -3374,10 +3928,24 @@ export const App: React.FC = () => {
               status: 'error',
               error: 'Command / Test Runner (run_check) is disabled in Settings.',
             });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'run_check: runner disabled in Settings',
+              status: 'failed',
+            });
             toolActivityLabels.push('Failed run_check: runner disabled in Settings');
           } else if (!parsedCheck.ok) {
             toolFailed = true;
             toolJson = JSON.stringify({ status: 'error', error: parsedCheck.error });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `run_check: ${parsedCheck.error}`,
+              status: 'failed',
+            });
             toolActivityLabels.push(`Failed run_check: ${parsedCheck.error}`);
           } else {
             const targetRoot =
@@ -3385,6 +3953,7 @@ export const App: React.FC = () => {
               (sessionKind === 'agent' || projectCfg.enabled)
                 ? projectCfg.rootDir.trim()
                 : '';
+            const cwdDisplay = targetRoot ? getDisplayBasename(targetRoot) : 'sandbox';
             const sessionFiles = targetRoot
               ? []
               : [
@@ -3399,6 +3968,18 @@ export const App: React.FC = () => {
               toolActivity: [
                 ...toolActivityLabels,
                 `Waiting for approval: ${safeTruncateChars(parsedCheck.command, 44)}`,
+              ],
+              actionEntries: [
+                ...actionEntries,
+                {
+                  id: 'live_pending_action',
+                  kind: 'command',
+                  verb: 'Awaiting approval',
+                  label: parsedCheck.command,
+                  command: parsedCheck.command,
+                  cwd: cwdDisplay,
+                  status: 'running',
+                },
               ],
             }));
             const decision = await requestToolApproval({
@@ -3422,6 +4003,13 @@ export const App: React.FC = () => {
                 command: parsedCheck.command,
                 message: 'User declined executing this check command.',
               });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'denied',
+                verb: 'Denied command',
+                label: parsedCheck.command,
+                status: 'denied',
+              });
               toolActivityLabels.push(`Denied check: ${safeTruncateChars(parsedCheck.command, 36)}`);
             } else {
               updateAssistantMessage((m) => ({
@@ -3429,6 +4017,18 @@ export const App: React.FC = () => {
                 toolActivity: [
                   ...toolActivityLabels,
                   `Running check: ${safeTruncateChars(parsedCheck.command, 40)}`,
+                ],
+                actionEntries: [
+                  ...actionEntries,
+                  {
+                    id: 'live_pending_action',
+                    kind: 'command',
+                    verb: 'Running',
+                    label: parsedCheck.command,
+                    command: parsedCheck.command,
+                    cwd: cwdDisplay,
+                    status: 'running',
+                  },
                 ],
               }));
               try {
@@ -3443,9 +4043,22 @@ export const App: React.FC = () => {
                 if (!res.ok) {
                   toolFailed = true;
                   toolJson = JSON.stringify(res);
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'error',
+                    verb: 'Failed',
+                    label: `run_check: ${res.error ?? 'error'}`,
+                    status: 'failed',
+                  });
                   toolActivityLabels.push(`Failed run_check: ${res.error ?? 'error'}`);
                 } else {
+                  if (res.passed) {
+                    hadUnresolvedToolError = false;
+                  }
                   executedReadSignatures.clear();
+                  const combinedOutput = [res.stdout?.trim(), res.stderr?.trim()]
+                    .filter(Boolean)
+                    .join('\n');
                   toolJson = JSON.stringify({
                     status: res.passed ? 'passed' : 'failed',
                     command: parsedCheck.command,
@@ -3455,6 +4068,17 @@ export const App: React.FC = () => {
                     stdout: res.stdout,
                     stderr: res.stderr,
                     truncated: res.truncated,
+                  });
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'command',
+                    verb: 'Ran',
+                    label: parsedCheck.command,
+                    command: parsedCheck.command,
+                    cwd: cwdDisplay,
+                    output: combinedOutput,
+                    exitCode: res.exitCode ?? (res.passed ? 0 : 1),
+                    status: res.passed ? 'ok' : 'failed',
                   });
                   toolActivityLabels.push(
                     res.passed
@@ -3473,12 +4097,19 @@ export const App: React.FC = () => {
                 toolFailed = true;
                 const msg = err instanceof Error ? err.message : String(err);
                 toolJson = JSON.stringify({ status: 'error', error: msg });
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `run_check: ${msg}`,
+                  status: 'failed',
+                });
                 toolActivityLabels.push(`Failed run_check: ${msg}`);
               }
             }
           }
           if (toolFailed) {
-            hadToolError = true;
+            hadUnresolvedToolError = true;
             const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
             const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
             failedCallCounts.set(sig, repeatCount);
@@ -3538,6 +4169,13 @@ export const App: React.FC = () => {
               tool: mcpEntry.tool.name,
               message: 'User declined this local MCP tool call.',
             });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'denied',
+              verb: 'Denied MCP',
+              label: mcpEntry.tool.name,
+              status: 'denied',
+            });
             toolActivityLabels.push(`Denied MCP: ${mcpEntry.tool.name}`);
           } else {
             const res = await callMcpToolApi({
@@ -3553,17 +4191,32 @@ export const App: React.FC = () => {
               ...(res.error ? { error: res.error } : {}),
             });
             if (res.ok && !res.isError) {
+              hadUnresolvedToolError = false;
               executedReadSignatures.clear();
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'mcp',
+                verb: `MCP ${mcpEntry.server.name}`,
+                label: mcpEntry.tool.name,
+                status: 'ok',
+              });
               toolActivityLabels.push(`MCP ${mcpEntry.server.name}: ${mcpEntry.tool.name}`);
             } else {
               toolFailed = true;
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `MCP ${mcpEntry.tool.name}: ${res.error ?? 'tool returned error'}`,
+                status: 'failed',
+              });
               toolActivityLabels.push(
                 `Failed MCP ${mcpEntry.tool.name}: ${res.error ?? 'tool returned error'}`,
               );
             }
           }
           if (toolFailed) {
-            hadToolError = true;
+            hadUnresolvedToolError = true;
             const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
             const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
             failedCallCounts.set(sig, repeatCount);
@@ -3599,7 +4252,7 @@ export const App: React.FC = () => {
             content: exec.toolResultJson,
           });
         } else {
-          hadToolError = true;
+          hadUnresolvedToolError = true;
           const availableList = selectedTools.map((t) => t.function.name).join(', ');
           const errJson = JSON.stringify({
             status: 'error',
@@ -3633,6 +4286,8 @@ export const App: React.FC = () => {
             ? `${m.content}\n\n[Generation stopped by user]`
             : '[Generation stopped by user]',
           toolActivity: toolActivityLabels.length > 0 ? [...toolActivityLabels] : m.toolActivity,
+          actionEntries: actionEntries.length > 0 ? [...actionEntries] : m.actionEntries,
+          fileChanges: turnFileChanges.length > 0 ? [...turnFileChanges] : m.fileChanges,
           planSteps: activePlanSteps.length > 0 ? activePlanSteps : m.planSteps,
         }));
         setGeneratingSessionId((curr) => (curr === targetSessionId ? null : curr));
@@ -3652,6 +4307,8 @@ export const App: React.FC = () => {
         ...m,
         generatedFiles: collectedFiles.length > 0 ? [...collectedFiles] : m.generatedFiles,
         toolActivity: toolActivityLabels.length > 0 ? [...toolActivityLabels] : m.toolActivity,
+        actionEntries: actionEntries.length > 0 ? [...actionEntries] : m.actionEntries,
+        fileChanges: turnFileChanges.length > 0 ? [...turnFileChanges] : m.fileChanges,
         planSteps: activePlanSteps.length > 0 ? activePlanSteps : m.planSteps,
       }));
 
@@ -4361,6 +5018,12 @@ export const App: React.FC = () => {
                       : { file, sessionId: activeSession.id },
                   );
                 }}
+                onOpenProjectFileByPath={(relPath) =>
+                  void handleOpenProjectFileByPath(relPath, activeSession.id)
+                }
+                onOpenDiffReview={(changes, initialPath) =>
+                  setActiveDiffReview({ changes, initialPath })
+                }
                 workspaceFilenames={workspaceFilenames}
                 onSaveArtifactToWorkspaceFiles={handleSaveArtifactToWorkspaceFiles}
                 onRetryUserMessage={(msgId) => void handleRetryUserMessage(msgId)}
@@ -4393,38 +5056,44 @@ export const App: React.FC = () => {
                   const displayedPreviewFile = matchedWorkspaceFile
                     ? workspaceFileToArtifact(matchedWorkspaceFile)
                     : previewFile.file;
-                  return (
-                    <div
-                      className={
-                        isCompactViewport
-                          ? 'fixed inset-0 z-40 flex bg-[var(--lc-bg)]'
-                          : 'flex h-full shrink-0'
+                  const effectiveDesktopPreviewWidth = Math.min(
+                    filePreviewWidth,
+                    Math.max(FILE_PREVIEW_MIN_WIDTH, Math.floor(viewportWidth * 0.56)),
+                  );
+                  const previewPanelNode = (
+                    <FilePreviewPanel
+                      file={displayedPreviewFile}
+                      onClose={() => setPreviewFile(null)}
+                      width={isCompactViewport ? undefined : effectiveDesktopPreviewWidth}
+                      onResizeWidth={isCompactViewport ? undefined : handleResizeFilePreview}
+                      fullWidth={isCompactViewport}
+                      isInWorkspaceFiles={
+                        Boolean(matchedWorkspaceFile) ||
+                        workspaceFilenames.has(displayedPreviewFile.filename.toLowerCase())
                       }
-                    >
-                      <FilePreviewPanel
-                        file={displayedPreviewFile}
-                        onClose={() => setPreviewFile(null)}
-                        isInWorkspaceFiles={
-                          Boolean(matchedWorkspaceFile) ||
-                          workspaceFilenames.has(displayedPreviewFile.filename.toLowerCase())
-                        }
-                        isLockedInWorkspace={matchedWorkspaceFile?.lockedByUser ?? false}
-                        onToggleWorkspaceLock={
-                          matchedWorkspaceFile
-                            ? () =>
-                                handleToggleWorkspaceFileLock(
-                                  matchedWorkspaceFile.id,
-                                  !matchedWorkspaceFile.lockedByUser,
-                                )
-                            : undefined
-                        }
-                        onSaveToWorkspaceFiles={
-                          !matchedWorkspaceFile
-                            ? () => handleSaveArtifactToWorkspaceFiles(displayedPreviewFile)
-                            : undefined
-                        }
-                      />
+                      isLockedInWorkspace={matchedWorkspaceFile?.lockedByUser ?? false}
+                      onToggleWorkspaceLock={
+                        matchedWorkspaceFile
+                          ? () =>
+                              handleToggleWorkspaceFileLock(
+                                matchedWorkspaceFile.id,
+                                !matchedWorkspaceFile.lockedByUser,
+                              )
+                          : undefined
+                      }
+                      onSaveToWorkspaceFiles={
+                        !matchedWorkspaceFile
+                          ? () => handleSaveArtifactToWorkspaceFiles(displayedPreviewFile)
+                          : undefined
+                      }
+                    />
+                  );
+                  return isCompactViewport ? (
+                    <div className="fixed inset-0 z-40 flex bg-[var(--lc-bg)]">
+                      {previewPanelNode}
                     </div>
+                  ) : (
+                    previewPanelNode
                   );
                 })()
               ) : effectiveRightOpen ? (
@@ -4646,6 +5315,16 @@ export const App: React.FC = () => {
       />
 
       <SourcesModal sources={activeSources} onClose={() => setActiveSources(null)} />
+
+      <DiffReviewModal
+        isOpen={Boolean(activeDiffReview)}
+        fileChanges={activeDiffReview?.changes ?? []}
+        initialSelectedPath={activeDiffReview?.initialPath}
+        onClose={() => setActiveDiffReview(null)}
+        onOpenProjectFile={(relPath) =>
+          void handleOpenProjectFileByPath(relPath, activeSession?.id)
+        }
+      />
     </div>
   );
 };

@@ -166,6 +166,47 @@ export interface AgentPlanStep {
   status: AgentPlanStepStatus;
 }
 
+export type AgentActionKind =
+  | 'read'
+  | 'list'
+  | 'search'
+  | 'edit'
+  | 'write'
+  | 'command'
+  | 'memory'
+  | 'calc'
+  | 'mcp'
+  | 'error'
+  | 'denied'
+  | 'other';
+
+export interface AgentActionEntry {
+  id: string;
+  kind: AgentActionKind;
+  verb: string;
+  label: string;
+  path?: string;
+  lineRange?: string;
+  ext?: string;
+  addedLines?: number;
+  removedLines?: number;
+  command?: string;
+  cwd?: string;
+  output?: string;
+  exitCode?: number | null;
+  status?: 'running' | 'ok' | 'failed' | 'denied';
+}
+
+export interface MessageFileChange {
+  id: string;
+  path: string;
+  action: 'created' | 'modified';
+  addedLines: number;
+  removedLines: number;
+  diffText: string;
+  contentPreview?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: MessageRole;
@@ -185,6 +226,8 @@ export interface ChatMessage {
   generatedFiles?: GeneratedFileArtifact[];
   attachedFiles?: AttachedFileAttachment[];
   toolActivity?: string[];
+  actionEntries?: AgentActionEntry[];
+  fileChanges?: MessageFileChange[];
   planSteps?: AgentPlanStep[];
   isError?: boolean;
   tokenCount?: number;

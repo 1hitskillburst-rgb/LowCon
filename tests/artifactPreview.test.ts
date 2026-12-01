@@ -353,6 +353,16 @@ test('ChatView renders rich artifact card badges, edit badges, tool activity pil
           'Updated report.md (2 lines)',
           'Saved note: Release policy',
         ],
+        fileChanges: [
+          {
+            id: 'fc_1',
+            path: 'report.md',
+            action: 'modified',
+            addedLines: 4,
+            removedLines: 1,
+            diffText: '@@ -1 +1 @@\n-old\n+new',
+          },
+        ],
         generatedFiles: [
           {
             id: 'g_md',
@@ -415,6 +425,7 @@ test('ChatView renders rich artifact card badges, edit badges, tool activity pil
       onOpenSources: () => {},
       onSaveAsNote: () => {},
       onOpenFilePreview: () => {},
+      onOpenDiffReview: () => {},
     }),
   );
 
@@ -424,8 +435,10 @@ test('ChatView renders rich artifact card badges, edit badges, tool activity pil
   assert.ok(html.includes('Table · CSV · 2 lines'));
   assert.ok(html.includes('HTML · HTML · 1 line'));
   assert.ok(html.includes('Sandbox'));
-  assert.ok(html.includes('Calculated: 37.7'));
-  assert.ok(html.includes('Updated report.md (2 lines)'));
-  assert.ok(html.includes('Saved note: Release policy'));
+  assert.ok(html.includes('data-testid="tool-activity-m_ast"'));
+  assert.ok(html.includes('data-testid="agent-actions-toggle-m_ast"'));
+  assert.ok(html.includes('Edited a file'));
+  assert.ok(html.includes('data-testid="diff-review-bar-m_ast"'));
+  assert.ok(html.includes('1 file changed'));
   assert.ok(html.includes('data-testid="attached-file-indexed-badge"'));
 });

@@ -2,9 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookmarkPlus,
-  BookOpen,
   Brain,
-  Calculator,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -15,7 +13,6 @@ import {
   Code2,
   Copy,
   Eye,
-  FileCode2,
   FilePenLine,
   FileText,
   FolderOpen,
@@ -26,7 +23,6 @@ import {
   Paperclip,
   Plug,
   RotateCcw,
-  Search,
   Shield,
   ShieldAlert,
   Square,
@@ -54,12 +50,15 @@ import type {
   EffortLevel,
   GeneratedFileArtifact,
   LocalPermissionMode,
+  MessageFileChange,
   ModelProfile,
   PendingToolApproval,
   Session,
   WorkerStatus,
 } from '../../core/types';
+import { AgentActionsDropdown } from './AgentActionsDropdown';
 import { ContextStrip } from './ContextBudgetViz';
+import { DiffReviewBar } from './DiffReviewBar';
 import {
   LeftSidebarToggleButton,
   RightSidebarToggleButton,
@@ -154,143 +153,106 @@ const ARTIFACT_KIND_META: Record<
   },
 };
 
-function renderToolActivityBadge(label: string, idx: number): React.ReactNode {
-  const lower = label.toLowerCase();
-  let icon: React.ReactNode = <FileCode2 className="h-3 w-3 shrink-0" />;
-  let tone =
-    'border-[var(--lc-panel-line)] bg-[var(--lc-panel)]/70 text-[var(--lc-panel-ink2)]';
-
-  if (lower.startsWith('failed ')) {
-    icon = <AlertCircle className="h-3 w-3 shrink-0" />;
-    tone = 'border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 text-[var(--lc-danger)]';
-  } else if (
-    lower.startsWith('updated ') ||
-    lower.startsWith('editing ') ||
-    lower.startsWith('renamed ')
-  ) {
-    icon = <FilePenLine className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
-    tone = 'border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/8 text-[var(--lc-ink2)]';
-  } else if (lower.startsWith('calculated') || lower.startsWith('calculating')) {
-    icon = <Calculator className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
-  } else if (lower.startsWith('read ') || lower.startsWith('reading ')) {
-    icon = <BookOpen className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
-  } else if (lower.startsWith('searched memory') || lower.startsWith('searching ')) {
-    icon = <Search className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
-  } else if (
-    lower.startsWith('saved note') ||
-    lower.startsWith('saving memory') ||
-    lower.startsWith('saved to files') ||
-    lower.startsWith('updated files') ||
-    lower.startsWith('saving to files') ||
-    lower.startsWith('wrote ') ||
-    lower.startsWith('check passed')
-  ) {
-    icon = <BookmarkPlus className="h-3 w-3 shrink-0 text-[var(--lc-success)]" />;
-    tone = 'border-[var(--lc-success)]/30 bg-[var(--lc-success)]/8 text-[var(--lc-success)]';
-  } else if (lower.startsWith('check failed') || lower.startsWith('denied ')) {
-    icon = <AlertCircle className="h-3 w-3 shrink-0" />;
-    tone = 'border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 text-[var(--lc-danger)]';
-  } else if (lower.startsWith('listed ') || lower.startsWith('searched project')) {
-    icon = <Search className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
-  } else if (lower.startsWith('plan: ')) {
-    const countsMatch = /^plan:\s*(\d+)\/(\d+)\s+done/.exec(lower);
-    const allDone = Boolean(countsMatch && Number(countsMatch[2]) > 0 && countsMatch[1] === countsMatch[2]);
-    icon = allDone ? (
-      <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--lc-success)]" />
-    ) : (
-      <ClipboardList className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />
-    );
-    tone = allDone
-      ? 'border-[var(--lc-success)]/30 bg-[var(--lc-success)]/8 text-[var(--lc-success)]'
-      : 'border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/8 text-[var(--lc-ink2)]';
-  } else if (lower.startsWith('mcp ')) {
-    icon = <Plug className="h-3 w-3 shrink-0 text-[var(--lc-accent)]" />;
-  } else if (lower.startsWith('waiting for ') || lower.startsWith('running check')) {
-    icon = <Terminal className="h-3 w-3 shrink-0 text-[var(--lc-warn)]" />;
-    tone = 'border-[var(--lc-warn)]/35 bg-[var(--lc-warn)]/10 text-[var(--lc-warn)]';
-  }
-
-  return (
-    <span
-      key={`${idx}-${label}`}
-      className={`inline-flex items-center gap-1 rounded-[5px] border px-2 py-0.5 text-[11.5px] font-medium ${tone}`}
-    >
-      {icon}
-      <span>{label}</span>
-    </span>
-  );
-}
-
 interface AgentPlanCardProps {
   messageId: string;
   steps: AgentPlanStep[];
   isStreaming: boolean;
 }
 
-const AgentPlanCard: React.FC<AgentPlanCardProps> = ({ messageId, steps, isStreaming }) => (
-  <div
-    data-testid={`agent-plan-card-${messageId}`}
-    className="overflow-hidden rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)]"
-  >
-    <div className="flex items-center gap-2 border-b border-[var(--lc-surf-line)] px-3.5 py-2.5">
-      <ClipboardList className="h-4 w-4 shrink-0 text-[var(--lc-surf-ink2)]" />
-      <span className="text-[13.5px] font-semibold text-[var(--lc-surf-ink)]">Plan</span>
-    </div>
-    <ul className="space-y-2.5 px-3.5 py-3">
-      {steps.map((step, idx) => (
-        <li key={`${messageId}-plan-${idx}`} className="flex items-start gap-2.5">
-          <span className="mt-[2px] flex h-4 w-4 shrink-0 items-center justify-center">
-            {step.status === 'in_progress' ? (
-              <svg
-                viewBox="0 0 16 16"
-                aria-label="In progress"
-                className={`h-4 w-4 text-[#3b82f6] ${isStreaming ? 'animate-spin' : ''}`}
-                fill="none"
-              >
-                <circle
-                  cx="8"
-                  cy="8"
-                  r="5.75"
-                  stroke="currentColor"
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                  strokeDasharray="26 12"
-                />
-              </svg>
-            ) : step.status === 'done' ? (
-              <CheckCircle2 className="h-4 w-4 text-[var(--lc-success)]" aria-label="Done" />
-            ) : step.status === 'failed' ? (
-              <AlertCircle className="h-4 w-4 text-[var(--lc-danger)]" aria-label="Failed" />
-            ) : step.status === 'skipped' ? (
-              <MinusCircle className="h-4 w-4 text-[var(--lc-mute)]" aria-label="Skipped" />
-            ) : (
-              <Circle
-                className="h-4 w-4 text-[var(--lc-surf-ink2)]/75"
-                strokeWidth={2}
-                aria-label="Pending"
-              />
-            )}
-          </span>
+const AgentPlanCard: React.FC<AgentPlanCardProps> = ({ messageId, steps, isStreaming }) => {
+  const [collapsed, setCollapsed] = useState(false);
+  const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+  const allComplete = steps.length > 0 && doneCount === steps.length;
+
+  return (
+    <div
+      data-testid={`agent-plan-card-${messageId}`}
+      className="overflow-hidden rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)]"
+    >
+      <button
+        type="button"
+        data-testid={`agent-plan-toggle-${messageId}`}
+        aria-expanded={!collapsed}
+        onClick={() => setCollapsed((prev) => !prev)}
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--lc-surf-hover)]/50"
+      >
+        <span className="flex items-center gap-2">
+          <ClipboardList className="h-4 w-4 shrink-0 text-[var(--lc-surf-ink2)]" />
+          <span className="text-[13.5px] font-semibold text-[var(--lc-surf-ink)]">Plan</span>
           <span
-            className={`text-[13.5px] leading-snug ${
-              step.status === 'in_progress'
-                ? 'font-medium text-[var(--lc-surf-ink)]'
-                : step.status === 'done'
-                  ? 'text-[var(--lc-surf-ink2)]'
-                  : step.status === 'failed'
-                    ? 'text-[var(--lc-danger)]'
-                    : step.status === 'skipped'
-                      ? 'text-[var(--lc-surf-mute)] line-through'
-                      : 'text-[var(--lc-surf-ink)]/90'
+            className={`text-[12px] tabular-nums ${
+              allComplete ? 'text-[var(--lc-success)]' : 'text-[var(--lc-surf-mute)]'
             }`}
           >
-            {step.title}
+            {doneCount}/{steps.length}
           </span>
-        </li>
-      ))}
-    </ul>
-  </div>
-);
+        </span>
+        {collapsed ? (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--lc-surf-mute)]" />
+        ) : (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--lc-surf-mute)]" />
+        )}
+      </button>
+      {!collapsed && (
+        <ul className="space-y-2 border-t border-[var(--lc-surf-line)] px-3.5 py-2.5">
+          {steps.map((step, idx) => (
+            <li key={`${messageId}-plan-${idx}`} className="flex items-start gap-2.5">
+              <span className="mt-[2px] flex h-4 w-4 shrink-0 items-center justify-center">
+                {step.status === 'in_progress' && isStreaming ? (
+                  <svg
+                    viewBox="0 0 16 16"
+                    aria-label="In progress"
+                    className="h-4 w-4 animate-spin text-[#3b82f6]"
+                    fill="none"
+                  >
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="5.75"
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                      strokeDasharray="26 12"
+                    />
+                  </svg>
+                ) : step.status === 'in_progress' ? (
+                  <Clock className="h-4 w-4 text-[var(--lc-warn)]" aria-label="Paused" />
+                ) : step.status === 'done' ? (
+                  <CheckCircle2 className="h-4 w-4 text-[var(--lc-success)]" aria-label="Done" />
+                ) : step.status === 'failed' ? (
+                  <AlertCircle className="h-4 w-4 text-[var(--lc-danger)]" aria-label="Failed" />
+                ) : step.status === 'skipped' ? (
+                  <MinusCircle className="h-4 w-4 text-[var(--lc-mute)]" aria-label="Skipped" />
+                ) : (
+                  <Circle
+                    className="h-4 w-4 text-[var(--lc-surf-ink2)]/75"
+                    strokeWidth={2}
+                    aria-label="Pending"
+                  />
+                )}
+              </span>
+              <span
+                className={`text-[13.5px] leading-snug ${
+                  step.status === 'in_progress'
+                    ? 'font-medium text-[var(--lc-surf-ink)]'
+                    : step.status === 'done'
+                      ? 'text-[var(--lc-surf-ink2)]'
+                      : step.status === 'failed'
+                        ? 'text-[var(--lc-danger)]'
+                        : step.status === 'skipped'
+                          ? 'text-[var(--lc-surf-mute)] line-through'
+                          : 'text-[var(--lc-surf-ink)]/90'
+                }`}
+              >
+                {step.title}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
 
 interface ThinkingProcessBoxProps {
   messageId: string;
@@ -418,6 +380,8 @@ interface ChatViewProps {
   onSaveAsNote: (content: string, messageId: string) => void;
   activePreviewFileId?: string | null;
   onOpenFilePreview: (file: GeneratedFileArtifact) => void;
+  onOpenProjectFileByPath?: (relPath: string) => void;
+  onOpenDiffReview?: (changes: MessageFileChange[], initialPath?: string) => void;
   workspaceFilenames?: Set<string>;
   onSaveArtifactToWorkspaceFiles?: (file: GeneratedFileArtifact) => void;
   onRetryUserMessage?: (messageId: string) => void;
@@ -475,6 +439,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSaveAsNote,
   activePreviewFileId,
   onOpenFilePreview,
+  onOpenProjectFileByPath,
+  onOpenDiffReview,
   workspaceFilenames,
   onSaveArtifactToWorkspaceFiles,
   onRetryUserMessage,
@@ -939,15 +905,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           />
                         )}
 
-                        {msg.toolActivity && msg.toolActivity.length > 0 && (
-                          <div
-                            data-testid={`tool-activity-${msg.id}`}
-                            className="flex flex-wrap items-center gap-1.5"
-                          >
-                            {msg.toolActivity.map((label, idx) =>
-                              renderToolActivityBadge(label, idx),
-                            )}
-                          </div>
+                        {((msg.actionEntries && msg.actionEntries.length > 0) ||
+                          (msg.toolActivity && msg.toolActivity.length > 0)) && (
+                          <AgentActionsDropdown
+                            messageId={msg.id}
+                            actionEntries={msg.actionEntries}
+                            legacyToolActivity={msg.toolActivity}
+                            isStreaming={isMsgStreaming}
+                            onOpenProjectFile={onOpenProjectFileByPath}
+                            onOpenFileDiff={
+                              msg.fileChanges && msg.fileChanges.length > 0 && onOpenDiffReview
+                                ? (selectedPath) => onOpenDiffReview(msg.fileChanges!, selectedPath)
+                                : undefined
+                            }
+                          />
                         )}
 
                         {hasThinking && (
@@ -1132,6 +1103,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             })}
                           </div>
                         )}
+
+                        {/* Completed Response File-Diff Review Bar */}
+                        {!isMsgStreaming &&
+                          !msg.isError &&
+                          msg.fileChanges &&
+                          msg.fileChanges.length > 0 &&
+                          onOpenDiffReview && (
+                            <DiffReviewBar
+                              messageId={msg.id}
+                              fileChanges={msg.fileChanges}
+                              onOpenReview={(selectedPath) =>
+                                onOpenDiffReview(msg.fileChanges!, selectedPath)
+                              }
+                            />
+                          )}
 
                         {/* Message Action Row */}
                         {hasVisibleContent && !msg.isError && (

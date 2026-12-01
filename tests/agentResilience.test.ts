@@ -17,14 +17,25 @@ import {
   type StreamStopReason,
 } from '../src/core/inference.ts';
 import {
+  buildActionsSummaryLabel,
+  buildSyntheticCreateDiff,
+  getFileExtMeta,
+  parseLegacyToolActivity,
+  summarizeFileChanges,
+  upsertMessageFileChange,
+} from '../src/core/agentActions.ts';
+import {
+  EDIT_PROJECT_FILE_TOOL_NAME,
+  LIST_FILES_TOOL_NAME,
   parseEditProjectFileArgs,
   parseListFilesArgs,
   parseReadFileLinesArgs,
   parseRunCheckArgs,
   parseSearchInFilesArgs,
   parseWriteProjectFileArgs,
+  reconcilePlanStepsAfterToolAction,
 } from '../src/core/localTools.ts';
-import type { ToolCallRecord } from '../src/core/types.ts';
+import type { AgentActionEntry, AgentPlanStep, MessageFileChange, ToolCallRecord } from '../src/core/types.ts';
 
 const require = createRequire(import.meta.url);
 const lmStudioContext = require('../desktop/lmStudioContext.cjs') as {
@@ -458,3 +469,96 @@ test('HTTP integration: proxy recovers automatically when LM Studio rejects /api
     await closeHttp(crankyLmStudio.server);
   }
 });
+
+test('reconcilePlanStepsAfterToolAction advances extension/domain-matched steps and exploration steps', () => {
+  const plan: AgentPlanStep[] = [
+    { title: 'Explore project structure', status: 'in_progress' },
+    { title: 'Fix any missing HTML elements or API calls', status: 'pending' },
+    { title: 'Update script.js to connect to Flask API endpoints', status: 'pending' },
+    { title: 'Run unit tests', status: 'pending' },
+  ];
+
+  // list_files marks exploration step done and advances next step to in_progress
+  const afterList = reconcilePlanStepsAfterToolAction(plan, {
+    toolName: LIST_FILES_TOOL_NAME,
+    ok: true,
+  });
+  assert.equal(afterList[0]?.status, 'done');
+  assert.equal(afterList[1]?.status, 'in_progress');
+
+  // edit_project_file("index.html") matches "Fix any missing HTML elements or API calls" via .html -> html keyword
+  const afterHtmlEdit = reconcilePlanStepsAfterToolAction(afterList, {
+    toolName: EDIT_PROJECT_FILE_TOOL_NAME,
+    targetPath: 'index.html',
+    ok: true,
+  });
+  assert.equal(afterHtmlEdit[1]?.status, 'done');
+  assert.equal(afterHtmlEdit[2]?.status, 'in_progress');
+});
+
+test('agentActions helpers format dropdown summaries, parse legacy pills without Plan noise, and aggregate file diffs', () => {
+  assert.deepEqual(getFileExtMeta('src/core/context.ts')?.tag, 'TS');
+  assert.deepEqual(getFileExtMeta('app.py')?.tag, 'PY');
+
+  const entries: AgentActionEntry[] = [
+    { id: '1', kind: 'list', verb: 'Listed', label: '10 paths', status: 'ok' },
+    { id: '2', kind: 'read', verb: 'Analyzed', label: 'context.ts', path: 'src/core/context.ts', lineRange: '#L1-50', status: 'ok' },
+    { id: '3', kind: 'command', verb: 'Ran', label: 'npm test', command: 'npm test', status: 'ok' },
+    { id: '4', kind: 'edit', verb: 'Edited', label: 'index.html', path: 'index.html', addedLines: 3, removedLines: 1, status: 'ok' },
+  ];
+  assert.equal(
+    buildActionsSummaryLabel(entries, false),
+    'Explored files, ran a command, edited a file',
+  );
+
+  const parsedLegacy = parseLegacyToolActivity([
+    'Listed 10 path(s)',
+    'Plan: 2/5 done',
+    'Read index.html L1-50',
+    'Edited index.html (+1/-1)',
+    'Check passed (exit 0): npm test',
+  ]);
+  assert.equal(parsedLegacy.length, 4); // Plan: 2/5 done filtered out
+  assert.equal(parsedLegacy[1]?.verb, 'Analyzed');
+  assert.equal(parsedLegacy[1]?.lineRange, '#L1-50');
+  assert.equal(parsedLegacy[2]?.addedLines, 1);
+  assert.equal(parsedLegacy[2]?.removedLines, 1);
+  assert.equal(parsedLegacy[3]?.kind, 'command');
+
+  const synthetic = buildSyntheticCreateDiff('src/new.ts', 'export const x = 1;\nexport const y = 2;');
+  assert.equal(synthetic.addedLines, 2);
+  assert.match(synthetic.diffText, /^@@ -0,0 \+1,2 @@ src\/new\.ts/m);
+
+  let changes: MessageFileChange[] = [];
+  changes = upsertMessageFileChange(changes, {
+    id: 'c1',
+    path: 'index.html',
+    action: 'modified',
+    addedLines: 4,
+    removedLines: 1,
+    diffText: '@@ -1 +1 @@\n-old\n+new',
+  });
+  changes = upsertMessageFileChange(changes, {
+    id: 'c2',
+    path: 'index.html',
+    action: 'modified',
+    addedLines: 2,
+    removedLines: 1,
+    diffText: '@@ -5 +5 @@\n-a\n+b',
+  });
+  changes = upsertMessageFileChange(changes, {
+    id: 'c3',
+    path: 'script.js',
+    action: 'created',
+    addedLines: 10,
+    removedLines: 0,
+    diffText: '+console.log(1);',
+  });
+  assert.equal(changes.length, 2);
+  assert.deepEqual(summarizeFileChanges(changes), {
+    fileCount: 2,
+    totalAdded: 16,
+    totalRemoved: 2,
+  });
+});
+

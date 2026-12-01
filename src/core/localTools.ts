@@ -532,6 +532,21 @@ export function promoteFirstPendingPlanStep(steps: AgentPlanStep[]): AgentPlanSt
   return steps.map((s, idx) => (idx === firstPendingIdx ? { ...s, status: 'in_progress' } : s));
 }
 
+function buildTargetKeywordRegex(rawTarget: string): RegExp | null {
+  const ext = rawTarget.split('.').pop()?.toLowerCase() ?? '';
+  if (ext === 'html' || ext === 'htm') return /\b(html|markup|page|template|dom|frontend)\b/i;
+  if (ext === 'css' || ext === 'scss') return /\b(css|style|styles|styling|stylesheet|layout)\b/i;
+  if (ext === 'js' || ext === 'jsx' || ext === 'ts' || ext === 'tsx') {
+    return /\b(js|ts|javascript|typescript|script|client|frontend|logic)\b/i;
+  }
+  if (ext === 'py') return /\b(py|python|flask|fastapi|django|server|backend|api)\b/i;
+  if (ext === 'json' || ext === 'yaml' || ext === 'yml' || ext === 'toml') {
+    return /\b(config|json|yaml|toml|data|schema|package)\b/i;
+  }
+  if (ext === 'md') return /\b(readme|docs|documentation|markdown)\b/i;
+  return null;
+}
+
 export function reconcilePlanStepsAfterToolAction(
   steps: AgentPlanStep[],
   action: { toolName: string; targetPath?: string; ok: boolean },
@@ -556,19 +571,38 @@ export function reconcilePlanStepsAfterToolAction(
   }
 
   let matchedIdx = -1;
-  if (action.toolName === READ_FILE_LINES_TOOL_NAME && action.targetPath?.trim()) {
-    const rawTarget = action.targetPath.trim().toLowerCase();
-    const baseName = rawTarget.split(/[\\/]/).pop() ?? rawTarget;
+  if (action.toolName === LIST_FILES_TOOL_NAME || action.toolName === SEARCH_IN_FILES_TOOL_NAME) {
     matchedIdx = steps.findIndex(
       (s) =>
         (s.status === 'in_progress' || s.status === 'pending') &&
-        /\b(inspect|read|review|examine|check|open)\b/i.test(s.title) &&
+        /\b(explore|list|discover|scan|search|find|locate|understand|project structure|codebase)\b/i.test(
+          s.title,
+        ),
+    );
+  } else if (action.toolName === READ_FILE_LINES_TOOL_NAME && action.targetPath?.trim()) {
+    const rawTarget = action.targetPath.trim().toLowerCase();
+    const baseName = rawTarget.split(/[\\/]/).pop() ?? rawTarget;
+    const kwRegex = buildTargetKeywordRegex(baseName);
+    matchedIdx = steps.findIndex(
+      (s) =>
+        (s.status === 'in_progress' || s.status === 'pending') &&
+        /\b(inspect|read|review|examine|check|open|analyze)\b/i.test(s.title) &&
         (s.title.toLowerCase().includes(rawTarget) ||
           (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
     );
+    if (matchedIdx < 0 && kwRegex) {
+      matchedIdx = steps.findIndex(
+        (s) =>
+          (s.status === 'in_progress' || s.status === 'pending') &&
+          /\b(inspect|read|review|examine|check|open|analyze)\b/i.test(s.title) &&
+          kwRegex.test(s.title),
+      );
+    }
   } else if (action.targetPath?.trim()) {
     const rawTarget = action.targetPath.trim().toLowerCase();
     const baseName = rawTarget.split(/[\\/]/).pop() ?? rawTarget;
+    const kwRegex = buildTargetKeywordRegex(baseName);
+    // 1. Exact path / basename match on non-read steps
     matchedIdx = steps.findIndex(
       (s) =>
         (s.status === 'in_progress' || s.status === 'pending' || s.status === 'failed') &&
@@ -576,12 +610,32 @@ export function reconcilePlanStepsAfterToolAction(
         (s.title.toLowerCase().includes(rawTarget) ||
           (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
     );
+    // 2. Exact path / basename match on any open step
     if (matchedIdx < 0) {
       matchedIdx = steps.findIndex(
         (s) =>
           (s.status === 'in_progress' || s.status === 'pending' || s.status === 'failed') &&
           (s.title.toLowerCase().includes(rawTarget) ||
             (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
+      );
+    }
+    // 3. Extension/domain keyword match (e.g. "Fix any missing HTML elements" <-> "index.html")
+    if (matchedIdx < 0 && kwRegex) {
+      matchedIdx = steps.findIndex(
+        (s) =>
+          (s.status === 'in_progress' || s.status === 'pending' || s.status === 'failed') &&
+          !/^\s*(inspect|read|review|examine|test|verify|run)\b/i.test(s.title) &&
+          kwRegex.test(s.title),
+      );
+    }
+    // 4. Active in_progress edit/fix/implement step fallback
+    if (matchedIdx < 0) {
+      matchedIdx = steps.findIndex(
+        (s) =>
+          s.status === 'in_progress' &&
+          /\b(fix|edit|update|modify|implement|create|write|add|wire|connect|refactor|change|build)\b/i.test(
+            s.title,
+          ),
       );
     }
   } else if (action.toolName === RUN_CHECK_TOOL_NAME) {
