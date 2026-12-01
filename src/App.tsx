@@ -621,6 +621,7 @@ export const App: React.FC = () => {
   const pendingToolApprovalResolverRef = useRef<
     ((decision: 'allow' | 'deny' | 'cancel') => void) | null
   >(null);
+  const activeRunCheckAbortRef = useRef<AbortController | null>(null);
   const [liveTokensPerSecond, setLiveTokensPerSecond] = useState<number | null>(null);
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [diagnosticEntries, setDiagnosticEntries] = useState<DiagnosticEntry[]>(() =>
@@ -4031,15 +4032,36 @@ export const App: React.FC = () => {
                   },
                 ],
               }));
+              const checkAbortController = new AbortController();
+              activeRunCheckAbortRef.current = checkAbortController;
               try {
-                const res = await runProjectCheckApi({
-                  command: parsedCheck.command,
-                  rootDir: targetRoot,
-                  sessionFiles,
-                  approved: true,
-                  timeoutMs: parsedCheck.timeoutMs,
-                  maxReturnChars: agentProfile.maxCheckOutputChars,
-                });
+                const res = await runProjectCheckApi(
+                  {
+                    command: parsedCheck.command,
+                    rootDir: targetRoot,
+                    sessionFiles,
+                    approved: true,
+                    timeoutMs: parsedCheck.timeoutMs,
+                    maxReturnChars: agentProfile.maxCheckOutputChars,
+                  },
+                  checkAbortController.signal,
+                );
+                if (checkAbortController.signal.aborted || res.cancelled) {
+                  cancelledDuringApproval = true;
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'command',
+                    verb: 'Stopped',
+                    label: parsedCheck.command,
+                    command: parsedCheck.command,
+                    cwd: cwdDisplay,
+                    output: res.stdout || res.stderr || 'Command stopped by user.',
+                    exitCode: 130,
+                    status: 'denied',
+                  });
+                  toolActivityLabels.push(`Stopped check: ${safeTruncateChars(parsedCheck.command, 36)}`);
+                  break;
+                }
                 if (!res.ok) {
                   toolFailed = true;
                   toolJson = JSON.stringify(res);
@@ -4054,25 +4076,37 @@ export const App: React.FC = () => {
                 } else {
                   if (res.passed) {
                     hadUnresolvedToolError = false;
+                  } else if (res.timedOut) {
+                    toolFailed = true;
                   }
                   executedReadSignatures.clear();
-                  const combinedOutput = [res.stdout?.trim(), res.stderr?.trim()]
+                  const combinedOutput = [
+                    res.stdout?.trim(),
+                    res.stderr?.trim(),
+                    res.hint?.trim() ? `[LowCon note] ${res.hint.trim()}` : '',
+                  ]
                     .filter(Boolean)
                     .join('\n');
                   toolJson = JSON.stringify({
-                    status: res.passed ? 'passed' : 'failed',
+                    status: res.passed ? 'passed' : res.timedOut ? 'timed_out' : 'failed',
                     command: parsedCheck.command,
                     passed: res.passed,
                     exit_code: res.exitCode,
                     timed_out: res.timedOut,
+                    ...(res.serverProbe ? { server_probe: true } : {}),
                     stdout: res.stdout,
                     stderr: res.stderr,
                     truncated: res.truncated,
+                    ...(res.hint ? { hint: res.hint } : {}),
                   });
                   pushActionEntry({
                     id: `act_${tc.id}`,
                     kind: 'command',
-                    verb: 'Ran',
+                    verb: res.serverProbe
+                      ? 'Probed server'
+                      : res.timedOut
+                        ? 'Timed out'
+                        : 'Ran',
                     label: parsedCheck.command,
                     command: parsedCheck.command,
                     cwd: cwdDisplay,
@@ -4081,9 +4115,13 @@ export const App: React.FC = () => {
                     status: res.passed ? 'ok' : 'failed',
                   });
                   toolActivityLabels.push(
-                    res.passed
-                      ? `Check passed (exit 0): ${safeTruncateChars(parsedCheck.command, 32)}`
-                      : `Check failed (exit ${res.exitCode}): ${safeTruncateChars(parsedCheck.command, 32)}`,
+                    res.serverProbe
+                      ? `Server probe passed: ${safeTruncateChars(parsedCheck.command, 32)}`
+                      : res.passed
+                        ? `Check passed (exit 0): ${safeTruncateChars(parsedCheck.command, 32)}`
+                        : res.timedOut
+                          ? `Check timed out: ${safeTruncateChars(parsedCheck.command, 32)}`
+                          : `Check failed (exit ${res.exitCode}): ${safeTruncateChars(parsedCheck.command, 32)}`,
                   );
                   const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
                     toolName: RUN_CHECK_TOOL_NAME,
@@ -4094,6 +4132,25 @@ export const App: React.FC = () => {
                   }
                 }
               } catch (err) {
+                const isAbortErr =
+                  checkAbortController.signal.aborted ||
+                  (err instanceof Error && err.name === 'AbortError');
+                if (isAbortErr) {
+                  cancelledDuringApproval = true;
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'command',
+                    verb: 'Stopped',
+                    label: parsedCheck.command,
+                    command: parsedCheck.command,
+                    cwd: cwdDisplay,
+                    output: 'Command stopped by user.',
+                    exitCode: 130,
+                    status: 'denied',
+                  });
+                  toolActivityLabels.push(`Stopped check: ${safeTruncateChars(parsedCheck.command, 36)}`);
+                  break;
+                }
                 toolFailed = true;
                 const msg = err instanceof Error ? err.message : String(err);
                 toolJson = JSON.stringify({ status: 'error', error: msg });
@@ -4105,6 +4162,10 @@ export const App: React.FC = () => {
                   status: 'failed',
                 });
                 toolActivityLabels.push(`Failed run_check: ${msg}`);
+              } finally {
+                if (activeRunCheckAbortRef.current === checkAbortController) {
+                  activeRunCheckAbortRef.current = null;
+                }
               }
             }
           }
@@ -4451,9 +4512,14 @@ export const App: React.FC = () => {
     pausedQueueOnStopRef.current = true;
     const wasAwaitingApproval = Boolean(pendingToolApprovalResolverRef.current);
     pendingToolApprovalResolverRef.current?.('cancel');
+    const wasRunningCheck = Boolean(activeRunCheckAbortRef.current);
+    if (activeRunCheckAbortRef.current) {
+      activeRunCheckAbortRef.current.abort();
+      activeRunCheckAbortRef.current = null;
+    }
     if (controllerRef.current?.getStatus().state === 'generating') {
       controllerRef.current.cancelGeneration();
-    } else if (!wasAwaitingApproval) {
+    } else if (!wasAwaitingApproval && !wasRunningCheck) {
       activeDripCleanupRef.current?.();
     }
   }, []);

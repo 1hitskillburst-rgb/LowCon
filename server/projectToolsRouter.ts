@@ -66,6 +66,7 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     approved: boolean;
     timeoutMs?: number;
     maxReturnChars?: number;
+    signal?: AbortSignal;
   }) => Promise<Record<string, unknown>>;
 };
 
@@ -309,21 +310,38 @@ export function createProjectToolsRouter(): Router {
           )
         : [];
 
-      const result = await projectTools.runProjectCheck({
-        command: body.command,
-        rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
-        sessionFiles,
-        approved: body.approved === true,
-        timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
-        maxReturnChars:
-          typeof body.maxReturnChars === 'number' ? body.maxReturnChars : undefined,
-      });
+      const abortController = new AbortController();
+      const handleClientDisconnect = () => {
+        if (!res.writableEnded) {
+          abortController.abort();
+        }
+      };
+      res.on('close', handleClientDisconnect);
+
+      let result: Record<string, unknown>;
+      try {
+        result = await projectTools.runProjectCheck({
+          command: body.command,
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          sessionFiles,
+          approved: body.approved === true,
+          timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+          maxReturnChars:
+            typeof body.maxReturnChars === 'number' ? body.maxReturnChars : undefined,
+          signal: abortController.signal,
+        });
+      } finally {
+        res.off('close', handleClientDisconnect);
+      }
+
+      if (res.writableEnded || res.destroyed) return;
       if (!result.ok) {
         res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
         return;
       }
       res.status(200).json(result);
     } catch (err) {
+      if (res.writableEnded || res.destroyed) return;
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : String(err),

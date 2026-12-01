@@ -65,18 +65,26 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     content: string;
     approved: boolean;
   }) => { ok: boolean; path?: string; action?: string; error?: string };
+  classifyCheckCommand: (command: string) => 'normal' | 'server' | 'watch';
   runProjectCheck: (params: {
     command: string;
     rootDir?: string;
     sessionFiles?: Array<{ filename: string; content: string }>;
     approved: boolean;
+    timeoutMs?: number;
+    maxReturnChars?: number;
+    signal?: AbortSignal;
   }) => Promise<{
     ok: boolean;
     passed?: boolean;
     exitCode?: number;
+    timedOut?: boolean;
+    cancelled?: boolean;
+    serverProbe?: boolean;
     stdout?: string;
     stderr?: string;
     truncated?: boolean;
+    hint?: string;
     error?: string;
   }>;
 };
@@ -851,4 +859,91 @@ test('shouldAutoApproveToolAction enforces LocalPermissionMode and ChatView rend
   );
   assert.match(html, /data-testid="local-permissions-trigger"/);
   assert.match(html, />Turbo</);
+});
+
+test('runProjectCheck prevents infinite hangs: classifies commands, closes stdin, auto-probes servers, enforces hard timeouts, and honors AbortSignal', async () => {
+  // 1. Command classification
+  assert.equal(projectTools.classifyCheckCommand('python app.py'), 'server');
+  assert.equal(projectTools.classifyCheckCommand('flask run --port 5000'), 'server');
+  assert.equal(projectTools.classifyCheckCommand('npm run dev'), 'server');
+  assert.equal(projectTools.classifyCheckCommand('uvicorn main:app --reload'), 'server');
+  assert.equal(projectTools.classifyCheckCommand('npx vite'), 'server');
+  assert.equal(projectTools.classifyCheckCommand('jest --watch'), 'watch');
+  assert.equal(projectTools.classifyCheckCommand('npx nodemon server.js'), 'watch');
+  assert.equal(projectTools.classifyCheckCommand('pytest -q'), 'normal');
+  assert.equal(projectTools.classifyCheckCommand('python -m py_compile app.py'), 'normal');
+  assert.equal(projectTools.classifyCheckCommand('python app.py --help'), 'normal');
+  assert.equal(projectTools.classifyCheckCommand('npm test'), 'normal');
+  assert.equal(projectTools.classifyCheckCommand('npm run build'), 'normal');
+
+  // 2. Watch-mode commands fast-fail immediately with actionable hint
+  const watchRes = await projectTools.runProjectCheck({
+    command: 'npx tsc --watch',
+    approved: true,
+  });
+  assert.equal(watchRes.ok, true);
+  assert.equal(watchRes.passed, false);
+  assert.equal(watchRes.exitCode, 2);
+  assert.match(watchRes.hint ?? '', /one-shot/i);
+
+  // 3. Closed stdin prevents hanging on interactive prompts
+  const stdinStart = Date.now();
+  const stdinRes = await projectTools.runProjectCheck({
+    command:
+      'node -e "let d=\'\'; process.stdin.on(\'data\', c=>d+=c); process.stdin.on(\'end\', ()=>console.log(\'EOF:\'+d.length))"',
+    approved: true,
+    timeoutMs: 4000,
+  });
+  assert.equal(stdinRes.ok, true);
+  assert.equal(stdinRes.passed, true);
+  assert.match(stdinRes.stdout ?? '', /EOF:0/);
+  assert.ok(Date.now() - stdinStart < 2500);
+
+  // 4. Blocking server printing listening banner stops cleanly via Startup Probe with hint
+  const probeStart = Date.now();
+  const probeRes = await projectTools.runProjectCheck({
+    command:
+      'node -e "console.log(\'Running on http://127.0.0.1:5000\'); setInterval(()=>{}, 1000)"',
+    approved: true,
+    timeoutMs: 15000,
+  });
+  const probeElapsed = Date.now() - probeStart;
+  assert.equal(probeRes.ok, true);
+  assert.equal(probeRes.passed, true);
+  assert.equal(probeRes.serverProbe, true);
+  assert.equal(probeRes.timedOut, false);
+  assert.equal(probeRes.exitCode, 0);
+  assert.match(probeRes.stdout ?? '', /Running on http:\/\/127\.0\.0\.1:5000/);
+  assert.match(probeRes.hint ?? '', /automatically stopped after the startup probe/i);
+  assert.ok(probeElapsed < 6000, `Expected startup probe to stop quickly, took ${probeElapsed}ms`);
+
+  // 5. Silent hanging command hits timeout, cleans up process tree, and returns actionable hint
+  const timeoutStart = Date.now();
+  const timeoutRes = await projectTools.runProjectCheck({
+    command: 'node -e "setInterval(()=>{}, 1000)"',
+    approved: true,
+    timeoutMs: 1100,
+  });
+  const timeoutElapsed = Date.now() - timeoutStart;
+  assert.equal(timeoutRes.ok, true);
+  assert.equal(timeoutRes.passed, false);
+  assert.equal(timeoutRes.timedOut, true);
+  assert.match(timeoutRes.hint ?? '', /produced no output and timed out/i);
+  assert.ok(timeoutElapsed < 4000, `Expected timeout cleanup to settle quickly, took ${timeoutElapsed}ms`);
+
+  // 6. AbortSignal immediately cancels an in-flight command
+  const ac = new AbortController();
+  const abortStart = Date.now();
+  setTimeout(() => ac.abort(), 300);
+  const abortRes = await projectTools.runProjectCheck({
+    command: 'node -e "setInterval(()=>{}, 1000)"',
+    approved: true,
+    timeoutMs: 15000,
+    signal: ac.signal,
+  });
+  const abortElapsed = Date.now() - abortStart;
+  assert.equal(abortRes.ok, true);
+  assert.equal(abortRes.passed, false);
+  assert.equal(abortRes.cancelled, true);
+  assert.ok(abortElapsed < 3000, `Expected abort to terminate quickly, took ${abortElapsed}ms`);
 });

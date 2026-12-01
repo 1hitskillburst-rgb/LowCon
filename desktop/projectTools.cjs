@@ -1102,6 +1102,73 @@ function sanitizeSandboxFilename(rawName) {
   return clean || null;
 }
 
+const SERVER_PROBE_TIMEOUT_MS = 8_000;
+const SERVER_READY_IDLE_MS = 2_200;
+const HARD_KILL_SETTLE_MS = 1_200;
+
+const WATCH_CMD_PATTERN =
+  /\b(nodemon|ts-node-dev|tsx\s+watch|cargo\s+watch|pytest-watch|ptw)\b|(?:^|\s)--watch(?:=|\s|$)/i;
+
+const ONE_SHOT_FLAG_PATTERN =
+  /(?:^|\s)(--help|-h|--version|-V|--check|--dry-run|py_compile|compileall)(?:\s|$)/i;
+
+const SERVER_CMD_PATTERNS = [
+  /\b(flask\s+run|uvicorn|gunicorn|hypercorn|waitress-serve|streamlit\s+run|http\.server|SimpleHTTPServer|webpack-dev-server|live-server|http-server)\b/i,
+  /\bmanage\.py\s+runserver\b/i,
+  /\b(npm|pnpm|yarn|bun)\s+(run\s+)?(dev|start|serve|preview)\b(?![^|;&]*\b(test|build|lint)\b)/i,
+  /\b(next|nuxt|astro)\s+dev\b/i,
+  /^\s*(?:npx\s+)?vite(?:\s|$)(?!.*\b(?:build|optimize|--version|-v|--help|-h)\b)/i,
+  /^\s*(?:py|python|python3)\s+(?:-u\s+)?(?:[^\s"'|;&]*[/\\])?(?:app|server|wsgi|asgi|run_server|runserver)\.py(?:\s|$)/i,
+  /^\s*node\s+(?:[^\s"'|;&]*[/\\])?(?:server|app)\.(?:c|m)?js(?:\s|$)/i,
+];
+
+const SERVER_LISTENING_OUTPUT_PATTERN =
+  /(?:running on https?:\/\/|listening on (?:https?:\/\/|port\s+\d+|0\.0\.0\.0|127\.0\.0\.1|localhost|\[::\])|uvicorn running on|serving flask app|local:\s+https?:\/\/|server (?:is )?(?:running|started|listening) (?:at|on)\s+(?:https?:\/\/|port\s+\d+)|starting development server at https?:\/\/|ready in \d+\s*ms)/i;
+
+function classifyCheckCommand(rawCommand) {
+  const cmd = String(rawCommand || '').trim();
+  if (!cmd) return 'normal';
+  if (WATCH_CMD_PATTERN.test(cmd)) return 'watch';
+  if (ONE_SHOT_FLAG_PATTERN.test(cmd)) return 'normal';
+  for (const pattern of SERVER_CMD_PATTERNS) {
+    if (pattern.test(cmd)) return 'server';
+  }
+  return 'normal';
+}
+
+function buildCheckHint({
+  commandMode,
+  timedOut,
+  cancelled,
+  serverProbeStopped,
+  exitCode,
+  stdout,
+  stderr,
+  effectiveTimeoutMs,
+}) {
+  if (cancelled) {
+    return 'Command was cancelled by the user.';
+  }
+  if (serverProbeStopped) {
+    return 'Server started cleanly and was automatically stopped after the startup probe so this check would not hang. To test routes or behavior end-to-end, run a finite one-shot test command (e.g. pytest, Flask app.test_client(), node --test, or a script that sends requests and exits).';
+  }
+  if (timedOut) {
+    const secs = Math.max(1, Math.round(effectiveTimeoutMs / 1000));
+    const hasOutput = Boolean((stdout && stdout.trim()) || (stderr && stderr.trim()));
+    if (commandMode === 'server') {
+      return `Command launched a long-running server and did not exit within the ${secs}s startup probe. Avoid running blocking servers directly; run a finite one-shot test (e.g. pytest, python -c "import app; ...", or node --test) instead.`;
+    }
+    if (!hasOutput) {
+      return `Command produced no output and timed out after ${secs}s. It likely started a blocking server, entered an infinite loop, or waited for interactive input. Run a finite, non-interactive one-shot test command instead.`;
+    }
+    return `Command timed out after ${secs}s and was terminated. Use a narrower or non-blocking one-shot test command that exits automatically.`;
+  }
+  if (exitCode !== 0 && !(stdout && stdout.trim()) && !(stderr && stderr.trim())) {
+    return `Command exited with code ${exitCode} and produced no console output. Re-run with verbose output or print diagnostic details to inspect the failure.`;
+  }
+  return '';
+}
+
 async function runProjectCheck({
   command,
   rootDir = '',
@@ -1109,6 +1176,7 @@ async function runProjectCheck({
   approved,
   timeoutMs = DEFAULT_CHECK_TIMEOUT_MS,
   maxReturnChars = MAX_CHECK_RETURN_CHARS,
+  signal,
 }) {
   if (approved !== true) {
     return {
@@ -1122,6 +1190,41 @@ async function runProjectCheck({
   const trimmedCmd = command.trim();
   if (trimmedCmd.length > 500 || trimmedCmd.includes('\0') || /[\r\n]/.test(trimmedCmd)) {
     return { ok: false, error: 'Invalid command string for run_check.' };
+  }
+
+  const commandMode = classifyCheckCommand(trimmedCmd);
+  if (commandMode === 'watch') {
+    return {
+      ok: true,
+      passed: false,
+      exitCode: 2,
+      timedOut: false,
+      cancelled: false,
+      serverProbe: false,
+      command: trimmedCmd,
+      scope: rootDir && typeof rootDir === 'string' && rootDir.trim() ? rootDir.trim() : 'sandbox',
+      stdout: '',
+      stderr: '',
+      truncated: false,
+      hint: 'Watch-mode commands never exit on their own. Run a finite one-shot command instead (remove --watch / nodemon, or run pytest, npm test, tsc --noEmit, or npm run build).',
+    };
+  }
+
+  if (signal?.aborted) {
+    return {
+      ok: true,
+      passed: false,
+      exitCode: 130,
+      timedOut: false,
+      cancelled: true,
+      serverProbe: false,
+      command: trimmedCmd,
+      scope: rootDir && typeof rootDir === 'string' && rootDir.trim() ? rootDir.trim() : 'sandbox',
+      stdout: '',
+      stderr: '',
+      truncated: false,
+      hint: 'Command was cancelled before execution.',
+    };
   }
 
   let cwd;
@@ -1152,10 +1255,12 @@ async function runProjectCheck({
     }
   }
 
-  const boundedTimeout = Math.max(
+  const rawTimeout = Math.max(
     1000,
     Math.min(MAX_CHECK_TIMEOUT_MS, Math.floor(Number(timeoutMs) || DEFAULT_CHECK_TIMEOUT_MS)),
   );
+  const boundedTimeout =
+    commandMode === 'server' ? Math.min(rawTimeout, SERVER_PROBE_TIMEOUT_MS) : rawTimeout;
   const boundedReturnChars = Math.max(
     400,
     Math.min(
@@ -1171,11 +1276,34 @@ async function runProjectCheck({
       let stdoutBytes = 0;
       let stderrBytes = 0;
       let timedOut = false;
+      let cancelled = false;
+      let serverProbeStopped = false;
+      let sawServerBanner = false;
       let settled = false;
+      let terminating = false;
+      let serverIdleTimer = null;
+      let hardKillTimer = null;
+      let hardSettleTimer = null;
+
+      const clearAllTimers = () => {
+        clearTimeout(timer);
+        if (serverIdleTimer) clearTimeout(serverIdleTimer);
+        if (hardKillTimer) clearTimeout(hardKillTimer);
+        if (hardSettleTimer) clearTimeout(hardSettleTimer);
+      };
+
+      const collectOutput = () => ({
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      });
 
       const finish = (payload) => {
         if (settled) return;
         settled = true;
+        clearAllTimers();
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort);
+        }
         resolve(payload);
       };
 
@@ -1183,66 +1311,171 @@ async function runProjectCheck({
       const child = spawn(trimmedCmd, {
         cwd,
         shell: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
         detached: useDetachedGroup,
         windowsHide: true,
-        env: { ...process.env, CI: 'true', NO_COLOR: '1' },
+        env: {
+          ...process.env,
+          CI: 'true',
+          NO_COLOR: '1',
+          PYTHONUNBUFFERED: '1',
+          PYTHONDONTWRITEBYTECODE: '1',
+          FORCE_COLOR: '0',
+        },
       });
 
-      const killTree = (signal) => {
+      const killTree = (killSignal) => {
+        const pid = child.pid;
+        if (process.platform === 'win32') {
+          if (typeof pid === 'number' && pid > 0) {
+            try {
+              const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+                stdio: 'ignore',
+                windowsHide: true,
+              });
+              killer.unref();
+            } catch {
+              // fallback below
+            }
+          }
+          try {
+            child.kill();
+          } catch {
+            // ignore
+          }
+          return;
+        }
         try {
-          if (useDetachedGroup && typeof child.pid === 'number' && child.pid > 0) {
-            process.kill(-child.pid, signal);
+          if (useDetachedGroup && typeof pid === 'number' && pid > 0) {
+            process.kill(-pid, killSignal);
           } else {
-            child.kill(signal);
+            child.kill(killSignal);
           }
         } catch {
           try {
-            child.kill(signal);
+            child.kill(killSignal);
           } catch {
             // ignore
           }
         }
       };
 
-      const timer = setTimeout(() => {
-        timedOut = true;
+      const terminateChild = (reason) => {
+        if (terminating || settled) return;
+        terminating = true;
+        if (reason === 'timeout') timedOut = true;
+        if (reason === 'abort') cancelled = true;
+        if (reason === 'server_probe') serverProbeStopped = true;
+
         killTree('SIGTERM');
-        setTimeout(() => {
+        hardKillTimer = setTimeout(() => {
           killTree('SIGKILL');
-        }, 800).unref();
+        }, 650);
+        hardKillTimer.unref();
+
+        // Guaranteed settlement fallback so orphaned grandchild pipe handles can NEVER hang forever
+        hardSettleTimer = setTimeout(() => {
+          try {
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+          } catch {
+            // ignore
+          }
+          const { stdout, stderr } = collectOutput();
+          finish({
+            exitCode: serverProbeStopped ? 0 : cancelled ? 130 : 124,
+            timedOut,
+            cancelled,
+            serverProbeStopped,
+            stdout,
+            stderr,
+          });
+        }, HARD_KILL_SETTLE_MS);
+        hardSettleTimer.unref();
+      };
+
+      const onAbort = () => {
+        terminateChild('abort');
+      };
+      if (signal) {
+        if (signal.aborted) {
+          terminateChild('abort');
+        } else {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+      }
+
+      const timer = setTimeout(() => {
+        terminateChild('timeout');
       }, boundedTimeout);
 
+      const scheduleServerReadyIdleStop = () => {
+        if (terminating || settled) return;
+        if (serverIdleTimer) clearTimeout(serverIdleTimer);
+        serverIdleTimer = setTimeout(() => {
+          terminateChild('server_probe');
+        }, SERVER_READY_IDLE_MS);
+      };
+
+      const inspectChunkForServerBanner = (chunk) => {
+        if (terminating || settled) return;
+        const text = chunk.toString('utf8');
+        if (!sawServerBanner && SERVER_LISTENING_OUTPUT_PATTERN.test(text)) {
+          sawServerBanner = true;
+        }
+        if (sawServerBanner) {
+          // Reset idle timer whenever output keeps streaming (so test scripts that log & exit finish naturally)
+          scheduleServerReadyIdleStop();
+        }
+      };
+
       child.stdout?.on('data', (chunk) => {
-        if (stdoutBytes >= MAX_CHECK_CAPTURE_BYTES) return;
-        const slice = chunk.subarray(0, MAX_CHECK_CAPTURE_BYTES - stdoutBytes);
-        stdoutChunks.push(slice);
-        stdoutBytes += slice.length;
+        if (stdoutBytes < MAX_CHECK_CAPTURE_BYTES) {
+          const slice = chunk.subarray(0, MAX_CHECK_CAPTURE_BYTES - stdoutBytes);
+          stdoutChunks.push(slice);
+          stdoutBytes += slice.length;
+        }
+        inspectChunkForServerBanner(chunk);
       });
 
       child.stderr?.on('data', (chunk) => {
-        if (stderrBytes >= MAX_CHECK_CAPTURE_BYTES) return;
-        const slice = chunk.subarray(0, MAX_CHECK_CAPTURE_BYTES - stderrBytes);
-        stderrChunks.push(slice);
-        stderrBytes += slice.length;
+        if (stderrBytes < MAX_CHECK_CAPTURE_BYTES) {
+          const slice = chunk.subarray(0, MAX_CHECK_CAPTURE_BYTES - stderrBytes);
+          stderrChunks.push(slice);
+          stderrBytes += slice.length;
+        }
+        inspectChunkForServerBanner(chunk);
       });
 
       child.on('error', (err) => {
-        clearTimeout(timer);
+        const { stdout, stderr } = collectOutput();
         finish({
           exitCode: 1,
           timedOut,
-          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-          stderr: `${Buffer.concat(stderrChunks).toString('utf8')}\n${err.message}`.trim(),
+          cancelled,
+          serverProbeStopped,
+          stdout,
+          stderr: `${stderr}\n${err.message}`.trim(),
         });
       });
 
       child.on('close', (code) => {
-        clearTimeout(timer);
+        const { stdout, stderr } = collectOutput();
         finish({
-          exitCode: typeof code === 'number' ? code : timedOut ? 124 : 1,
+          exitCode: serverProbeStopped
+            ? 0
+            : cancelled
+              ? 130
+              : typeof code === 'number'
+                ? code
+                : timedOut
+                  ? 124
+                  : 1,
           timedOut,
-          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-          stderr: Buffer.concat(stderrChunks).toString('utf8'),
+          cancelled,
+          serverProbeStopped,
+          stdout,
+          stderr,
         });
       });
     });
@@ -1250,17 +1483,34 @@ async function runProjectCheck({
     const halfBudget = Math.floor(boundedReturnChars / 2);
     const outTrunc = truncateCheckOutput(execResult.stdout, halfBudget);
     const errTrunc = truncateCheckOutput(execResult.stderr, halfBudget);
+    const passed =
+      (execResult.serverProbeStopped || execResult.exitCode === 0) &&
+      !execResult.timedOut &&
+      !execResult.cancelled;
+    const hint = buildCheckHint({
+      commandMode,
+      timedOut: execResult.timedOut,
+      cancelled: execResult.cancelled,
+      serverProbeStopped: execResult.serverProbeStopped,
+      exitCode: execResult.exitCode,
+      stdout: outTrunc.text,
+      stderr: errTrunc.text,
+      effectiveTimeoutMs: boundedTimeout,
+    });
 
     return {
       ok: true,
-      passed: execResult.exitCode === 0 && !execResult.timedOut,
+      passed,
       exitCode: execResult.exitCode,
       timedOut: execResult.timedOut,
+      cancelled: execResult.cancelled,
+      serverProbe: execResult.serverProbeStopped,
       command: trimmedCmd,
       scope: scopeLabel,
       stdout: outTrunc.text,
       stderr: errTrunc.text,
       truncated: outTrunc.truncated || errTrunc.truncated,
+      ...(hint ? { hint } : {}),
     };
   } finally {
     if (tempDir) {
@@ -1290,6 +1540,7 @@ module.exports = {
   editProjectFile,
   previewProjectFileDiff,
   computeSimpleUnifiedDiff,
+  classifyCheckCommand,
   runProjectCheck,
   truncateCheckOutput,
 };

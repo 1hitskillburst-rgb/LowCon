@@ -308,7 +308,7 @@ export function buildAgentCoreSystemInstruction(params: {
 - Inspect the codebase before proposing edits using \`list_files\`, \`search_in_files\`, and \`read_file_lines\`.
 - ${hasUpdatePlan ? 'For multi-step tasks, call `update_plan` first with 3-6 short imperative steps, keep the active step `in_progress`, and update statuses as you finish each step.' : 'Break multi-step tasks into clear sequential steps.'}
 - ${hasEditProjectFile ? 'Prefer `edit_project_file` for targeted surgical edits on existing files (via `old_text`/`new_text`, `edits`, or `start_line`/`end_line`). Use `write_project_file` for brand-new files or full rewrites.' : 'Use `write_project_file` to create or update files.'}
-- ${hasRunCheck ? 'After modifying code, verify with `run_check` when appropriate and fix any reported errors before wrapping up.' : 'Double-check your edits carefully before wrapping up.'}
+- ${hasRunCheck ? 'After modifying code, verify with `run_check` using finite one-shot test/build commands (never blocking dev servers or `--watch` modes; for web APIs prefer `pytest`, `app.test_client()`, or a short script that exits) and fix any reported errors before wrapping up.' : 'Double-check your edits carefully before wrapping up.'}
 - Be direct, cite exact relative file paths and line numbers, never fabricate unseen file contents or command output, and keep final summaries concise.`;
   }
 
@@ -364,9 +364,11 @@ export function compactToolResultForPrompt(
         out.omitted_matches = matches.length - keepCount;
       }
     } else if (toolName === 'run_check') {
-      const fieldCap = Math.max(120, Math.floor((cap - 220) / 2));
+      const hintLen = typeof out.hint === 'string' ? Math.min(260, out.hint.length) : 0;
+      const fieldCap = Math.max(120, Math.floor((cap - 220 - hintLen) / 2));
       truncateStringField('stdout', fieldCap);
       truncateStringField('stderr', fieldCap);
+      truncateStringField('hint', 260);
     } else {
       const contentCap = Math.max(180, cap - 200);
       truncateStringField('content', contentCap);
@@ -475,12 +477,16 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
     if (tool === 'run_check') {
       const stderr = typeof parsed.stderr === 'string' ? parsed.stderr.slice(-140) : '';
       const stdout = typeof parsed.stdout === 'string' ? parsed.stdout.slice(-140) : '';
+      const hint = typeof parsed.hint === 'string' ? parsed.hint.slice(0, 160) : '';
       return JSON.stringify({
         status,
         command: parsed.command,
         passed: parsed.passed,
         exit_code: parsed.exit_code,
+        ...(parsed.timed_out ? { timed_out: true } : {}),
+        ...(parsed.server_probe ? { server_probe: true } : {}),
         excerpt: (stderr || stdout).trim() || undefined,
+        ...(hint ? { hint } : {}),
       });
     }
 

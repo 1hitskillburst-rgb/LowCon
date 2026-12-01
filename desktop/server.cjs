@@ -1119,22 +1119,37 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           replacement: typeof body.replacement === 'string' ? body.replacement : undefined,
         });
         break;
-      case '/api/project/run-check':
-        result = await projectTools.runProjectCheck({
-          command: typeof body.command === 'string' ? body.command : '',
-          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
-          sessionFiles: Array.isArray(body.sessionFiles) ? body.sessionFiles : [],
-          approved: body.approved === true,
-          timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
-          maxReturnChars:
-            typeof body.maxReturnChars === 'number' ? body.maxReturnChars : undefined,
-        });
+      case '/api/project/run-check': {
+        const abortController = new AbortController();
+        const onDisconnect = () => {
+          if (!res.writableEnded) {
+            abortController.abort();
+          }
+        };
+        res.on('close', onDisconnect);
+        try {
+          result = await projectTools.runProjectCheck({
+            command: typeof body.command === 'string' ? body.command : '',
+            rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+            sessionFiles: Array.isArray(body.sessionFiles) ? body.sessionFiles : [],
+            approved: body.approved === true,
+            timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
+            maxReturnChars:
+              typeof body.maxReturnChars === 'number' ? body.maxReturnChars : undefined,
+            signal: abortController.signal,
+          });
+        } finally {
+          res.off('close', onDisconnect);
+        }
+        if (res.writableEnded || res.destroyed) return;
         break;
+      }
       default:
         sendJson(res, 404, { error: `API route not found: POST ${urlPath}` });
         return;
     }
 
+    if (res.writableEnded || res.destroyed) return;
     if (!result.ok) {
       const lower = String(result.error || '').toLowerCase();
       const status =
@@ -1149,6 +1164,7 @@ async function handleProjectToolsRoute(req, res, urlPath) {
     }
     sendJson(res, 200, result);
   } catch (err) {
+    if (res.writableEnded || res.destroyed) return;
     const status = err instanceof HttpError ? err.statusCode : 500;
     sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
   }

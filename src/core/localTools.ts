@@ -144,7 +144,7 @@ export const RUN_CHECK_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: RUN_CHECK_TOOL_NAME,
     description:
-      'Run a compiler or test command (e.g. "rustc --test file.rs" or "pytest") after explicit user Allow approval. Returns exit status and truncated stdout/stderr.',
+      'Run a finite, one-shot compiler, linter, or test command (e.g. "pytest", "npm test", "node --test", "python -c ...") after user Allow approval. Never run long-running watch modes or blocking dev servers when a one-shot test client or build check can verify the change.',
     parameters: {
       type: 'object',
       properties: {
@@ -488,9 +488,9 @@ Root folder: ${projectTools.rootDir.trim()}
   if (hasRunCheck) {
     sections.push(
       compact
-        ? `[Checks] Use run_check to test/build (asks approval).`
+        ? `[Checks] Use run_check for finite one-shot tests/builds only (never blocking servers or --watch).`
         : `[Command / Test Runner]
-- \`run_check\`: Propose a compiler/test check command (always waits for user Allow confirmation). Only truncated stdout/stderr and exit code are returned so you can fix failures iteratively.`,
+- \`run_check\`: Propose a finite, one-shot compiler, build, or test command (waits for user Allow confirmation unless auto-approved). Always prefer commands that exit automatically (e.g. \`pytest\`, \`python -c "from app import app; ..."\`, \`node --test\`, \`npm test\`, \`npm run build\`) instead of blocking dev servers or \`--watch\` modes.`,
     );
   }
 
@@ -1021,11 +1021,16 @@ export function parseRunCheckArgs(rawArgs: string):
   return { ok: true, command: cmd, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
 }
 
-async function postJsonApi<T>(url: string, body: Record<string, unknown>): Promise<T> {
+async function postJsonApi<T>(
+  url: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<T> {
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
   const payload = (await resp.json().catch(() => null)) as (T & { error?: string }) | null;
   if (!resp.ok) {
@@ -1187,26 +1192,32 @@ export async function previewProjectDiffApi(params: {
   }>('/api/project/preview-diff', params);
 }
 
-export async function runProjectCheckApi(params: {
-  command: string;
-  rootDir?: string;
-  sessionFiles?: Array<{ filename: string; content: string }>;
-  approved: boolean;
-  timeoutMs?: number;
-  maxReturnChars?: number;
-}) {
+export async function runProjectCheckApi(
+  params: {
+    command: string;
+    rootDir?: string;
+    sessionFiles?: Array<{ filename: string; content: string }>;
+    approved: boolean;
+    timeoutMs?: number;
+    maxReturnChars?: number;
+  },
+  signal?: AbortSignal,
+) {
   return postJsonApi<{
     ok: boolean;
     passed?: boolean;
     exitCode?: number;
     timedOut?: boolean;
+    cancelled?: boolean;
+    serverProbe?: boolean;
     command?: string;
     scope?: string;
     stdout?: string;
     stderr?: string;
     truncated?: boolean;
+    hint?: string;
     error?: string;
-  }>('/api/project/run-check', params);
+  }>('/api/project/run-check', params, signal);
 }
 
 export async function discoverMcpToolsApi(endpoint: string): Promise<{
