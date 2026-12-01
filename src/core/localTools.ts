@@ -696,6 +696,91 @@ export function executeUpdatePlanTool(rawArgs: string):
   };
 }
 
+function pickFirstString(
+  obj: Record<string, unknown>,
+  keys: string[],
+): string {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+function parseFiniteInt(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.floor(val);
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) return Number(val.trim());
+  return undefined;
+}
+
+export function parseListFilesArgs(rawArgs: string): {
+  subdir: string;
+  maxEntries?: number;
+  maxDepth?: number;
+} {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) return { subdir: '' };
+  const subdir = pickFirstString(parsed, ['subdir', 'path', 'dir', 'directory', 'folder']);
+  const maxEntries = parseFiniteInt(parsed.max_entries ?? parsed.maxEntries ?? parsed.limit);
+  const maxDepth = parseFiniteInt(parsed.max_depth ?? parsed.maxDepth ?? parsed.depth);
+  return {
+    subdir,
+    ...(maxEntries !== undefined ? { maxEntries } : {}),
+    ...(maxDepth !== undefined ? { maxDepth } : {}),
+  };
+}
+
+export function parseReadFileLinesArgs(rawArgs: string): {
+  path: string;
+  startLine: number;
+  endLine?: number;
+} {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) return { path: '', startLine: 1 };
+  const filePath = pickFirstString(parsed, [
+    'path',
+    'file_path',
+    'filepath',
+    'filename',
+    'file',
+    'target',
+  ]);
+  const startLine = parseFiniteInt(parsed.start_line ?? parsed.startLine ?? parsed.from_line) ?? 1;
+  const endLine = parseFiniteInt(parsed.end_line ?? parsed.endLine ?? parsed.to_line);
+  return {
+    path: filePath,
+    startLine: Math.max(1, startLine),
+    ...(endLine !== undefined ? { endLine } : {}),
+  };
+}
+
+export function parseSearchInFilesArgs(rawArgs: string): {
+  query: string;
+  subdir: string;
+  filePattern: string;
+  caseSensitive: boolean;
+  maxMatches?: number;
+} {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { query: '', subdir: '', filePattern: '', caseSensitive: false };
+  }
+  const query = pickFirstString(parsed, ['query', 'pattern', 'search', 'text', 'term', 'keyword']);
+  const subdir = pickFirstString(parsed, ['subdir', 'path', 'dir', 'directory', 'folder']);
+  const filePattern = pickFirstString(parsed, ['file_pattern', 'filePattern', 'glob', 'include']);
+  const caseSensitive = parsed.case_sensitive === true || parsed.caseSensitive === true;
+  const maxMatches = parseFiniteInt(parsed.max_matches ?? parsed.maxMatches ?? parsed.limit);
+  return {
+    query,
+    subdir,
+    filePattern,
+    caseSensitive,
+    ...(maxMatches !== undefined ? { maxMatches } : {}),
+  };
+}
+
 export function parseWriteProjectFileArgs(rawArgs: string):
   | { ok: true; path: string; content: string }
   | { ok: false; error: string } {
@@ -703,27 +788,33 @@ export function parseWriteProjectFileArgs(rawArgs: string):
   if (!parsed) {
     return { ok: false, error: 'Invalid JSON arguments for write_project_file.' };
   }
-  const rawPath =
-    typeof parsed.path === 'string'
-      ? parsed.path
-      : typeof parsed.filename === 'string'
-        ? parsed.filename
-        : typeof parsed.file_path === 'string'
-          ? parsed.file_path
-          : '';
+  const rawPath = pickFirstString(parsed, [
+    'path',
+    'filename',
+    'file_path',
+    'filepath',
+    'file',
+    'target',
+  ]);
   const content =
     typeof parsed.content === 'string'
       ? parsed.content
       : typeof parsed.text === 'string'
         ? parsed.text
-        : null;
-  if (!rawPath.trim()) {
+        : typeof parsed.code === 'string'
+          ? parsed.code
+          : typeof parsed.file_content === 'string'
+            ? parsed.file_content
+            : typeof parsed.body === 'string'
+              ? parsed.body
+              : null;
+  if (!rawPath) {
     return { ok: false, error: 'write_project_file requires a non-empty "path" string.' };
   }
   if (content === null) {
     return { ok: false, error: 'write_project_file requires string "content".' };
   }
-  return { ok: true, path: rawPath.trim(), content };
+  return { ok: true, path: rawPath, content };
 }
 
 export interface ParsedEditProjectFileArgs {
@@ -737,12 +828,6 @@ export interface ParsedEditProjectFileArgs {
   replacement?: string;
 }
 
-function parseFiniteInt(val: unknown): number | undefined {
-  if (typeof val === 'number' && Number.isFinite(val)) return Math.floor(val);
-  if (typeof val === 'string' && /^\d+$/.test(val.trim())) return Number(val.trim());
-  return undefined;
-}
-
 export function parseEditProjectFileArgs(rawArgs: string):
   | { ok: true; args: ParsedEditProjectFileArgs }
   | { ok: false; error: string } {
@@ -750,15 +835,15 @@ export function parseEditProjectFileArgs(rawArgs: string):
   if (!parsed) {
     return { ok: false, error: 'Invalid JSON arguments for edit_project_file.' };
   }
-  const rawPath =
-    typeof parsed.path === 'string'
-      ? parsed.path
-      : typeof parsed.file_path === 'string'
-        ? parsed.file_path
-        : typeof parsed.filename === 'string'
-          ? parsed.filename
-          : '';
-  if (!rawPath.trim()) {
+  const rawPath = pickFirstString(parsed, [
+    'path',
+    'file_path',
+    'filepath',
+    'filename',
+    'file',
+    'target',
+  ]);
+  if (!rawPath) {
     return { ok: false, error: 'edit_project_file requires a non-empty "path" string.' };
   }
 
@@ -777,7 +862,7 @@ export function parseEditProjectFileArgs(rawArgs: string):
     return {
       ok: true,
       args: {
-        path: rawPath.trim(),
+        path: rawPath,
         startLine,
         endLine: endLine ?? startLine,
         replacement,
@@ -819,7 +904,7 @@ export function parseEditProjectFileArgs(rawArgs: string):
       }
     }
     if (edits.length > 0) {
-      return { ok: true, args: { path: rawPath.trim(), edits } };
+      return { ok: true, args: { path: rawPath, edits } };
     }
   }
 
@@ -844,13 +929,15 @@ export function parseEditProjectFileArgs(rawArgs: string):
           ? parsed.new_string
           : typeof parsed.replace === 'string'
             ? parsed.replace
-            : null;
+            : typeof parsed.new_content === 'string'
+              ? parsed.new_content
+              : null;
 
   if (oldText !== null && newText !== null) {
     return {
       ok: true,
       args: {
-        path: rawPath.trim(),
+        path: rawPath,
         oldText,
         newText,
         replaceAll: parsed.replace_all === true || parsed.replaceAll === true,
@@ -872,19 +959,11 @@ export function parseRunCheckArgs(rawArgs: string):
   if (!parsed) {
     return { ok: false, error: 'Invalid JSON arguments for run_check.' };
   }
-  const cmd =
-    typeof parsed.command === 'string'
-      ? parsed.command.trim()
-      : typeof parsed.cmd === 'string'
-        ? parsed.cmd.trim()
-        : '';
+  const cmd = pickFirstString(parsed, ['command', 'cmd', 'script', 'shell_command']);
   if (!cmd) {
     return { ok: false, error: 'run_check requires a non-empty "command" string.' };
   }
-  const timeoutMs =
-    typeof parsed.timeout_ms === 'number' && Number.isFinite(parsed.timeout_ms)
-      ? parsed.timeout_ms
-      : undefined;
+  const timeoutMs = parseFiniteInt(parsed.timeout_ms ?? parsed.timeoutMs);
   return { ok: true, command: cmd, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
 }
 

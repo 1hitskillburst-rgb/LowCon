@@ -35,6 +35,10 @@ const lmStudioContext = require('../desktop/lmStudioContext.cjs') as {
     reloadError?: string,
   ) => string;
   ensureUserQueryInMessages: (messages: SanitizedChatMessage[]) => SanitizedChatMessage[];
+  sanitizeMessagesForUpstream: (
+    messages: SanitizedChatMessage[],
+    options?: { hasTools?: boolean },
+  ) => SanitizedChatMessage[];
 };
 const mcpBridge = require('../desktop/mcpBridge.cjs') as {
   isLoopbackMcpEndpoint: (raw: string) => boolean;
@@ -702,8 +706,19 @@ export function createLocalLlmProxyRouter(): Router {
       const parsedTarget = new URL(url);
       const transport = parsedTarget.protocol === 'https:' ? https : http;
 
-      const dispatchUpstreamChat = async (requestModel: string): Promise<http.IncomingMessage> => {
-        const safeMessages = lmStudioContext.ensureUserQueryInMessages(messages);
+      const dispatchUpstreamChat = async (
+        requestModel: string,
+        overrides?: {
+          omitReasoningEffort?: boolean;
+          omitStop?: boolean;
+          omitToolChoice?: boolean;
+        },
+      ): Promise<http.IncomingMessage> => {
+        const hasTools = Boolean(tools && tools.length > 0);
+        const safeMessages = lmStudioContext.sanitizeMessagesForUpstream(messages, { hasTools });
+        const effStop = !overrides?.omitStop && stop && stop.length > 0 ? stop : undefined;
+        const effReasoningEffort = !overrides?.omitReasoningEffort ? reasoningEffort : undefined;
+        const effToolChoice = !overrides?.omitToolChoice ? toolChoice : undefined;
         const requestBody = JSON.stringify({
           model: requestModel,
           messages: safeMessages,
@@ -711,10 +726,10 @@ export function createLocalLlmProxyRouter(): Router {
           top_p: topP,
           max_tokens: maxTokens,
           stream,
-          stop,
-          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-          ...(tools && tools.length > 0 ? { tools } : {}),
-          ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
+          ...(effStop ? { stop: effStop } : {}),
+          ...(effReasoningEffort ? { reasoning_effort: effReasoningEffort } : {}),
+          ...(hasTools ? { tools } : {}),
+          ...(effToolChoice !== undefined ? { tool_choice: effToolChoice } : {}),
         });
 
         return new Promise<http.IncomingMessage>((resolve, reject) => {
@@ -792,6 +807,31 @@ export function createLocalLlmProxyRouter(): Router {
             }
           } else if (!retryEnsure.ok) {
             reloadErrMsg = retryEnsure.error;
+          }
+        }
+
+        // Compatibility retry: some local servers / LM Studio builds reject `reasoning_effort`,
+        // `stop`, or `tool_choice` with HTTP 400/422. Retry cleanly without optional extensions.
+        if (
+          (upstreamStatus === 400 || upstreamStatus === 422) &&
+          !lmStudioContext.parseExceedContextError(errText).isContextError
+        ) {
+          const lowerErr = errText.toLowerCase();
+          const hasOptionalExt = Boolean(reasoningEffort || (stop && stop.length > 0) || toolChoice !== undefined);
+          const mentionsOptionalParam =
+            /reasoning[_ -]?effort|tool_choice|\bstop\b|extra_forbidden|unrecognized|unknown field|invalid value|unexpected keyword/i.test(
+              lowerErr,
+            );
+          if (hasOptionalExt && (mentionsOptionalParam || upstreamStatus === 422)) {
+            upstreamRes = await dispatchUpstreamChat(effectiveModel, {
+              omitReasoningEffort: true,
+              omitStop: true,
+              omitToolChoice: /tool_choice/i.test(lowerErr) || upstreamStatus === 422,
+            });
+            upstreamStatus = upstreamRes.statusCode ?? 502;
+            if (upstreamStatus < 200 || upstreamStatus >= 300) {
+              errText = await readIncomingErrorBody(upstreamRes);
+            }
           }
         }
 

@@ -459,7 +459,18 @@ async function ensureLmStudioContextLength({
     restLoadErr = cliRes.error || restLoadErr;
   }
 
-  // If forceReload failed, report clearly; otherwise fail cleanly instead of letting LM Studio JIT-load 8K.
+  // If forceReload was explicitly triggered after an exceed_context_size_error, report the load failure clearly.
+  // Otherwise (!forceReload), fall back gracefully to /v1/chat/completions instead of blocking a working model.
+  if (!forceReload) {
+    return {
+      ok: true,
+      checked: false,
+      reloaded: false,
+      modelToUse: model,
+      warning: `Could not pre-load "${modelKey}" at ${desired.toLocaleString('en-US')} context tokens (${restLoadErr || 'load error'}); proceeding with server default.`,
+    };
+  }
+
   return {
     ok: false,
     checked: true,
@@ -468,23 +479,141 @@ async function ensureLmStudioContextLength({
   };
 }
 
+function formatToolCallsAsPromptText(content, toolCalls) {
+  const parts = [];
+  if (typeof content === 'string' && content.trim()) {
+    parts.push(content.trim());
+  }
+  for (const tc of toolCalls) {
+    if (!tc || typeof tc !== 'object' || !tc.function) continue;
+    const name = typeof tc.function.name === 'string' ? tc.function.name.trim() : '';
+    if (!name) continue;
+    let parsedArgs = {};
+    if (typeof tc.function.arguments === 'string' && tc.function.arguments.trim()) {
+      try {
+        parsedArgs = JSON.parse(tc.function.arguments);
+      } catch {
+        parsedArgs = { raw: tc.function.arguments };
+      }
+    } else if (tc.function.arguments && typeof tc.function.arguments === 'object') {
+      parsedArgs = tc.function.arguments;
+    }
+    parts.push(`<tool_call>${JSON.stringify({ name, arguments: parsedArgs })}</tool_call>`);
+  }
+  return parts.join('\n') || 'Calling tool.';
+}
+
+function sanitizeMessagesForUpstream(messages, options = {}) {
+  if (!Array.isArray(messages) || messages.length === 0) return messages;
+  const hasTools = options.hasTools === true;
+  const converted = [];
+
+  for (const raw of messages) {
+    if (!raw || typeof raw !== 'object') continue;
+    const role = raw.role;
+
+    if (!hasTools && role === 'tool') {
+      const nameAttr =
+        typeof raw.name === 'string' && raw.name.trim() ? ` name="${raw.name.trim()}"` : '';
+      const body = typeof raw.content === 'string' ? raw.content : '';
+      converted.push({
+        role: 'user',
+        content: `<tool_response${nameAttr}>\n${body}\n</tool_response>`,
+      });
+      continue;
+    }
+
+    if (!hasTools && role === 'assistant' && Array.isArray(raw.tool_calls) && raw.tool_calls.length > 0) {
+      converted.push({
+        role: 'assistant',
+        content: formatToolCallsAsPromptText(raw.content, raw.tool_calls),
+      });
+      continue;
+    }
+
+    if (role === 'assistant' && Array.isArray(raw.tool_calls) && raw.tool_calls.length > 0) {
+      converted.push({
+        role: 'assistant',
+        content: typeof raw.content === 'string' ? raw.content : '',
+        tool_calls: raw.tool_calls,
+      });
+      continue;
+    }
+
+    if (role === 'tool') {
+      converted.push({
+        role: 'tool',
+        content: typeof raw.content === 'string' ? raw.content : '',
+        tool_call_id: raw.tool_call_id,
+        ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name.trim() } : {}),
+      });
+      continue;
+    }
+
+    const text = typeof raw.content === 'string' ? raw.content : '';
+    // Drop stray empty user messages when other turns already exist
+    if (role === 'user' && !text.trim() && messages.length > 1) {
+      continue;
+    }
+    converted.push({ role, content: text });
+  }
+
+  // Merge consecutive `user` messages and consecutive plain `assistant` messages
+  // to satisfy strict role-alternation Jinja templates (Gemma, Mistral, Llama 3, Qwen, DeepSeek).
+  const merged = [];
+  for (const msg of converted) {
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      msg.role === 'user' &&
+      prev.role === 'user' &&
+      typeof prev.content === 'string' &&
+      typeof msg.content === 'string'
+    ) {
+      prev.content = prev.content.trim()
+        ? `${prev.content}\n\n${msg.content}`
+        : msg.content;
+      continue;
+    }
+    if (
+      prev &&
+      msg.role === 'assistant' &&
+      prev.role === 'assistant' &&
+      !prev.tool_calls &&
+      !msg.tool_calls &&
+      typeof prev.content === 'string' &&
+      typeof msg.content === 'string'
+    ) {
+      prev.content = prev.content.trim()
+        ? `${prev.content}\n\n${msg.content}`
+        : msg.content;
+      continue;
+    }
+    merged.push(msg);
+  }
+
+  return ensureUserQueryInMessages(merged);
+}
+
 function ensureUserQueryInMessages(messages) {
   if (!Array.isArray(messages) || messages.length === 0) return messages;
   const hasRealUserQuery = messages.some((m) => {
     if (!m || m.role !== 'user' || typeof m.content !== 'string') return false;
     const trimmed = m.content.trim();
-    return !(trimmed.startsWith('<tool_response>') && trimmed.endsWith('</tool_response>'));
+    if (!trimmed) return false;
+    return !(trimmed.startsWith('<tool_response') && trimmed.endsWith('</tool_response>'));
   });
   if (hasRealUserQuery) {
     return messages;
   }
-  const out = [...messages];
+  const out = messages.map((m) => ({ ...m }));
   const firstNonSystemIdx = out.findIndex((m) => m && m.role !== 'system');
-  const syntheticUser = { role: 'user', content: 'Continue.' };
   if (firstNonSystemIdx === -1) {
-    out.push(syntheticUser);
+    out.push({ role: 'user', content: 'Continue.' });
+  } else if (out[firstNonSystemIdx].role === 'user' && typeof out[firstNonSystemIdx].content === 'string') {
+    out[firstNonSystemIdx].content = `Continue.\n\n${out[firstNonSystemIdx].content}`;
   } else {
-    out.splice(firstNonSystemIdx, 0, syntheticUser);
+    out.splice(firstNonSystemIdx, 0, { role: 'user', content: 'Continue.' });
   }
   return out;
 }
@@ -495,4 +624,5 @@ module.exports = {
   formatContextLimitErrorMessage,
   inspectLmStudioModelContext,
   parseExceedContextError,
+  sanitizeMessagesForUpstream,
 };

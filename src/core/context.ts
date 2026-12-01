@@ -434,10 +434,10 @@ function renderStructuredAndPrompt(
     finalUserText += `\n[Context Metadata: ${userMetadata.trim()}]`;
   }
 
-  const isToolContinuation =
-    !finalUserText && turns.length > 0 && turns[turns.length - 1]?.role === 'tool';
+  const hasTrailingUserContent = finalUserText.length > 0;
+  const isContinuationWithoutNewUser = !hasTrailingUserContent && turns.length > 0;
   const templateTurns = turns.map(formatTurnForTemplate);
-  const exactRenderedPrompt = isToolContinuation
+  const exactRenderedPrompt = isContinuationWithoutNewUser
     ? renderFullChatTemplate(
         templateType,
         systemText,
@@ -468,13 +468,14 @@ function renderStructuredAndPrompt(
       structuredMessages.push({ role: t.role, content: t.content });
     }
   }
-  if (!isToolContinuation) {
+  if (!isContinuationWithoutNewUser) {
     structuredMessages.push({ role: 'user', content: finalUserText });
   } else if (
     !structuredMessages.some(
       (m) =>
         m.role === 'user' &&
         typeof m.content === 'string' &&
+        m.content.trim().length > 0 &&
         !(m.content.trim().startsWith('<tool_response>') && m.content.trim().endsWith('</tool_response>')),
     )
   ) {

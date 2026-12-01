@@ -33,6 +33,7 @@ import {
 import {
   fetchLocalLmStudioModels,
   InferenceController,
+  stripFallbackToolCallMarkup,
   unloadLocalLmModels,
   type StreamStopReason,
 } from './core/inference';
@@ -124,7 +125,10 @@ import {
   LIST_FILES_TOOL_NAME,
   listProjectFilesApi,
   parseEditProjectFileArgs,
+  parseListFilesArgs,
+  parseReadFileLinesArgs,
   parseRunCheckArgs,
+  parseSearchInFilesArgs,
   parseWriteProjectFileArgs,
   previewProjectDiffApi,
   READ_FILE_LINES_TOOL_NAME,
@@ -514,17 +518,47 @@ export const App: React.FC = () => {
   const [sidebarLayout, setSidebarLayout] = useState<SidebarLayoutState>(() =>
     loadSidebarLayoutState(),
   );
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+  const [mobileDrawer, setMobileDrawer] = useState<'none' | 'left' | 'right'>('none');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => {
+      const next = window.innerWidth;
+      setViewportWidth(next);
+      if (next >= 900) {
+        setMobileDrawer('none');
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const isCompactViewport = viewportWidth < 900;
+  const effectiveLeftOpen = isCompactViewport ? mobileDrawer === 'left' : sidebarLayout.leftOpen;
+  const effectiveRightOpen = isCompactViewport ? mobileDrawer === 'right' : sidebarLayout.rightOpen;
+
   useEffect(() => {
     saveSidebarLayoutState(sidebarLayout);
   }, [sidebarLayout]);
 
   const handleToggleLeftSidebar = useCallback(() => {
+    if (isCompactViewport) {
+      setMobileDrawer((prev) => (prev === 'left' ? 'none' : 'left'));
+      return;
+    }
     setSidebarLayout((prev) => ({ ...prev, leftOpen: !prev.leftOpen }));
-  }, []);
+  }, [isCompactViewport]);
 
   const handleToggleRightSidebar = useCallback(() => {
+    if (isCompactViewport) {
+      setMobileDrawer((prev) => (prev === 'right' ? 'none' : 'right'));
+      return;
+    }
     setSidebarLayout((prev) => ({ ...prev, rightOpen: !prev.rightOpen }));
-  }, []);
+  }, [isCompactViewport]);
 
   const handleResizeLeftSidebar = useCallback((nextWidth: number) => {
     setSidebarLayout((prev) => ({
@@ -1721,7 +1755,12 @@ export const App: React.FC = () => {
             contextLength: stepInspection.budgetPartition.modelLimit,
             temperature: sessionKind === 'agent' ? agentProfile.toolTemperature : 0.7,
             topP: 0.9,
-            stopSequences: stopSequencesForTemplate(currentModel.chatTemplate),
+            // Let LM Studio apply the loaded model's native GGUF EOS/stop tokens rather than
+            // injecting a hardcoded ChatML stop list that mismatches Gemma/Llama/Mistral models.
+            stopSequences:
+              currentModel.backendType === 'lm_studio'
+                ? []
+                : stopSequencesForTemplate(currentModel.chatTemplate),
             lmStudioEndpoint: workspaceRef.current.settings.lmStudioEndpoint,
             selectedLmModel: workspaceRef.current.settings.selectedLmModel,
             reasoningEffort:
@@ -1878,11 +1917,12 @@ export const App: React.FC = () => {
 
     const maxToolRounds =
       sessionKind === 'agent' ? agentProfile.maxToolRounds : MAX_TOOL_ROUNDS;
-    const maxTotalSteps = maxToolRounds + MAX_AUTO_CONTINUATION_HOPS + 2;
+    const maxTotalSteps = maxToolRounds + MAX_AUTO_CONTINUATION_HOPS + 4;
+    let toolRoundsCompleted = 0;
     let didInjectFinalRoundWrapUp = false;
 
     for (let round = 0; round < maxTotalSteps; round++) {
-      const reachedToolRoundCap = round >= maxToolRounds - 1;
+      const reachedToolRoundCap = toolRoundsCompleted >= maxToolRounds;
       const isFinalTextRound = forceFinalTextRound || reachedToolRoundCap;
       if (
         reachedToolRoundCap &&
@@ -1936,10 +1976,10 @@ export const App: React.FC = () => {
 
       if (outcome.status === 'error') {
         // Automatic compatibility fallback: if the local model/Jinja template rejected the
-        // OpenAI `tools` payload, switch to XML `<tool_call>` prompt-based tools and retry seamlessly.
+        // OpenAI `tools` payload (on Round 1 OR Round 2+ when echoing role:"tool"), switch to
+        // XML `<tool_call>` prompt-based tools and retry seamlessly.
         if (
           !usePromptToolFallback &&
-          !isFinalTextRound &&
           selectedTools.length > 0 &&
           isToolPayloadRejectionError(outcome.message)
         ) {
@@ -2171,10 +2211,26 @@ export const App: React.FC = () => {
       }
 
       // Tool round succeeded — reset continuation step hints for subsequent response
+      toolRoundsCompleted += 1;
       currentStepOverlapPrefix = undefined;
       currentStepReasoningOverride = undefined;
 
-      // Discard any partial tool-preamble whitespace if nothing meaningful streamed, or let it finish naturally
+      // Strip any leaked raw fallback tool-call markup (fenced JSON / [TOOL_CALLS] / call:...)
+      // from the visible assistant bubble so users never see raw tool JSON in chat.
+      const activeToolNameSet = new Set(selectedTools.map((t) => t.function.name));
+      const cleanedStepRaw = stripFallbackToolCallMarkup(outcome.rawText, activeToolNameSet);
+      if (outcome.dedupedText && cleanedStepRaw !== outcome.rawText.trim()) {
+        pendingWordQueue = '';
+        accumulatedVisibleText = stripFallbackToolCallMarkup(
+          accumulatedVisibleText,
+          activeToolNameSet,
+        );
+        updateAssistantMessage((m) => ({
+          ...m,
+          content: stripFallbackToolCallMarkup(m.content, activeToolNameSet),
+        }));
+      }
+
       const roundToolCalls = outcome.toolCalls!;
       // Re-serialize tool_call arguments to guaranteed-valid JSON strings before echoing
       // back to LM Studio / llama.cpp on Round 2+ (prevents Jinja `fromjson` crashes).
@@ -2190,7 +2246,7 @@ export const App: React.FC = () => {
       inTurnToolTurns.push({
         id: `tool_req_${round}_${createUuid().slice(0, 6)}`,
         role: 'assistant',
-        content: outcome.rawText,
+        content: cleanedStepRaw,
         toolCalls: normalizedRoundToolCalls,
       });
 
@@ -2787,7 +2843,7 @@ export const App: React.FC = () => {
           const folderToolsActive =
             Boolean(projectCfg?.rootDir?.trim()) &&
             (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
-          const args = parseToolArgumentsJson(tc.function.arguments);
+          const parsedListArgs = parseListFilesArgs(tc.function.arguments);
           let toolJson: string;
           let toolFailed = false;
           if (!folderToolsActive || !projectCfg) {
@@ -2800,12 +2856,12 @@ export const App: React.FC = () => {
           } else {
             try {
               const requestedEntries =
-                typeof args?.max_entries === 'number' ? args.max_entries : agentProfile.maxListEntries;
+                parsedListArgs.maxEntries ?? agentProfile.maxListEntries;
               const res = await listProjectFilesApi({
                 rootDir: projectCfg.rootDir,
-                subdir: typeof args?.subdir === 'string' ? args.subdir : '',
+                subdir: parsedListArgs.subdir,
                 maxEntries: Math.min(requestedEntries, agentProfile.maxListEntries),
-                maxDepth: typeof args?.max_depth === 'number' ? args.max_depth : undefined,
+                maxDepth: parsedListArgs.maxDepth,
               });
               toolJson = JSON.stringify(res);
               if (res.ok && readSig) {
@@ -2848,13 +2904,8 @@ export const App: React.FC = () => {
           const folderToolsActive =
             Boolean(projectCfg?.rootDir?.trim()) &&
             (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
-          const args = parseToolArgumentsJson(tc.function.arguments);
-          const relPath =
-            typeof args?.path === 'string'
-              ? args.path
-              : typeof args?.filename === 'string'
-                ? args.filename
-                : '';
+          const parsedReadArgs = parseReadFileLinesArgs(tc.function.arguments);
+          const relPath = parsedReadArgs.path;
           let toolJson: string;
           let toolFailed = false;
           if (!folderToolsActive || !projectCfg) {
@@ -2869,8 +2920,8 @@ export const App: React.FC = () => {
               const res = await readProjectFileLinesApi({
                 rootDir: projectCfg.rootDir,
                 path: relPath,
-                startLine: typeof args?.start_line === 'number' ? args.start_line : 1,
-                endLine: typeof args?.end_line === 'number' ? args.end_line : undefined,
+                startLine: parsedReadArgs.startLine,
+                endLine: parsedReadArgs.endLine,
                 maxLines: agentProfile.maxReadLines,
               });
               toolJson = JSON.stringify(res);
@@ -2924,8 +2975,8 @@ export const App: React.FC = () => {
           const folderToolsActive =
             Boolean(projectCfg?.rootDir?.trim()) &&
             (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
-          const args = parseToolArgumentsJson(tc.function.arguments);
-          const query = typeof args?.query === 'string' ? args.query : '';
+          const parsedSearchArgs = parseSearchInFilesArgs(tc.function.arguments);
+          const query = parsedSearchArgs.query;
           let toolJson: string;
           let toolFailed = false;
           if (!folderToolsActive || !projectCfg) {
@@ -2938,15 +2989,13 @@ export const App: React.FC = () => {
           } else {
             try {
               const requestedMatches =
-                typeof args?.max_matches === 'number'
-                  ? args.max_matches
-                  : agentProfile.maxSearchMatches;
+                parsedSearchArgs.maxMatches ?? agentProfile.maxSearchMatches;
               const res = await searchInProjectFilesApi({
                 rootDir: projectCfg.rootDir,
                 query,
-                subdir: typeof args?.subdir === 'string' ? args.subdir : '',
-                filePattern: typeof args?.file_pattern === 'string' ? args.file_pattern : '',
-                caseSensitive: args?.case_sensitive === true,
+                subdir: parsedSearchArgs.subdir,
+                filePattern: parsedSearchArgs.filePattern,
+                caseSensitive: parsedSearchArgs.caseSensitive,
                 maxMatches: Math.min(requestedMatches, agentProfile.maxSearchMatches),
               });
               toolJson = JSON.stringify(res);
@@ -4151,24 +4200,53 @@ export const App: React.FC = () => {
   const backendLabel =
     activeModel?.backendType === 'lm_studio' ? 'LM Studio (Loopback)' : 'Offline Mock';
 
+  const compactLeftWidth = Math.min(sidebarLayout.leftWidth, Math.max(220, viewportWidth - 56));
+  const compactRightWidth = Math.min(sidebarLayout.rightWidth, Math.max(260, viewportWidth - 40));
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--lc-bg)] text-[var(--lc-ink)]">
-      {/* Left Navigation Sidebar */}
-      {sidebarLayout.leftOpen && (
-        <SidebarNav
-          currentTab={currentTab}
-          onSelectTab={handleSelectTab}
-          sessions={workspace.sessions}
-          activeSessionId={activeSession?.id ?? workspace.activeSessionId}
-          generatingSessionId={generatingSessionId}
-          onSelectSession={handleSelectSession}
-          onNewSession={handleNewSession}
-          onDeleteSession={handleDeleteSession}
-          username={workspace.settings.userProfile?.username}
-          totalLifetimeTokens={workspace.tokenUsage?.totalLifetimeTokens ?? 0}
-          width={sidebarLayout.leftWidth}
-          onResizeWidth={handleResizeLeftSidebar}
+    <div className="relative flex h-screen w-screen overflow-hidden bg-[var(--lc-bg)] text-[var(--lc-ink)]">
+      {/* Compact viewport drawer backdrop */}
+      {isCompactViewport && mobileDrawer !== 'none' && (
+        <div
+          aria-hidden="true"
+          onClick={() => setMobileDrawer('none')}
+          className="fixed inset-0 z-30 bg-black/40"
         />
+      )}
+
+      {/* Left Navigation Sidebar */}
+      {effectiveLeftOpen && (
+        <div
+          className={
+            isCompactViewport
+              ? 'fixed inset-y-0 left-0 z-40 flex h-full shadow-2xl'
+              : 'flex h-full shrink-0'
+          }
+        >
+          <SidebarNav
+            currentTab={currentTab}
+            onSelectTab={(tab) => {
+              handleSelectTab(tab);
+              if (isCompactViewport) setMobileDrawer('none');
+            }}
+            sessions={workspace.sessions}
+            activeSessionId={activeSession?.id ?? workspace.activeSessionId}
+            generatingSessionId={generatingSessionId}
+            onSelectSession={(sessionId) => {
+              handleSelectSession(sessionId);
+              if (isCompactViewport) setMobileDrawer('none');
+            }}
+            onNewSession={() => {
+              handleNewSession();
+              if (isCompactViewport) setMobileDrawer('none');
+            }}
+            onDeleteSession={handleDeleteSession}
+            username={workspace.settings.userProfile?.username}
+            totalLifetimeTokens={workspace.tokenUsage?.totalLifetimeTokens ?? 0}
+            width={isCompactViewport ? compactLeftWidth : sidebarLayout.leftWidth}
+            onResizeWidth={isCompactViewport ? undefined : handleResizeLeftSidebar}
+          />
+        </div>
       )}
 
       {/* Main Content Area + Dismissible System Banner */}
@@ -4203,7 +4281,11 @@ export const App: React.FC = () => {
                 onOpenFolderSidebar={() => {
                   setPreviewFile(null);
                   setRightSidebarTab('explorer');
-                  setSidebarLayout((prev) => ({ ...prev, rightOpen: true }));
+                  if (isCompactViewport) {
+                    setMobileDrawer('right');
+                  } else {
+                    setSidebarLayout((prev) => ({ ...prev, rightOpen: true }));
+                  }
                 }}
                 session={activeSession}
                 models={workspace.models}
@@ -4225,9 +4307,9 @@ export const App: React.FC = () => {
                 }}
                 backendLabel={backendLabel}
                 workerStatus={workerStatus}
-                leftSidebarOpen={sidebarLayout.leftOpen}
+                leftSidebarOpen={effectiveLeftOpen}
                 onToggleLeftSidebar={handleToggleLeftSidebar}
-                rightSidebarOpen={sidebarLayout.rightOpen}
+                rightSidebarOpen={effectiveRightOpen}
                 onToggleRightSidebar={handleToggleRightSidebar}
                 composerText={composerText}
                 onComposerTextChange={setComposerText}
@@ -4312,32 +4394,47 @@ export const App: React.FC = () => {
                     ? workspaceFileToArtifact(matchedWorkspaceFile)
                     : previewFile.file;
                   return (
-                    <FilePreviewPanel
-                      file={displayedPreviewFile}
-                      onClose={() => setPreviewFile(null)}
-                      isInWorkspaceFiles={
-                        Boolean(matchedWorkspaceFile) ||
-                        workspaceFilenames.has(displayedPreviewFile.filename.toLowerCase())
+                    <div
+                      className={
+                        isCompactViewport
+                          ? 'fixed inset-0 z-40 flex bg-[var(--lc-bg)]'
+                          : 'flex h-full shrink-0'
                       }
-                      isLockedInWorkspace={matchedWorkspaceFile?.lockedByUser ?? false}
-                      onToggleWorkspaceLock={
-                        matchedWorkspaceFile
-                          ? () =>
-                              handleToggleWorkspaceFileLock(
-                                matchedWorkspaceFile.id,
-                                !matchedWorkspaceFile.lockedByUser,
-                              )
-                          : undefined
-                      }
-                      onSaveToWorkspaceFiles={
-                        !matchedWorkspaceFile
-                          ? () => handleSaveArtifactToWorkspaceFiles(displayedPreviewFile)
-                          : undefined
-                      }
-                    />
+                    >
+                      <FilePreviewPanel
+                        file={displayedPreviewFile}
+                        onClose={() => setPreviewFile(null)}
+                        isInWorkspaceFiles={
+                          Boolean(matchedWorkspaceFile) ||
+                          workspaceFilenames.has(displayedPreviewFile.filename.toLowerCase())
+                        }
+                        isLockedInWorkspace={matchedWorkspaceFile?.lockedByUser ?? false}
+                        onToggleWorkspaceLock={
+                          matchedWorkspaceFile
+                            ? () =>
+                                handleToggleWorkspaceFileLock(
+                                  matchedWorkspaceFile.id,
+                                  !matchedWorkspaceFile.lockedByUser,
+                                )
+                            : undefined
+                        }
+                        onSaveToWorkspaceFiles={
+                          !matchedWorkspaceFile
+                            ? () => handleSaveArtifactToWorkspaceFiles(displayedPreviewFile)
+                            : undefined
+                        }
+                      />
+                    </div>
                   );
                 })()
-              ) : sidebarLayout.rightOpen ? (
+              ) : effectiveRightOpen ? (
+                <div
+                  className={
+                    isCompactViewport
+                      ? 'fixed inset-y-0 right-0 z-40 flex h-full shadow-2xl'
+                      : 'flex h-full shrink-0'
+                  }
+                >
                 <RightSidebarPanel
                   mode={currentTab === 'agent' ? 'agent' : 'chat'}
                   activeTab={rightSidebarTab}
@@ -4413,9 +4510,10 @@ export const App: React.FC = () => {
                     })
                   }
                   onOpenFileSettings={() => setCurrentTab('settings')}
-                  width={sidebarLayout.rightWidth}
-                  onResizeWidth={handleResizeRightSidebar}
+                  width={isCompactViewport ? compactRightWidth : sidebarLayout.rightWidth}
+                  onResizeWidth={isCompactViewport ? undefined : handleResizeRightSidebar}
                 />
+                </div>
               ) : null}
             </>
           )}
@@ -4427,7 +4525,7 @@ export const App: React.FC = () => {
               workerStatus={workerStatus}
               globalContextOverride={workspace.settings.contextLimitOverride}
               lmStudioEndpoint={workspace.settings.lmStudioEndpoint}
-              leftSidebarOpen={sidebarLayout.leftOpen}
+              leftSidebarOpen={effectiveLeftOpen}
               onToggleLeftSidebar={handleToggleLeftSidebar}
               onSelectActiveModel={handleSelectActiveModel}
               onLoadModel={handleLoadModel}
@@ -4473,7 +4571,7 @@ export const App: React.FC = () => {
                 ),
               )}
               requestedFilter={requestedMemoryFilter}
-              leftSidebarOpen={sidebarLayout.leftOpen}
+              leftSidebarOpen={effectiveLeftOpen}
               onToggleLeftSidebar={handleToggleLeftSidebar}
               onGenerateSessionSummary={() => {
                 handleGenerateSessionSummary();
@@ -4490,7 +4588,7 @@ export const App: React.FC = () => {
               activeModel={activeModel}
               diagnosticEntries={diagnosticEntries}
               isTestingConnection={isTestingConnection}
-              leftSidebarOpen={sidebarLayout.leftOpen}
+              leftSidebarOpen={effectiveLeftOpen}
               onToggleLeftSidebar={handleToggleLeftSidebar}
               onUpdateSettings={(patch) => {
                 setLastTurnInspection(null);
@@ -4519,7 +4617,7 @@ export const App: React.FC = () => {
                 }
               }
               tokenUsage={workspace.tokenUsage ?? createEmptyTokenUsage()}
-              leftSidebarOpen={sidebarLayout.leftOpen}
+              leftSidebarOpen={effectiveLeftOpen}
               onToggleLeftSidebar={handleToggleLeftSidebar}
               onUpdateProfile={(patch) => {
                 setLastTurnInspection(null);

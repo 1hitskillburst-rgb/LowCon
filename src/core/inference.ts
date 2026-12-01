@@ -146,11 +146,14 @@ export function parseSseLine(line: string): ParsedSseResult | null {
   }
 
   const data = trimmed.slice(5).trim();
+  if (!data) {
+    return null;
+  }
   if (data === '[DONE]') {
     return { stopReason: 'done' };
   }
 
-  const parsed = JSON.parse(data) as {
+  let parsed: {
     error?: string | { message?: string };
     usage?: { completion_tokens?: number };
     timings?: { predicted_n?: number };
@@ -172,6 +175,15 @@ export function parseSseLine(line: string): ParsedSseResult | null {
       finish_reason?: string | null;
     }>;
   };
+  try {
+    parsed = JSON.parse(data) as typeof parsed;
+  } catch {
+    // Tolerate malformed/partial SSE JSON lines instead of crashing the entire generation turn
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return null;
+  }
 
   if (parsed.error) {
     const errorMsg =
@@ -502,10 +514,98 @@ function parseTagToolCallPayloads(rawPayload: string, startIndex: number): ToolC
   return single ? [single] : [];
 }
 
+function parseGemmaCallBlocks(text: string, baseIdx: number): ToolCallRecord[] {
+  const out: ToolCallRecord[] = [];
+  // Matches Gemma 3/4 style: <|call:tool_name{key:<|"|>val<|"|>}<|> or call:tool_name{...}
+  const regex = /(?:<\|)?call:([a-zA-Z0-9_.-]+)\s*(\{[\s\S]*?\})(?:\s*<\|>|\s*\|>)?/g;
+  for (const match of text.matchAll(regex)) {
+    const name = match[1]?.trim();
+    const rawObj = match[2]?.trim();
+    if (!name || !rawObj) continue;
+    // Convert Gemma <|"|> quote markers and unquoted keys to valid JSON
+    const normalized = rawObj
+      .replace(/<\|"\|>/g, '"')
+      .replace(/([{,]\s*)([a-zA-Z_][a-zA-Z0-9_-]*)(\s*:)/g, '$1"$2"$3');
+    const parsedArgs = parseToolArgumentsJson(normalized);
+    if (parsedArgs !== null) {
+      out.push({
+        id: `call_gemma_${baseIdx + out.length}_${Date.now().toString(36)}`,
+        type: 'function',
+        function: {
+          name,
+          arguments: JSON.stringify(parsedArgs),
+        },
+      });
+    }
+  }
+  return out;
+}
+
+function parseDeepSeekToolBlocks(text: string, baseIdx: number): ToolCallRecord[] {
+  const out: ToolCallRecord[] = [];
+  const regex =
+    /<[｜|]tool[▁_]call[▁_]begin[｜|]>[\s\S]*?<[｜|]tool[▁_]sep[｜|]>\s*([a-zA-Z0-9_.-]+)\s*(?:```(?:json)?\s*)?([\s\S]*?)(?:\s*```)?\s*<[｜|]tool[▁_]call[▁_]end[｜|]>/gi;
+  for (const match of text.matchAll(regex)) {
+    const name = match[1]?.trim();
+    const rawArgs = match[2]?.trim() || '{}';
+    if (!name) continue;
+    const parsedArgs = parseToolArgumentsJson(rawArgs) ?? {};
+    out.push({
+      id: `call_ds_${baseIdx + out.length}_${Date.now().toString(36)}`,
+      type: 'function',
+      function: {
+        name,
+        arguments: JSON.stringify(parsedArgs),
+      },
+    });
+  }
+  return out;
+}
+
+/**
+ * Strips raw fallback tool-call markup from visible assistant text when a round's
+ * tool calls were extracted from plain text (preventing raw JSON/XML from showing in chat).
+ */
+export function stripFallbackToolCallMarkup(
+  text: string,
+  activeToolNames?: Set<string>,
+): string {
+  if (!text) return '';
+  let cleaned = text
+    .replace(/<(?:tool_call|function_call)>[\s\S]*?(?:<\/(?:tool_call|function_call)>|$)/gi, '')
+    .replace(/<function=[a-zA-Z0-9_.-]+\s*>[\s\S]*?(?:<\/function>|$)/gi, '')
+    .replace(/\[TOOL_CALLS\][\s\S]*$/i, '')
+    .replace(/<\|python_tag\|>[\s\S]*$/i, '')
+    .replace(/<[｜|]tool[▁_]call[▁_]begin[｜|]>[\s\S]*?<[｜|]tool[▁_]call[▁_]end[｜|]>/gi, '')
+    .replace(/(?:<\|)?call:[a-zA-Z0-9_.-]+\s*\{[\s\S]*?\}(?:\s*<\|>|\s*\|>)?/g, '');
+
+  // Strip fenced JSON code blocks that represent recognized tool calls
+  cleaned = cleaned.replace(/```(?:json)?\s*([\s\S]*?)```/gi, (full, body: string) => {
+    const calls = parseTagToolCallPayloads(body.trim(), 0).filter((c) =>
+      isRecognizedToolName(c.function.name, activeToolNames),
+    );
+    return calls.length > 0 ? '' : full;
+  });
+
+  const trimmed = cleaned.trim();
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    const bare = parseTagToolCallPayloads(trimmed, 0).filter((c) =>
+      isRecognizedToolName(c.function.name, activeToolNames),
+    );
+    if (bare.length > 0) return '';
+  }
+
+  return cleaned.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 /**
  * Extracts fallback tool calls emitted as plain text by local models that do not
  * emit native OpenAI `delta.tool_calls` (Mistral `[TOOL_CALLS]`, XML `<function=...>`,
- * fenced JSON, or bare JSON objects/arrays).
+ * Llama `<|python_tag|>`, Gemma `call:name{...}`, DeepSeek tool markers, unclosed
+ * `<tool_call>`, prose + fenced JSON, or bare JSON objects/arrays).
  */
 export function extractFallbackToolCallsFromText(
   visibleText: string,
@@ -529,12 +629,47 @@ export function extractFallbackToolCallsFromText(
     if (out.length > 0) return out;
   }
 
+  // 0b. Unclosed <tool_call> or <function_call> when model hit EOS before closing tag
+  const unclosedTagMatch = /<(?:tool_call|function_call)>([\s\S]+)$/i.exec(trimmed);
+  if (unclosedTagMatch) {
+    const parsed = parseTagToolCallPayloads(unclosedTagMatch[1], 0).filter((c) =>
+      isRecognizedToolName(c.function.name, activeToolNames),
+    );
+    if (parsed.length > 0) return parsed;
+  }
+
   // 1. Standalone Qwen3-Coder / Llama XML <function=name><parameter=k>v</parameter></function>
   if (/<function=[a-zA-Z0-9_.-]+\s*>/i.test(trimmed)) {
     const xmlCalls = parseXmlFunctionCalls(trimmed, 0).filter((c) =>
       isRecognizedToolName(c.function.name, activeToolNames),
     );
     if (xmlCalls.length > 0) return xmlCalls;
+  }
+
+  // 1b. DeepSeek <｜tool▁call▁begin｜> ... <｜tool▁call▁end｜>
+  if (/tool[▁_]call[▁_]begin/i.test(trimmed)) {
+    const dsCalls = parseDeepSeekToolBlocks(trimmed, 0).filter((c) =>
+      isRecognizedToolName(c.function.name, activeToolNames),
+    );
+    if (dsCalls.length > 0) return dsCalls;
+  }
+
+  // 1c. Llama 3.1/3.2 `<|python_tag|> {...}`
+  const pyTagIdx = trimmed.indexOf('<|python_tag|>');
+  if (pyTagIdx !== -1) {
+    const afterPy = trimmed.slice(pyTagIdx + '<|python_tag|>'.length).trim();
+    const pyCalls = parseTagToolCallPayloads(afterPy, 0).filter((c) =>
+      isRecognizedToolName(c.function.name, activeToolNames),
+    );
+    if (pyCalls.length > 0) return pyCalls;
+  }
+
+  // 1d. Gemma 3/4 `<|call:tool_name{...}|>` or `call:tool_name{...}`
+  if (/(?:<\|)?call:[a-zA-Z0-9_.-]+\s*\{/.test(trimmed)) {
+    const gemmaCalls = parseGemmaCallBlocks(trimmed, 0).filter((c) =>
+      isRecognizedToolName(c.function.name, activeToolNames),
+    );
+    if (gemmaCalls.length > 0) return gemmaCalls;
   }
 
   // 2. Mistral `[TOOL_CALLS] [...]` or `[TOOL_CALLS] {...}`
@@ -547,7 +682,26 @@ export function extractFallbackToolCallsFromText(
     if (mistralCalls.length > 0) return mistralCalls;
   }
 
-  // 3. Bare or fenced JSON object / array matching known/active tool names
+  // 3. Fenced JSON blocks embedded inside prose (strictly gated by recognized tool names)
+  const fencedMatches = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  if (fencedMatches.length > 0) {
+    const out: ToolCallRecord[] = [];
+    for (const m of fencedMatches) {
+      const candidate = (m[1] ?? '').trim();
+      if (
+        (candidate.startsWith('{') && candidate.endsWith('}')) ||
+        (candidate.startsWith('[') && candidate.endsWith(']'))
+      ) {
+        const parsed = parseTagToolCallPayloads(candidate, out.length).filter((c) =>
+          isRecognizedToolName(c.function.name, activeToolNames),
+        );
+        out.push(...parsed);
+      }
+    }
+    if (out.length > 0) return out;
+  }
+
+  // 4. Bare or fully-fenced JSON object / array matching known/active tool names
   const unfenced = trimmed
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
@@ -582,13 +736,16 @@ export async function consumeSseStream(
   let streamedDeltas = 0;
   let latestUsageTokens: number | undefined;
   let stopReason: StreamStopReason = 'done';
+  let sawFinishReason = false;
   const activeToolSet =
     activeToolNames && activeToolNames.length > 0 ? new Set(activeToolNames) : undefined;
 
   let emittedThinkingInChunk = false;
   let emittedContentInChunk = false;
 
-  const nativeToolCalls = new Map<number, ToolCallRecord>();
+  const nativeToolCallSlots: ToolCallRecord[] = [];
+  const toolIndexToSlot = new Map<number, number>();
+  const toolIdToSlot = new Map<string, number>();
   const notifiedToolNames = new Set<string>();
   const tagToolCalls: ToolCallRecord[] = [];
   let activeTagToolBuffer = '';
@@ -668,14 +825,39 @@ export async function consumeSseStream(
 
   const mergeToolCallChunks = (chunks: DeltaToolCallChunk[]) => {
     for (const chunk of chunks) {
-      const existing = nativeToolCalls.get(chunk.index) ?? {
-        id: chunk.id || `call_${chunk.index}_${Date.now().toString(36)}`,
-        type: 'function' as const,
-        function: { name: '', arguments: '' },
-      };
-      if (chunk.id) existing.id = chunk.id;
+      let slotIdx: number | undefined;
+      const incomingId = typeof chunk.id === 'string' && chunk.id.trim() ? chunk.id.trim() : '';
+
+      if (incomingId && toolIdToSlot.has(incomingId)) {
+        slotIdx = toolIdToSlot.get(incomingId);
+      } else if (incomingId) {
+        // New explicit tool call ID — allocate a distinct slot even if llama.cpp reused index 0!
+        slotIdx = nativeToolCallSlots.length;
+        nativeToolCallSlots.push({
+          id: incomingId,
+          type: 'function',
+          function: { name: '', arguments: '' },
+        });
+        toolIdToSlot.set(incomingId, slotIdx);
+        toolIndexToSlot.set(chunk.index, slotIdx);
+      } else if (toolIndexToSlot.has(chunk.index)) {
+        slotIdx = toolIndexToSlot.get(chunk.index);
+      } else {
+        slotIdx = nativeToolCallSlots.length;
+        nativeToolCallSlots.push({
+          id: `call_${slotIdx}_${Date.now().toString(36)}`,
+          type: 'function',
+          function: { name: '', arguments: '' },
+        });
+        toolIndexToSlot.set(chunk.index, slotIdx);
+      }
+
+      const existing = nativeToolCallSlots[slotIdx!];
       if (chunk.function?.name) {
-        existing.function.name += chunk.function.name;
+        // Guard against llama.cpp / LM Studio resending the complete function name on subsequent chunks
+        if (existing.function.name !== chunk.function.name) {
+          existing.function.name += chunk.function.name;
+        }
         const cleanName = existing.function.name.trim();
         if (cleanName && !notifiedToolNames.has(cleanName)) {
           notifiedToolNames.add(cleanName);
@@ -683,9 +865,19 @@ export async function consumeSseStream(
         }
       }
       if (chunk.function?.arguments) {
-        existing.function.arguments += chunk.function.arguments;
+        // Guard against duplicate full-JSON resend
+        const trimmedIncoming = chunk.function.arguments.trim();
+        if (
+          !(
+            existing.function.arguments.trim().length > 0 &&
+            trimmedIncoming === existing.function.arguments.trim() &&
+            trimmedIncoming.startsWith('{') &&
+            trimmedIncoming.endsWith('}')
+          )
+        ) {
+          existing.function.arguments += chunk.function.arguments;
+        }
       }
-      nativeToolCalls.set(chunk.index, existing);
     }
   };
 
@@ -693,9 +885,20 @@ export async function consumeSseStream(
     thinkSplitter.flush();
     toolTagSplitter.flush();
     fnTagSplitter.flush();
-    const collectedNative = [...nativeToolCalls.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([, call]) => ({
+    // Handle unclosed <tool_call> or <function_call> buffer if model hit EOS before closing tag
+    if (activeTagToolBuffer.trim()) {
+      const payload = activeTagToolBuffer;
+      activeTagToolBuffer = '';
+      recordParsedTagTool(payload);
+    }
+    if (activeFnTagBuffer.trim()) {
+      const payload = activeFnTagBuffer;
+      activeFnTagBuffer = '';
+      recordParsedTagTool(payload);
+    }
+
+    const collectedNative = nativeToolCallSlots
+      .map((call) => ({
         ...call,
         function: {
           name: call.function.name.trim(),
@@ -706,7 +909,7 @@ export async function consumeSseStream(
     let collectedTools = collectedNative.length > 0 ? collectedNative : tagToolCalls;
 
     // Fallback: some local models emit Mistral [TOOL_CALLS], XML <function=...>,
-    // or standalone JSON tool calls without <tool_call> tags
+    // Gemma call:name{...}, Llama <|python_tag|>, prose + fenced JSON, or bare JSON tool calls
     if (collectedTools.length === 0 && accumulatedVisibleText.trim()) {
       const fallbackCalls = extractFallbackToolCallsFromText(
         accumulatedVisibleText,
@@ -778,10 +981,21 @@ export async function consumeSseStream(
         });
       }
 
-      if (parsed.stopReason) {
-        stopReason = parsed.stopReason;
+      const trimmedLine = line.trim();
+      const isDoneMarker =
+        trimmedLine.startsWith('data:') && trimmedLine.slice(5).trim() === '[DONE]';
+
+      if (isDoneMarker) {
+        if (!sawFinishReason) {
+          stopReason = 'done';
+        }
         finalizeAndComplete();
         return 'done';
+      }
+
+      if (parsed.stopReason) {
+        stopReason = parsed.stopReason;
+        sawFinishReason = true;
       }
     }
     return null;
@@ -1986,12 +2200,15 @@ export class InferenceController {
 
     const activeModel = this.loadedModel;
     const contextLimit = activeModel.contextOverride ?? activeModel.contextLimit;
+    const renderedTokens = estimateTokensConservative(params.exactRenderedPrompt);
     const toolsTokens =
       params.tools && params.tools.length > 0
         ? estimateTokensConservative(JSON.stringify(params.tools))
         : 0;
-    const promptTokens = estimateTokensConservative(params.exactRenderedPrompt) + toolsTokens;
-    if (promptTokens > contextLimit) {
+    const promptTokens = renderedTokens + toolsTokens;
+    const effectiveMaxAllowed =
+      params.tools && params.tools.length > 0 ? Math.ceil(contextLimit * 1.15) : contextLimit;
+    if (renderedTokens > contextLimit || promptTokens > effectiveMaxAllowed) {
       const msg = `Prompt token estimate (${promptTokens}) exceeds loaded model context limit (${contextLimit}).`;
       this.logger.error('worker', msg);
       callbacks.onError(msg);

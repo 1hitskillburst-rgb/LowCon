@@ -604,8 +604,16 @@ async function handleChatProxy(req, res) {
     }
     const toolChoice = tools && tools.length > 0 ? validateToolChoice(body.tool_choice) : undefined;
 
-    const dispatchUpstream = (requestModel) => {
-      const safeMessages = lmStudioContext.ensureUserQueryInMessages(messages);
+    const stop = Array.isArray(body.stop)
+      ? body.stop.filter((s) => typeof s === 'string' && s.length > 0).slice(0, 8)
+      : undefined;
+
+    const dispatchUpstream = (requestModel, overrides = {}) => {
+      const hasTools = Boolean(tools && tools.length > 0);
+      const safeMessages = lmStudioContext.sanitizeMessagesForUpstream(messages, { hasTools });
+      const effStop = !overrides.omitStop && stop && stop.length > 0 ? stop : undefined;
+      const effReasoningEffort = !overrides.omitReasoningEffort ? reasoningEffort : undefined;
+      const effToolChoice = !overrides.omitToolChoice ? toolChoice : undefined;
       return fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -625,12 +633,10 @@ async function handleChatProxy(req, res) {
               ? Math.min(131072, Math.max(16, Math.floor(body.max_tokens)))
               : 512,
           stream,
-          stop: Array.isArray(body.stop)
-            ? body.stop.filter((s) => typeof s === 'string' && s.length > 0).slice(0, 8)
-            : undefined,
-          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-          ...(tools && tools.length > 0 ? { tools } : {}),
-          ...(toolChoice !== undefined ? { tool_choice: toolChoice } : {}),
+          ...(effStop ? { stop: effStop } : {}),
+          ...(effReasoningEffort ? { reasoning_effort: effReasoningEffort } : {}),
+          ...(hasTools ? { tools } : {}),
+          ...(effToolChoice !== undefined ? { tool_choice: effToolChoice } : {}),
         }),
         signal: controller.signal,
         redirect: 'error',
@@ -661,6 +667,29 @@ async function handleChatProxy(req, res) {
           }
         } else if (!retryEnsure.ok) {
           reloadErrMsg = retryEnsure.error;
+        }
+      }
+
+      if (
+        (!upstream.ok || !upstream.body) &&
+        (upstream.status === 400 || upstream.status === 422) &&
+        !lmStudioContext.parseExceedContextError(text).isContextError
+      ) {
+        const lowerErr = text.toLowerCase();
+        const hasOptionalExt = Boolean(reasoningEffort || (stop && stop.length > 0) || toolChoice !== undefined);
+        const mentionsOptionalParam =
+          /reasoning[_ -]?effort|tool_choice|\bstop\b|extra_forbidden|unrecognized|unknown field|invalid value|unexpected keyword/i.test(
+            lowerErr,
+          );
+        if (hasOptionalExt && (mentionsOptionalParam || upstream.status === 422)) {
+          upstream = await dispatchUpstream(effectiveModel, {
+            omitReasoningEffort: true,
+            omitStop: true,
+            omitToolChoice: /tool_choice/i.test(lowerErr) || upstream.status === 422,
+          });
+          if (!upstream.ok || !upstream.body) {
+            text = await upstream.text().catch(() => '');
+          }
         }
       }
 

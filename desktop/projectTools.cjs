@@ -97,8 +97,31 @@ function resolveScopedPath(realRoot, rawRelativePath, options = {}) {
   }
 
   let candidate;
+  const isWindowsDrive = /^[a-zA-Z]:[\\/]/.test(input);
+  const sensitiveAbsPrefix =
+    /^\/(?:etc|proc|sys|dev|var|usr|bin|sbin|root|home|Users|tmp|Windows|Program Files)(?:\/|$)/i;
   if (path.isAbsolute(input)) {
-    candidate = path.resolve(input);
+    const directAbs = path.resolve(input);
+    if (isInsideRoot(realRoot, directAbs)) {
+      candidate = directAbs;
+    } else if ((input === '/' || input === '\\') && allowRootSelf) {
+      candidate = realRoot;
+    } else if (
+      !isWindowsDrive &&
+      !input.includes('..') &&
+      !sensitiveAbsPrefix.test(input.replace(/\\/g, '/'))
+    ) {
+      // Models frequently prefix project-relative paths with a leading "/" (e.g. "/src/App.tsx")
+      const stripped = input.replace(/^[/\\]+/, '');
+      const relCandidate = stripped ? path.resolve(realRoot, stripped) : realRoot;
+      if (isInsideRoot(realRoot, relCandidate) && (forWrite || fs.existsSync(relCandidate))) {
+        candidate = relCandidate;
+      } else {
+        candidate = directAbs;
+      }
+    } else {
+      candidate = directAbs;
+    }
   } else {
     candidate = path.resolve(realRoot, input);
   }
@@ -649,9 +672,64 @@ function applySingleTextEdit(content, edit, fileLabel) {
   }
 
   if (firstIdx === -1) {
+    // Safe fallback: unique line-trimmed block match when indentation/trailing spaces differ slightly
+    const fileLines = normalizedContent.split('\n');
+    const needleLines = needle.split('\n');
+    const needleTrimmed = needleLines.map((l) => l.trim());
+    const hasNonEmptyNeedleLine = needleTrimmed.some((l) => l.length > 0);
+    if (hasNonEmptyNeedleLine && needleLines.length <= fileLines.length) {
+      const matchedStarts = [];
+      for (let i = 0; i <= fileLines.length - needleLines.length; i++) {
+        let allMatch = true;
+        for (let j = 0; j < needleLines.length; j++) {
+          if (fileLines[i + j].trim() !== needleTrimmed[j]) {
+            allMatch = false;
+            break;
+          }
+        }
+        if (allMatch) matchedStarts.push(i);
+      }
+      if (matchedStarts.length === 1) {
+        const startIdx = matchedStarts[0];
+        const replLines = replacement.split('\n');
+        const nextLines = [
+          ...fileLines.slice(0, startIdx),
+          ...replLines,
+          ...fileLines.slice(startIdx + needleLines.length),
+        ];
+        const updated = nextLines.join('\n');
+        return {
+          ok: true,
+          content: eol === '\r\n' ? updated.replace(/\n/g, '\r\n') : updated,
+          occurrences: 1,
+        };
+      }
+    }
+
+    // Provide closest matching line hint to help the model recover immediately on the next round
+    let bestLineNum = 0;
+    let bestScore = 0;
+    const anchor = needleTrimmed.find((l) => l.length >= 4) || needleTrimmed[0] || '';
+    if (anchor) {
+      const anchorLower = anchor.toLowerCase();
+      for (let i = 0; i < fileLines.length; i++) {
+        const lineLower = fileLines[i].trim().toLowerCase();
+        if (!lineLower) continue;
+        if (lineLower.includes(anchorLower) || anchorLower.includes(lineLower)) {
+          const score = Math.min(lineLower.length, anchorLower.length);
+          if (score > bestScore) {
+            bestScore = score;
+            bestLineNum = i + 1;
+          }
+        }
+      }
+    }
+    const hint = bestLineNum
+      ? ` Closest matching line is around line ${bestLineNum}.`
+      : '';
     return {
       ok: false,
-      error: `Could not find exact "old_text" in '${fileLabel}'. Call read_file_lines around the target section and retry with verbatim text or start_line/end_line.`,
+      error: `Could not find exact "old_text" in '${fileLabel}'.${hint} Call read_file_lines around the target section and retry with verbatim text or start_line/end_line.`,
     };
   }
 

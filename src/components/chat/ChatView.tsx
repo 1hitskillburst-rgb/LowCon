@@ -611,7 +611,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-bg)] text-[var(--lc-ink)]">
       {/* Top Header Bar */}
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--lc-line)] bg-[var(--lc-bg)] px-7 py-3">
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--lc-line)] bg-[var(--lc-bg)] px-4 py-3 sm:gap-3 sm:px-7">
         <div className="flex items-center gap-2 text-[13px]">
           <div className="flex items-center">
             <span className="text-[var(--lc-mute)]">Workspace /</span>
@@ -666,7 +666,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       >
         <div className={`mx-auto w-full ${widthLayout.innerMax}`}>
           {/* Session Title Header */}
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
             <div className="min-w-0 flex-1">
               <h1 className="text-[24px] leading-snug font-bold tracking-tight text-[var(--lc-ink)]">
                 {session.title}
@@ -887,7 +887,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 ))}
                               </div>
                             )}
-                            <div className="whitespace-pre-wrap">{displayPromptText}</div>
+                            <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{displayPromptText}</div>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 pl-4">
@@ -969,7 +969,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                         {hasVisibleContent ? (
                           msg.isError ? (
-                            <div className="rounded-[6px] border border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap text-[var(--lc-danger)]">
+                            <div className="rounded-[6px] border border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[var(--lc-danger)]">
                               {msg.content}
                             </div>
                           ) : (
@@ -1411,7 +1411,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className="w-full resize-none border-0 bg-transparent text-[14.5px] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none"
           />
 
-          <div className="mt-2 flex items-center justify-between gap-2">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <input
                 ref={fileInputRef}
@@ -1440,7 +1440,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
                 >
                   <ModelOriginIcon origin={activeModelOrigin} size={14} />
-                  <span className="max-w-[180px] truncate">{activeModelDisplayName}</span>
+                  <span className="max-w-[130px] truncate sm:max-w-[180px]">{activeModelDisplayName}</span>
                   <span className="text-[var(--lc-surf-mute)]">{activeEffortLabel}</span>
                   <ChevronDown className="h-3 w-3 text-[var(--lc-surf-mute)]" />
                 </button>
