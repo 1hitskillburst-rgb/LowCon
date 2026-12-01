@@ -635,11 +635,13 @@ test('HTTP integration: /api/local-llm/chat syncs LM Studio context_length and r
   }
 });
 
-test('lmStudioContext VRAM fit helpers detect GPU overflow and compute bounded stall timeouts', async () => {
+test('lmStudioContext VRAM fit helpers detect GPU overflow, select GPU-safe context cap, and compute bounded stall timeouts', async () => {
   const {
     parseLmsEstimateOutput,
     assessVramFitForLoad,
     computeFirstChunkTimeoutMs,
+    estimateMinRequiredContextTokens,
+    selectGpuSafeContextPlan,
   } = (await import('../desktop/lmStudioContext.cjs')) as {
     parseLmsEstimateOutput: (text: string) => number | null;
     assessVramFitForLoad: (params: {
@@ -653,6 +655,19 @@ test('lmStudioContext VRAM fit helpers detect GPU overflow and compute bounded s
       messages: Array<{ role: string; content: string | null }>,
       tools?: unknown[],
     ) => number;
+    estimateMinRequiredContextTokens: (
+      messages: Array<{ role: string; content: string | null }>,
+      tools?: unknown[],
+    ) => number;
+    selectGpuSafeContextPlan: (params: {
+      desiredContextLength: number;
+      minRequiredContextLength?: number;
+      availableVramBytes?: number | null;
+      baseCtx?: number;
+      estimateAtBase?: number | null;
+      desiredEstimateBytes?: number | null;
+      modelSizeBytes?: number | null;
+    }) => { contextLength: number; offloadKvGpu: boolean; reason?: string };
   };
 
   const giB = 1024 ** 3;
@@ -660,7 +675,7 @@ test('lmStudioContext VRAM fit helpers detect GPU overflow and compute bounded s
   assert.equal(parseLmsEstimateOutput('Estimated GPU Memory: 512 MiB'), 512 * 1024 ** 2);
   assert.equal(parseLmsEstimateOutput('no memory info'), null);
 
-  // 27B at 64K (13.36 GiB) on 12 GiB GPU (10.7 GiB free) -> must disable GPU KV offload
+  // 27B at 64K (13.36 GiB) on 12 GiB GPU (10.7 GiB free) -> overflows at 64K
   const overflow = assessVramFitForLoad({
     modelSizeBytes: 8.6 * giB,
     loadedInstancesCount: 0,
@@ -671,7 +686,33 @@ test('lmStudioContext VRAM fit helpers detect GPU overflow and compute bounded s
   assert.equal(overflow.shouldDisableGpuKvOffload, true);
   assert.ok(overflow.reason);
 
-  // 9B at 64K (10.04 GiB) on 12 GiB GPU (10.7 GiB free) -> fits with GPU KV offload
+  // Normal-sized prompt on 27B at 64K cap selects 16,384 GPU-resident context (preserves full GPU tok/s!)
+  const gpuFitPlan = selectGpuSafeContextPlan({
+    desiredContextLength: 65536,
+    minRequiredContextLength: estimateMinRequiredContextTokens([{ role: 'user', content: 'Say hi' }]),
+    availableVramBytes: 10.56 * giB,
+    baseCtx: 8192,
+    estimateAtBase: 9.43 * giB,
+    desiredEstimateBytes: 13.36 * giB,
+    modelSizeBytes: 8.6 * giB,
+  });
+  assert.equal(gpuFitPlan.offloadKvGpu, true);
+  assert.equal(gpuFitPlan.contextLength, 16384);
+
+  // Huge prompt exceeding 16,384 falls back to 64K with CPU KV offload so prompt still succeeds
+  const cpuFallbackPlan = selectGpuSafeContextPlan({
+    desiredContextLength: 65536,
+    minRequiredContextLength: 32000,
+    availableVramBytes: 10.56 * giB,
+    baseCtx: 8192,
+    estimateAtBase: 9.43 * giB,
+    desiredEstimateBytes: 13.36 * giB,
+    modelSizeBytes: 8.6 * giB,
+  });
+  assert.equal(cpuFallbackPlan.offloadKvGpu, false);
+  assert.equal(cpuFallbackPlan.contextLength, 65536);
+
+  // 9B at 64K (10.04 GiB) on 12 GiB GPU (10.7 GiB free) -> fits full 64K with GPU KV offload
   const fits = assessVramFitForLoad({
     modelSizeBytes: 6.1 * giB,
     loadedInstancesCount: 0,

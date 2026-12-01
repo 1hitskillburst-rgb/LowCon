@@ -13,6 +13,10 @@ const lmStudioContext = require('../desktop/lmStudioContext.cjs') as {
     messages: SanitizedChatMessage[],
     tools?: SanitizedToolDefinition[],
   ) => number;
+  estimateMinRequiredContextTokens: (
+    messages: SanitizedChatMessage[],
+    tools?: SanitizedToolDefinition[],
+  ) => number;
   inspectLmStudioModelContext: (
     origin: string,
     requestedModel: string,
@@ -26,6 +30,7 @@ const lmStudioContext = require('../desktop/lmStudioContext.cjs') as {
     origin: string;
     model: string;
     targetContextLength: number;
+    minRequiredContextLength?: number;
     forceReload?: boolean;
     forceCpuKv?: boolean;
     signal?: AbortSignal;
@@ -698,6 +703,10 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
 
       const base = normalizeLocalEndpoint(endpoint);
       const origin = new URL(base).origin;
+      const minRequiredContextLength = lmStudioContext.estimateMinRequiredContextTokens(
+        messages,
+        tools,
+      );
       let effectiveModel = model;
       let loadedCpuKv = false;
       if (targetContextLength !== undefined) {
@@ -705,6 +714,7 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
           origin,
           model,
           targetContextLength,
+          minRequiredContextLength,
           forceReload: false,
           signal: controller.signal,
         });
@@ -824,10 +834,14 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
           targetContextLength !== undefined &&
           (!parsedCtxErr.nCtx || parsedCtxErr.nCtx < targetContextLength)
         ) {
+          const retryMinRequired = parsedCtxErr.nPromptTokens
+            ? Math.max(minRequiredContextLength, parsedCtxErr.nPromptTokens + 1024)
+            : Math.max(minRequiredContextLength, (parsedCtxErr.nCtx ?? 0) + 1024);
           const retryEnsure = await lmStudioContext.ensureLmStudioContextLength({
             origin,
             model,
             targetContextLength,
+            minRequiredContextLength: retryMinRequired,
             forceReload: true,
             signal: controller.signal,
           });

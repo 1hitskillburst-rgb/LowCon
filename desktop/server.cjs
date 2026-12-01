@@ -570,6 +570,17 @@ async function handleChatProxy(req, res) {
       body.target_context_length >= 256
         ? Math.min(131072, Math.floor(body.target_context_length))
         : undefined;
+    const tools = validateTools(body.tools);
+    if (tools === null) {
+      sendJson(res, 400, { error: 'Invalid chat payload: malformed tools array.' });
+      return;
+    }
+    const toolChoice = tools && tools.length > 0 ? validateToolChoice(body.tool_choice) : undefined;
+    const minRequiredContextLength = lmStudioContext.estimateMinRequiredContextTokens(
+      messages,
+      tools,
+    );
+
     let effectiveModel = modelName;
     let loadedCpuKv = false;
     if (targetContextLength !== undefined) {
@@ -577,6 +588,7 @@ async function handleChatProxy(req, res) {
         origin,
         model: modelName,
         targetContextLength,
+        minRequiredContextLength,
         forceReload: false,
         signal: controller.signal,
       });
@@ -601,12 +613,6 @@ async function handleChatProxy(req, res) {
       typeof body.reasoning_effort === 'string' && allowedEfforts.has(body.reasoning_effort)
         ? body.reasoning_effort
         : undefined;
-    const tools = validateTools(body.tools);
-    if (tools === null) {
-      sendJson(res, 400, { error: 'Invalid chat payload: malformed tools array.' });
-      return;
-    }
-    const toolChoice = tools && tools.length > 0 ? validateToolChoice(body.tool_choice) : undefined;
 
     const stop = Array.isArray(body.stop)
       ? body.stop.filter((s) => typeof s === 'string' && s.length > 0).slice(0, 8)
@@ -660,10 +666,14 @@ async function handleChatProxy(req, res) {
           targetContextLength !== undefined &&
           (!parsedCtxErr.nCtx || parsedCtxErr.nCtx < targetContextLength)
         ) {
+          const retryMinRequired = parsedCtxErr.nPromptTokens
+            ? Math.max(minRequiredContextLength, parsedCtxErr.nPromptTokens + 1024)
+            : Math.max(minRequiredContextLength, (parsedCtxErr.nCtx ?? 0) + 1024);
           const retryEnsure = await lmStudioContext.ensureLmStudioContextLength({
             origin,
             model: modelName,
             targetContextLength,
+            minRequiredContextLength: retryMinRequired,
             forceReload: true,
             signal: controller.signal,
           });
