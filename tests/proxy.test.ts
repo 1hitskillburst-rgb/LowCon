@@ -722,6 +722,58 @@ test('lmStudioContext VRAM fit helpers detect GPU overflow, select GPU-safe cont
   });
   assert.equal(fits.shouldDisableGpuKvOffload, false);
 
+  // Lowering desired context (64K -> 32K) preserves exact same GPU-fit cap (16,384) and GPU KV offload
+  const plan32k = selectGpuSafeContextPlan({
+    desiredContextLength: 32768,
+    minRequiredContextLength: estimateMinRequiredContextTokens([{ role: 'user', content: 'Say hi' }]),
+    availableVramBytes: 10.56 * giB,
+    baseCtx: 8192,
+    estimateAtBase: 9.43 * giB,
+    desiredEstimateBytes: 11.11 * giB,
+    modelSizeBytes: 8.6 * giB,
+  });
+  assert.equal(plan32k.offloadKvGpu, true);
+  assert.equal(plan32k.contextLength, 16384);
+
+  // Mid-step linear fit (floor=13000 between 12288 and 16384 when 16384 overflows) picks aligned GPU-fit step
+  const midStepPlan = selectGpuSafeContextPlan({
+    desiredContextLength: 32768,
+    minRequiredContextLength: 13000,
+    availableVramBytes: 10.18 * giB,
+    baseCtx: 8192,
+    estimateAtBase: 9.43 * giB,
+    desiredEstimateBytes: 11.11 * giB,
+    modelSizeBytes: 8.6 * giB,
+  });
+  assert.equal(midStepPlan.offloadKvGpu, true);
+  assert.ok(midStepPlan.contextLength >= 13000 && midStepPlan.contextLength < 16384);
+
+  // Sub-8K step-down when 8192 slightly overflows VRAM (uses 4096 baseCtx instead of forcing CPU KV)
+  const sub8kPlan = selectGpuSafeContextPlan({
+    desiredContextLength: 8192,
+    minRequiredContextLength: 3000,
+    availableVramBytes: 10.45 * giB,
+    baseCtx: 4096,
+    estimateAtBase: 9.93 * giB,
+    desiredEstimateBytes: 10.23 * giB,
+    modelSizeBytes: 9.0 * giB,
+  });
+  assert.equal(sub8kPlan.offloadKvGpu, true);
+  assert.equal(sub8kPlan.contextLength, 6144);
+
+  // Already-loaded GPU instance includes its full weight + KV footprint in available VRAM
+  const reloadedFit = assessVramFitForLoad({
+    modelSizeBytes: 8.25 * giB,
+    loadedInstancesCount: 1,
+    currentLoadedGpuBytes: 9.99 * giB,
+    loadedOffloadKvCacheToGpu: true,
+    desiredContextLength: 16384,
+    nvidiaVram: { freeBytes: 0.57 * giB, totalBytes: 11.94 * giB },
+    estimatedGpuBytes: 9.99 * giB,
+  });
+  assert.equal(reloadedFit.shouldDisableGpuKvOffload, false);
+  assert.ok((reloadedFit.availableVramBytes ?? 0) > 10.5 * giB);
+
   // Fallback heuristic when lms estimate is unavailable
   const heuristicTight = assessVramFitForLoad({
     modelSizeBytes: 9.0 * giB,
