@@ -115,7 +115,7 @@ export function addTokenUsage(
  * Formats token counts compactly for calendar tooltips & summaries:
  * - < 1,000 => "842"
  * - 1,000..999,949 => "34.1k" (strips trailing ".0" like "1k")
- * - >= 999,950 => "1.2M", "1.5B"
+ * - >= 999,950 => "1.22M", "1.5B", "1.1T", "1.25Q" (up to 2 decimals, trailing zeros stripped)
  */
 export function formatCompactTokens(tokens: number): string {
   const safe = Math.max(0, Math.round(Number.isFinite(tokens) ? tokens : 0));
@@ -123,10 +123,18 @@ export function formatCompactTokens(tokens: number): string {
   if (safe < 999_950) {
     return `${(safe / 1000).toFixed(1).replace(/\.0$/, '')}k`;
   }
-  if (safe < 999_950_000) {
-    return `${(safe / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  const formatScaled = (divisor: number, suffix: string) =>
+    `${(safe / divisor).toFixed(2).replace(/\.?0+$/, '')}${suffix}`;
+  if (safe < 999_995_000) {
+    return formatScaled(1_000_000, 'M');
   }
-  return `${(safe / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
+  if (safe < 999_995_000_000) {
+    return formatScaled(1_000_000_000, 'B');
+  }
+  if (safe < 999_995_000_000_000) {
+    return formatScaled(1_000_000_000_000, 'T');
+  }
+  return formatScaled(1_000_000_000_000_000, 'Q');
 }
 
 function getOrdinalSuffix(day: number): string {

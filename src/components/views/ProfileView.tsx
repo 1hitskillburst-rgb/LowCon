@@ -200,27 +200,30 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             className="relative rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-6 text-[var(--lc-surf-ink)]"
           >
             {/* Floating Hover Tooltip */}
-            {hoveredCell && (
-              <div
-                role="status"
-                data-testid="calendar-tooltip"
-                style={{
-                  left: `${Math.min(
-                    Math.max(115, hoveredCell.centerX),
-                    Math.max(115, hoveredCell.cardWidth - 115),
-                  )}px`,
-                  top:
-                    hoveredCell.dayIndex <= 1
-                      ? `${hoveredCell.bottomY + 8}px`
-                      : `${hoveredCell.topY - 8}px`,
-                }}
-                className={`pointer-events-none absolute z-30 -translate-x-1/2 rounded-[6px] border border-[var(--lc-surf-line)] bg-[#1B1E24] px-2.5 py-1 text-[11.5px] font-medium whitespace-nowrap text-white shadow-lg ${
-                  hoveredCell.dayIndex <= 1 ? '' : '-translate-y-full'
-                }`}
-              >
-                {formatCalendarTooltipText(hoveredCell.cell.tokens, hoveredCell.cell.date, true)}
-              </div>
-            )}
+            {hoveredCell && (() => {
+              const edgePad = Math.min(145, hoveredCell.cardWidth / 2);
+              return (
+                <div
+                  role="status"
+                  data-testid="calendar-tooltip"
+                  style={{
+                    left: `${Math.min(
+                      Math.max(edgePad, hoveredCell.centerX),
+                      Math.max(edgePad, hoveredCell.cardWidth - edgePad),
+                    )}px`,
+                    top:
+                      hoveredCell.dayIndex <= 1
+                        ? `${hoveredCell.bottomY + 8}px`
+                        : `${hoveredCell.topY - 8}px`,
+                  }}
+                  className={`pointer-events-none absolute z-30 -translate-x-1/2 rounded-[6px] border border-[var(--lc-surf-line)] bg-[#1B1E24] px-2.5 py-1 text-[11.5px] font-medium whitespace-nowrap text-white shadow-lg ${
+                    hoveredCell.dayIndex <= 1 ? '' : '-translate-y-full'
+                  }`}
+                >
+                  {formatCalendarTooltipText(hoveredCell.cell.tokens, hoveredCell.cell.date, true)}
+                </div>
+              );
+            })()}
 
             {/* 26x7 Rounded-Square Heatmap */}
             <div className="overflow-x-auto pb-1">

@@ -28,17 +28,23 @@ import {
   toLocalDateKey,
 } from '../src/core/tokenUsage.ts';
 
-test('formatCompactTokens formats small, k, M, and B values cleanly', () => {
+test('formatCompactTokens formats small, k, M, B, T, and Q values cleanly', () => {
   assert.equal(formatCompactTokens(0), '0');
   assert.equal(formatCompactTokens(842), '842');
   assert.equal(formatCompactTokens(1000), '1k');
   assert.equal(formatCompactTokens(34100), '34.1k');
   assert.equal(formatCompactTokens(34120), '34.1k');
   assert.equal(formatCompactTokens(999_950), '1M');
-  assert.equal(formatCompactTokens(1_250_000), '1.3M');
+  assert.equal(formatCompactTokens(1_220_000), '1.22M');
+  assert.equal(formatCompactTokens(1_250_000), '1.25M');
+  assert.equal(formatCompactTokens(999_995_000), '1B');
+  assert.equal(formatCompactTokens(1_500_000_000), '1.5B');
+  assert.equal(formatCompactTokens(999_995_000_000), '1T');
+  assert.equal(formatCompactTokens(1_100_000_000_000), '1.1T');
+  assert.equal(formatCompactTokens(1_250_000_000_000_000), '1.25Q');
 });
 
-test('formatCalendarTooltipText matches GitHub-style daily token phrasing', () => {
+test('formatCalendarTooltipText and ProfileView single squares handle multi-million and trillion daily token counts', () => {
   const nov25 = new Date(2026, 10, 25);
   assert.equal(
     formatCalendarTooltipText(34100, nov25),
@@ -52,6 +58,41 @@ test('formatCalendarTooltipText matches GitHub-style daily token phrasing', () =
     formatCalendarTooltipText(1200, new Date(2025, 0, 1), true),
     '1.2k tokens used on January 1st, 2025.',
   );
+  assert.equal(
+    formatCalendarTooltipText(1_220_000, nov25, true),
+    '1.22M tokens used on November 25th, 2026.',
+  );
+  assert.equal(
+    formatCalendarTooltipText(1_100_000_000_000, nov25, true),
+    '1.1T tokens used on November 25th, 2026.',
+  );
+
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const todayKey = toLocalDateKey(today);
+  const yesterdayKey = toLocalDateKey(yesterday);
+
+  const hugeUsage = addTokenUsage(
+    addTokenUsage(undefined, 1_220_000, yesterday.getTime()),
+    1_100_000_000_000,
+    today.getTime(),
+  );
+  assert.equal(hugeUsage.dailyTokens[yesterdayKey], 1_220_000);
+  assert.equal(hugeUsage.dailyTokens[todayKey], 1_100_000_000_000);
+
+  const profileHtml = renderToStaticMarkup(
+    React.createElement(ProfileView, {
+      profile: { username: 'Alex', customSystemPrompt: '' },
+      tokenUsage: hugeUsage,
+      onUpdateProfile: () => {},
+    }),
+  );
+
+  assert.ok(profileHtml.includes(`data-testid="calendar-day-${yesterdayKey}" data-level="1"`));
+  assert.ok(profileHtml.includes('1.22M tokens used on '));
+  assert.ok(profileHtml.includes(`data-testid="calendar-day-${todayKey}" data-level="4"`));
+  assert.ok(profileHtml.includes('1.1T tokens used on '));
+  assert.match(profileHtml, /data-testid="peak-day-tokens-value"[^>]*>1\.1T</);
 });
 
 test('addTokenUsage and buildTokenCalendarGrid accumulate daily and lifetime totals accurately', () => {
