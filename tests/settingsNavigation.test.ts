@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ChatView } from '../src/components/chat/ChatView';
 import { SidebarNav } from '../src/components/layout/SidebarNav';
 import { WorkspaceOverlayModal } from '../src/components/modals/WorkspaceOverlayModal';
 import { ProfileView } from '../src/components/views/ProfileView';
@@ -86,6 +87,12 @@ test('SidebarNav removes Settings from primary nav and places Settings cog right
   assert.ok(mainNavHtml.includes('>Memory<'));
   assert.equal(mainNavHtml.includes('Settings'), false);
 
+  // Brand header removes "Local model workbench" and displays small v1.0.0 version label
+  assert.equal(html.includes('Local model workbench'), false);
+  assert.ok(html.includes('LowCon'));
+  assert.ok(html.includes('data-testid="sidebar-app-version"'));
+  assert.ok(html.includes('v1.0.0'));
+
   // Settings cog button appears right after Profile button and marks current page when activeOverlay is settings
   const profileIdx = html.indexOf('data-testid="sidebar-profile-button"');
   const settingsIdx = html.indexOf('data-testid="sidebar-settings-button"');
@@ -94,6 +101,52 @@ test('SidebarNav removes Settings from primary nav and places Settings cog right
     html,
     /data-testid="sidebar-settings-button"[^>]*aria-label="Settings"[^>]*aria-current="page"/,
   );
+
+  // ChatView top bar does not render live tok/s next to sidebar toggle buttons even while generating
+  const chatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      session: ws.sessions[0],
+      models: ws.models,
+      activeModelId: ws.activeModelId,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      onChangeEffortLevel: () => {},
+      backendLabel: 'Offline Mock',
+      workerStatus: {
+        state: 'generating',
+        modelId: ws.models[0].id,
+        modelName: ws.models[0].name,
+        sessionId: ws.sessions[0].id,
+      },
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFile: null,
+      onAttachFile: () => {},
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      isGenerating: true,
+      liveTokensPerSecond: 42.5,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onNewSession: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+      leftSidebarOpen: true,
+      onToggleLeftSidebar: () => {},
+      rightSidebarOpen: true,
+      onToggleRightSidebar: () => {},
+    }),
+  );
+  assert.equal(chatHtml.includes('data-testid="live-tps-indicator"'), false);
+  assert.equal(chatHtml.includes('42.5 tok/s'), false);
 });
 
 test('WorkspaceOverlayModal renders blurred backdrop and curved dialog box with overlay close buttons', () => {

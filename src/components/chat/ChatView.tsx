@@ -413,7 +413,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   effortLevel,
   chatWidth = 'default',
   onChangeEffortLevel,
-  workerStatus,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
   rightSidebarOpen = true,
@@ -427,7 +426,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   localPermissionMode = 'default',
   onChangeLocalPermissionMode,
   isGenerating,
-  liveTokensPerSecond,
   hoveredSegment,
   onHoverSegment,
   onSendMessage,
@@ -602,18 +600,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {workerStatus.state === 'generating' &&
-            liveTokensPerSecond !== null &&
-            liveTokensPerSecond !== undefined &&
-            liveTokensPerSecond > 0 && (
-              <span
-                data-testid="live-tps-indicator"
-                style={{ color: getTpsColorVar(liveTokensPerSecond) }}
-                className="mr-1.5 text-[12px] font-semibold tabular-nums"
-              >
-                {liveTokensPerSecond.toFixed(1)} tok/s
-              </span>
-            )}
           {onToggleLeftSidebar && (
             <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
           )}

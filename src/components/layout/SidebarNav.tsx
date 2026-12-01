@@ -66,7 +66,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       style={{ width: `${width}px` }}
       className="relative flex h-full shrink-0 flex-col border-r border-[var(--lc-line)] bg-[var(--lc-side)] px-3.5 pt-5 pb-4 text-[var(--lc-side-ink)]"
     >
-      {/* Brand Header matching src/ui/nav.rs */}
+      {/* Brand Header */}
       <div className="flex items-center gap-2.5">
         <svg
           width="26"
@@ -82,13 +82,16 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           <line x1="12" y1="13" x2="21" y2="13" stroke="var(--lc-side-ink)" strokeWidth="2" />
           <line x1="12" y1="18" x2="17" y2="18" stroke="var(--lc-side-ink)" strokeWidth="2" />
         </svg>
-        <div className="min-w-0">
-          <div className="text-[19px] leading-tight font-bold tracking-tight text-[var(--lc-side-ink)]">
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          <span className="text-[19px] leading-none font-bold tracking-tight text-[var(--lc-side-ink)]">
             LowCon
-          </div>
-          <div className="text-[11.5px] leading-tight text-[var(--lc-side-mute)]">
-            Local model workbench
-          </div>
+          </span>
+          <span
+            data-testid="sidebar-app-version"
+            className="text-[11px] leading-none font-medium text-[var(--lc-side-mute)] tabular-nums"
+          >
+            v1.0.0
+          </span>
         </div>
       </div>
 
