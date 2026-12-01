@@ -9,17 +9,32 @@ import { Router, type Request, type Response } from 'express';
 
 const require = createRequire(import.meta.url);
 const lmStudioContext = require('../desktop/lmStudioContext.cjs') as {
+  computeFirstChunkTimeoutMs: (
+    messages: SanitizedChatMessage[],
+    tools?: SanitizedToolDefinition[],
+  ) => number;
+  inspectLmStudioModelContext: (
+    origin: string,
+    requestedModel: string,
+    parentSignal?: AbortSignal,
+  ) => Promise<{
+    supported: boolean;
+    loadedContextLength?: number | null;
+    loadedOffloadKvCacheToGpu?: boolean | null;
+  }>;
   ensureLmStudioContextLength: (params: {
     origin: string;
     model: string;
     targetContextLength: number;
     forceReload?: boolean;
+    forceCpuKv?: boolean;
     signal?: AbortSignal;
   }) => Promise<{
     ok: boolean;
     checked?: boolean;
     reloaded?: boolean;
     activeContextLength?: number | null;
+    offloadKvCacheToGpu?: boolean | null;
     modelToUse?: string;
     error?: string;
   }>;
@@ -478,7 +493,11 @@ function sanitizeUpstreamErrorSnippet(raw: string): string {
   return singleLine.length > 400 ? `${singleLine.slice(0, 397)}...` : singleLine;
 }
 
-export function createLocalLlmProxyRouter(): Router {
+export interface LocalLlmProxyOptions {
+  firstChunkTimeoutMs?: number;
+}
+
+export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): Router {
   const router = Router();
 
   router.use((req: Request, res: Response, next) => {
@@ -680,6 +699,7 @@ export function createLocalLlmProxyRouter(): Router {
       const base = normalizeLocalEndpoint(endpoint);
       const origin = new URL(base).origin;
       let effectiveModel = model;
+      let loadedCpuKv = false;
       if (targetContextLength !== undefined) {
         const ensureRes = await lmStudioContext.ensureLmStudioContextLength({
           origin,
@@ -699,6 +719,9 @@ export function createLocalLlmProxyRouter(): Router {
         if (ensureRes.modelToUse) {
           effectiveModel = ensureRes.modelToUse;
         }
+        if (ensureRes.offloadKvCacheToGpu === false) {
+          loadedCpuKv = true;
+        }
       }
 
       recordTrackedLocalEndpoint(base, effectiveModel);
@@ -706,14 +729,18 @@ export function createLocalLlmProxyRouter(): Router {
       const parsedTarget = new URL(url);
       const transport = parsedTarget.protocol === 'https:' ? https : http;
 
+      type ChatDispatchOverrides = {
+        omitReasoningEffort?: boolean;
+        omitStop?: boolean;
+        omitToolChoice?: boolean;
+      };
+      let activeDispatchOverrides: ChatDispatchOverrides | undefined;
+
       const dispatchUpstreamChat = async (
         requestModel: string,
-        overrides?: {
-          omitReasoningEffort?: boolean;
-          omitStop?: boolean;
-          omitToolChoice?: boolean;
-        },
+        overrides?: ChatDispatchOverrides,
       ): Promise<http.IncomingMessage> => {
+        activeDispatchOverrides = overrides;
         const hasTools = Boolean(tools && tools.length > 0);
         const safeMessages = lmStudioContext.sanitizeMessagesForUpstream(messages, { hasTools });
         const effStop = !overrides?.omitStop && stop && stop.length > 0 ? stop : undefined;
@@ -780,10 +807,15 @@ export function createLocalLlmProxyRouter(): Router {
           incoming.on('error', () => resolve(''));
         });
 
-      let upstreamRes = await dispatchUpstreamChat(effectiveModel);
-      let upstreamStatus = upstreamRes.statusCode ?? 502;
-      if (upstreamStatus < 200 || upstreamStatus >= 300) {
-        let errText = await readIncomingErrorBody(upstreamRes);
+      const resolveUpstreamErrorAndMaybeRetry = async (
+        initialRes: http.IncomingMessage,
+      ): Promise<http.IncomingMessage | null> => {
+        let candidateRes = initialRes;
+        let upstreamStatus = candidateRes.statusCode ?? 502;
+        if (upstreamStatus >= 200 && upstreamStatus < 300) {
+          return candidateRes;
+        }
+        let errText = await readIncomingErrorBody(candidateRes);
         const parsedCtxErr = lmStudioContext.parseExceedContextError(errText);
         let reloadErrMsg: string | undefined;
 
@@ -800,10 +832,12 @@ export function createLocalLlmProxyRouter(): Router {
             signal: controller.signal,
           });
           if (retryEnsure.ok && retryEnsure.reloaded) {
-            upstreamRes = await dispatchUpstreamChat(retryEnsure.modelToUse || effectiveModel);
-            upstreamStatus = upstreamRes.statusCode ?? 502;
+            effectiveModel = retryEnsure.modelToUse || effectiveModel;
+            if (retryEnsure.offloadKvCacheToGpu === false) loadedCpuKv = true;
+            candidateRes = await dispatchUpstreamChat(effectiveModel, activeDispatchOverrides);
+            upstreamStatus = candidateRes.statusCode ?? 502;
             if (upstreamStatus < 200 || upstreamStatus >= 300) {
-              errText = await readIncomingErrorBody(upstreamRes);
+              errText = await readIncomingErrorBody(candidateRes);
             }
           } else if (!retryEnsure.ok) {
             reloadErrMsg = retryEnsure.error;
@@ -817,20 +851,22 @@ export function createLocalLlmProxyRouter(): Router {
           !lmStudioContext.parseExceedContextError(errText).isContextError
         ) {
           const lowerErr = errText.toLowerCase();
-          const hasOptionalExt = Boolean(reasoningEffort || (stop && stop.length > 0) || toolChoice !== undefined);
+          const hasOptionalExt = Boolean(
+            reasoningEffort || (stop && stop.length > 0) || toolChoice !== undefined,
+          );
           const mentionsOptionalParam =
             /reasoning[_ -]?effort|tool_choice|\bstop\b|extra_forbidden|unrecognized|unknown field|invalid value|unexpected keyword/i.test(
               lowerErr,
             );
           if (hasOptionalExt && (mentionsOptionalParam || upstreamStatus === 422)) {
-            upstreamRes = await dispatchUpstreamChat(effectiveModel, {
+            candidateRes = await dispatchUpstreamChat(effectiveModel, {
               omitReasoningEffort: true,
               omitStop: true,
               omitToolChoice: /tool_choice/i.test(lowerErr) || upstreamStatus === 422,
             });
-            upstreamStatus = upstreamRes.statusCode ?? 502;
+            upstreamStatus = candidateRes.statusCode ?? 502;
             if (upstreamStatus < 200 || upstreamStatus >= 300) {
-              errText = await readIncomingErrorBody(upstreamRes);
+              errText = await readIncomingErrorBody(candidateRes);
             }
           }
         }
@@ -852,17 +888,44 @@ export function createLocalLlmProxyRouter(): Router {
           if (!res.headersSent && !res.destroyed) {
             res.status(upstreamStatus || 502).json({ error: message });
           }
-          return;
+          return null;
         }
+        return candidateRes;
+      };
+
+      const firstChunkTimeoutMs =
+        typeof options.firstChunkTimeoutMs === 'number' && options.firstChunkTimeoutMs > 0
+          ? options.firstChunkTimeoutMs
+          : lmStudioContext.computeFirstChunkTimeoutMs(messages, tools);
+
+      let upstreamRes = await resolveUpstreamErrorAndMaybeRetry(
+        await dispatchUpstreamChat(effectiveModel),
+      );
+      if (!upstreamRes) {
+        return;
       }
 
       const upstreamContentType = String(upstreamRes.headers['content-type'] ?? '').toLowerCase();
       if (!stream || upstreamContentType.includes('application/json')) {
         const text = await new Promise<string>((resolve, reject) => {
           const chunks: Buffer[] = [];
-          upstreamRes.on('data', (c: Buffer) => chunks.push(c));
-          upstreamRes.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-          upstreamRes.on('error', reject);
+          const timer = setTimeout(() => {
+            if (!upstreamRes!.destroyed) upstreamRes!.destroy();
+            reject(
+              new Error(
+                `LM Studio timed out waiting for non-streaming response after ${Math.round(firstChunkTimeoutMs / 1000)}s.`,
+              ),
+            );
+          }, Math.max(120000, firstChunkTimeoutMs * 2));
+          upstreamRes!.on('data', (c: Buffer) => chunks.push(c));
+          upstreamRes!.on('end', () => {
+            clearTimeout(timer);
+            resolve(Buffer.concat(chunks).toString('utf8'));
+          });
+          upstreamRes!.on('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
         });
         let jsonPayload: unknown;
         try {
@@ -879,40 +942,160 @@ export function createLocalLlmProxyRouter(): Router {
         return;
       }
 
-      res.status(200);
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-      res.setHeader('X-Accel-Buffering', 'no');
-      res.flushHeaders();
+      const pipeStreamWithFirstChunkWatchdog = async (
+        incoming: http.IncomingMessage,
+      ): Promise<'streamed' | 'stalled' | 'aborted'> => {
+        return new Promise<'streamed' | 'stalled' | 'aborted'>((resolve) => {
+          let headersFlushed = false;
+          let settled = false;
+          let firstChunkTimer: ReturnType<typeof setTimeout> | null = null;
+          let idleTimer: ReturnType<typeof setTimeout> | null = null;
+          const idleTimeoutMs = Math.max(120000, firstChunkTimeoutMs * 2);
 
-      await new Promise<void>((resolve) => {
-        const cleanupUpstream = () => {
-          if (!upstreamRes.destroyed) {
-            upstreamRes.destroy();
-          }
-          resolve();
-        };
-        const onAbortStream = () => cleanupUpstream();
-        controller.signal.addEventListener('abort', onAbortStream, { once: true });
-        upstreamRes.on('data', (chunk: Buffer) => {
-          if (res.writableEnded || res.destroyed) {
-            cleanupUpstream();
-            return;
-          }
-          if (chunk.byteLength > 0) {
-            res.write(chunk);
-          }
+          const clearTimers = () => {
+            if (firstChunkTimer) {
+              clearTimeout(firstChunkTimer);
+              firstChunkTimer = null;
+            }
+            if (idleTimer) {
+              clearTimeout(idleTimer);
+              idleTimer = null;
+            }
+          };
+
+          const flushSseHeaders = () => {
+            if (headersFlushed || res.headersSent || res.destroyed) return;
+            headersFlushed = true;
+            res.status(200);
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('Connection', 'keep-alive');
+            res.setHeader('X-Accel-Buffering', 'no');
+            res.flushHeaders();
+          };
+
+          const finish = (outcome: 'streamed' | 'stalled' | 'aborted') => {
+            if (settled) return;
+            settled = true;
+            clearTimers();
+            controller.signal.removeEventListener('abort', onAbortStream);
+            resolve(outcome);
+          };
+
+          const armIdleTimer = () => {
+            if (idleTimer) clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => {
+              if (!incoming.destroyed) incoming.destroy();
+              if (headersFlushed && !res.writableEnded && !res.destroyed) {
+                res.write(
+                  `data: ${JSON.stringify({
+                    error: {
+                      message: `LM Studio stream stalled (no tokens received for ${Math.round(idleTimeoutMs / 1000)}s).`,
+                    },
+                  })}\n\ndata: [DONE]\n\n`,
+                );
+              }
+              finish('streamed');
+            }, idleTimeoutMs);
+          };
+
+          const onAbortStream = () => {
+            if (!incoming.destroyed) {
+              incoming.destroy();
+            }
+            finish('aborted');
+          };
+          controller.signal.addEventListener('abort', onAbortStream, { once: true });
+
+          firstChunkTimer = setTimeout(() => {
+            if (!incoming.destroyed) {
+              incoming.destroy();
+            }
+            finish('stalled');
+          }, firstChunkTimeoutMs);
+
+          incoming.on('data', (chunk: Buffer) => {
+            if (settled) return;
+            if (res.writableEnded || res.destroyed) {
+              onAbortStream();
+              return;
+            }
+            if (chunk.byteLength > 0) {
+              if (!headersFlushed) {
+                if (firstChunkTimer) {
+                  clearTimeout(firstChunkTimer);
+                  firstChunkTimer = null;
+                }
+                flushSseHeaders();
+              }
+              armIdleTimer();
+              res.write(chunk);
+            }
+          });
+
+          incoming.on('end', () => {
+            if (settled) return;
+            if (!headersFlushed) {
+              flushSseHeaders();
+            }
+            finish('streamed');
+          });
+
+          incoming.on('error', () => {
+            if (settled) return;
+            if (!headersFlushed) {
+              flushSseHeaders();
+            }
+            finish('streamed');
+          });
         });
-        upstreamRes.on('end', () => {
-          controller.signal.removeEventListener('abort', onAbortStream);
-          resolve();
-        });
-        upstreamRes.on('error', () => {
-          controller.signal.removeEventListener('abort', onAbortStream);
-          resolve();
-        });
-      });
+      };
+
+      let streamResult = await pipeStreamWithFirstChunkWatchdog(upstreamRes);
+      if (streamResult === 'stalled' && !controller.signal.aborted) {
+        let recovered = false;
+        if (!loadedCpuKv) {
+          let recoveryCtx = targetContextLength;
+          if (recoveryCtx === undefined) {
+            const inspected = await lmStudioContext
+              .inspectLmStudioModelContext(origin, model, controller.signal)
+              .catch(() => null);
+            recoveryCtx = inspected?.loadedContextLength ?? 8192;
+          }
+          const stallEnsure = await lmStudioContext
+            .ensureLmStudioContextLength({
+              origin,
+              model,
+              targetContextLength: recoveryCtx,
+              forceReload: true,
+              forceCpuKv: true,
+              signal: controller.signal,
+            })
+            .catch(() => ({ ok: false as const, reloaded: false }));
+          if (stallEnsure.ok && stallEnsure.reloaded && !controller.signal.aborted) {
+            loadedCpuKv = true;
+            effectiveModel = ('modelToUse' in stallEnsure && stallEnsure.modelToUse) || effectiveModel;
+            const retryRes = await resolveUpstreamErrorAndMaybeRetry(
+              await dispatchUpstreamChat(effectiveModel, activeDispatchOverrides),
+            );
+            if (!retryRes) {
+              return;
+            }
+            upstreamRes = retryRes;
+            streamResult = await pipeStreamWithFirstChunkWatchdog(upstreamRes);
+            recovered = streamResult !== 'stalled';
+          }
+        }
+        if (!recovered && streamResult === 'stalled') {
+          if (!res.headersSent && !res.destroyed) {
+            res.status(504).json({
+              error: `LM Studio stalled during prompt processing (no tokens emitted after ${Math.round(firstChunkTimeoutMs / 1000)}s). Try lowering Working Context Cap in Settings or switching to a smaller model/quant.`,
+            });
+          }
+          return;
+        }
+      }
+
       if (!res.writableEnded) {
         res.end();
       }

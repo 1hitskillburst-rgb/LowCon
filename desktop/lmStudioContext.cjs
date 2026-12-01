@@ -3,6 +3,150 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const VRAM_HEADROOM_BYTES = 300 * 1024 * 1024; // 300 MiB compute scratchpad buffer
+const VRAM_CACHE_TTL_MS = 4000;
+const ESTIMATE_CACHE_TTL_MS = 60000;
+
+let cachedNvidiaVram = null;
+const estimateGpuCache = new Map();
+
+function invalidateVramCache() {
+  cachedNvidiaVram = null;
+}
+
+function parseLmsEstimateOutput(rawText) {
+  const text = typeof rawText === 'string' ? rawText : '';
+  if (!text) return null;
+  const match = /Estimated GPU Memory:\s*([0-9]+(?:\.[0-9]+)?)\s*(GiB|MiB|KiB|GB|MB|KB|B)\b/i.exec(text);
+  if (!match) return null;
+  const val = Number(match[1]);
+  if (!Number.isFinite(val) || val <= 0) return null;
+  const unit = match[2].toLowerCase();
+  const mult =
+    unit === 'gib'
+      ? 1024 ** 3
+      : unit === 'mib'
+        ? 1024 ** 2
+        : unit === 'kib'
+          ? 1024
+          : unit === 'gb'
+            ? 1000 ** 3
+            : unit === 'mb'
+              ? 1000 ** 2
+              : unit === 'kb'
+                ? 1000
+                : 1;
+  return Math.round(val * mult);
+}
+
+function queryNvidiaFreeVramBytes() {
+  const now = Date.now();
+  if (cachedNvidiaVram && now - cachedNvidiaVram.ts < VRAM_CACHE_TTL_MS) {
+    return Promise.resolve(cachedNvidiaVram.value);
+  }
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        'nvidia-smi',
+        ['--query-gpu=memory.free,memory.total', '--format=csv,noheader,nounits'],
+        { timeout: 1500, windowsHide: true },
+        (err, stdout) => {
+          if (err || !stdout) {
+            cachedNvidiaVram = { ts: Date.now(), value: null };
+            resolve(null);
+            return;
+          }
+          let best = null;
+          for (const line of String(stdout).split(/\r?\n/)) {
+            const parts = line.split(',').map((s) => Number(s.trim()));
+            if (
+              parts.length >= 2 &&
+              Number.isFinite(parts[0]) &&
+              Number.isFinite(parts[1]) &&
+              parts[1] > 0
+            ) {
+              const candidate = {
+                freeBytes: Math.max(0, parts[0]) * 1024 * 1024,
+                totalBytes: parts[1] * 1024 * 1024,
+              };
+              if (!best || candidate.totalBytes > best.totalBytes) {
+                best = candidate;
+              }
+            }
+          }
+          cachedNvidiaVram = { ts: Date.now(), value: best };
+          resolve(best);
+        },
+      );
+    } catch {
+      cachedNvidiaVram = { ts: Date.now(), value: null };
+      resolve(null);
+    }
+  });
+}
+
+function assessVramFitForLoad({
+  modelSizeBytes,
+  loadedInstancesCount = 0,
+  desiredContextLength,
+  nvidiaVram,
+  estimatedGpuBytes,
+}) {
+  if (!nvidiaVram || !nvidiaVram.totalBytes) {
+    return { shouldDisableGpuKvOffload: false, availableVramBytes: null, estimatedGpuBytes: estimatedGpuBytes ?? null };
+  }
+
+  const sizeBytes = typeof modelSizeBytes === 'number' && Number.isFinite(modelSizeBytes) && modelSizeBytes > 0
+    ? modelSizeBytes
+    : 0;
+  const availableVramBytes =
+    loadedInstancesCount > 0
+      ? Math.min(nvidiaVram.totalBytes * 0.94, nvidiaVram.freeBytes + sizeBytes)
+      : nvidiaVram.freeBytes;
+
+  if (typeof estimatedGpuBytes === 'number' && Number.isFinite(estimatedGpuBytes) && estimatedGpuBytes > 0) {
+    const over = estimatedGpuBytes > availableVramBytes - VRAM_HEADROOM_BYTES;
+    return {
+      shouldDisableGpuKvOffload: over,
+      availableVramBytes,
+      estimatedGpuBytes,
+      ...(over
+        ? {
+            reason: `Estimated GPU memory (${(estimatedGpuBytes / 1024 ** 3).toFixed(2)} GiB) exceeds safe available VRAM (${((availableVramBytes - VRAM_HEADROOM_BYTES) / 1024 ** 3).toFixed(2)} GiB).`,
+          }
+        : {}),
+    };
+  }
+
+  if (sizeBytes > 0 && sizeBytes > availableVramBytes * 0.72 && desiredContextLength >= 16384) {
+    return {
+      shouldDisableGpuKvOffload: true,
+      availableVramBytes,
+      estimatedGpuBytes: null,
+      reason: `Model weights (${(sizeBytes / 1024 ** 3).toFixed(2)} GiB) leave tight VRAM headroom for ${desiredContextLength}-token GPU KV cache.`,
+    };
+  }
+
+  return { shouldDisableGpuKvOffload: false, availableVramBytes, estimatedGpuBytes: null };
+}
+
+function computeFirstChunkTimeoutMs(messages, tools) {
+  let totalChars = 0;
+  if (Array.isArray(messages)) {
+    for (const m of messages) {
+      if (m && typeof m.content === 'string') totalChars += m.content.length;
+      if (m && Array.isArray(m.tool_calls)) {
+        totalChars += JSON.stringify(m.tool_calls).length;
+      }
+    }
+  }
+  if (Array.isArray(tools) && tools.length > 0) {
+    totalChars += JSON.stringify(tools).length;
+  }
+  // 45s baseline for normal prompts, scaling up to 180s for massive 64K-128K prompts
+  return Math.max(45000, Math.min(180000, 45000 + Math.floor(totalChars / 4)));
+}
+
 function findLmsExecutable() {
   const candidates = [];
   const homeBin = path.join(
@@ -150,6 +294,23 @@ async function fetchWithTimeout(url, options, timeoutMs, parentSignal) {
   }
 }
 
+async function estimateModelLoadGpuBytes(modelKey, contextLength) {
+  if (!modelKey || !contextLength) return null;
+  const cacheKey = `${modelKey}|${contextLength}`;
+  const now = Date.now();
+  const cached = estimateGpuCache.get(cacheKey);
+  if (cached && now - cached.ts < ESTIMATE_CACHE_TTL_MS) {
+    return cached.value;
+  }
+  const res = await runLmsCommand(
+    ['load', modelKey, '-c', String(contextLength), '--estimate-only', '-y'],
+    4500,
+  );
+  const parsed = res.ok ? parseLmsEstimateOutput(res.stdout) : null;
+  estimateGpuCache.set(cacheKey, { ts: Date.now(), value: parsed });
+  return parsed;
+}
+
 async function inspectLmStudioModelContext(origin, requestedModel, parentSignal) {
   // 1. Try LM Studio v1 REST API (/api/v1/models)
   try {
@@ -178,6 +339,16 @@ async function inspectLmStudioModelContext(origin, requestedModel, parentSignal)
               (item) => Array.isArray(item?.loaded_instances) && item.loaded_instances.length > 0,
             ) || null;
         }
+        const otherLoadedInstanceIds = [];
+        for (const item of payload.models) {
+          if (!item || typeof item !== 'object' || item === matched) continue;
+          const instances = Array.isArray(item.loaded_instances) ? item.loaded_instances : [];
+          for (const inst of instances) {
+            if (typeof inst?.id === 'string' && inst.id.trim()) {
+              otherLoadedInstanceIds.push(inst.id.trim());
+            }
+          }
+        }
         if (matched) {
           const instances = Array.isArray(matched.loaded_instances) ? matched.loaded_instances : [];
           const preferredInst =
@@ -192,11 +363,23 @@ async function inspectLmStudioModelContext(origin, requestedModel, parentSignal)
                   Number.isFinite(preferredInst.context_length)
                 ? preferredInst.context_length
                 : null;
+          const instOffloadKv =
+            preferredInst &&
+            preferredInst.config &&
+            typeof preferredInst.config.offload_kv_cache_to_gpu === 'boolean'
+              ? preferredInst.config.offload_kv_cache_to_gpu
+              : null;
           const maxCtx =
             typeof matched.max_context_length === 'number' &&
             Number.isFinite(matched.max_context_length) &&
             matched.max_context_length > 0
               ? matched.max_context_length
+              : null;
+          const sizeBytes =
+            typeof matched.size_bytes === 'number' &&
+            Number.isFinite(matched.size_bytes) &&
+            matched.size_bytes > 0
+              ? matched.size_bytes
               : null;
           return {
             supported: true,
@@ -206,6 +389,7 @@ async function inspectLmStudioModelContext(origin, requestedModel, parentSignal)
               (typeof matched.id === 'string' && matched.id.trim()) ||
               requestedModel,
             maxContextLength: maxCtx,
+            sizeBytes,
             loadedInstances: instances
               .map((inst) => ({
                 id: typeof inst?.id === 'string' ? inst.id.trim() : '',
@@ -213,9 +397,15 @@ async function inspectLmStudioModelContext(origin, requestedModel, parentSignal)
                   inst?.config && typeof inst.config.context_length === 'number'
                     ? inst.config.context_length
                     : null,
+                offloadKvCacheToGpu:
+                  inst?.config && typeof inst.config.offload_kv_cache_to_gpu === 'boolean'
+                    ? inst.config.offload_kv_cache_to_gpu
+                    : null,
               }))
               .filter((inst) => inst.id.length > 0),
+            otherLoadedInstanceIds: [...new Set(otherLoadedInstanceIds)],
             loadedContextLength: instCtx,
+            loadedOffloadKvCacheToGpu: instOffloadKv,
           };
         }
         return {
@@ -223,8 +413,11 @@ async function inspectLmStudioModelContext(origin, requestedModel, parentSignal)
           apiVersion: 'v1',
           modelKey: requestedModel,
           maxContextLength: null,
+          sizeBytes: null,
           loadedInstances: [],
+          otherLoadedInstanceIds: [...new Set(otherLoadedInstanceIds)],
           loadedContextLength: null,
+          loadedOffloadKvCacheToGpu: null,
         };
       }
     } else {
@@ -259,8 +452,11 @@ async function inspectLmStudioModelContext(origin, requestedModel, parentSignal)
             apiVersion: 'v0',
             modelKey: typeof matched.id === 'string' ? matched.id.trim() : requestedModel,
             maxContextLength: maxCtx,
+            sizeBytes: null,
             loadedInstances: isLoaded && matched.id ? [{ id: matched.id, contextLength: loadedCtx }] : [],
+            otherLoadedInstanceIds: [],
             loadedContextLength: loadedCtx,
+            loadedOffloadKvCacheToGpu: null,
           };
         }
       }
@@ -276,8 +472,11 @@ async function inspectLmStudioModelContext(origin, requestedModel, parentSignal)
     apiVersion: null,
     modelKey: requestedModel,
     maxContextLength: null,
+    sizeBytes: null,
     loadedInstances: [],
+    otherLoadedInstanceIds: [],
     loadedContextLength: null,
+    loadedOffloadKvCacheToGpu: null,
   };
 }
 
@@ -304,6 +503,7 @@ async function unloadInstancesViaRest(origin, instanceIds, parentSignal) {
       allOk = false;
     }
   }
+  invalidateVramCache();
   return allOk;
 }
 
@@ -312,6 +512,7 @@ async function ensureLmStudioContextLength({
   model,
   targetContextLength,
   forceReload = false,
+  forceCpuKv = false,
   signal,
 }) {
   const numericTarget =
@@ -323,7 +524,7 @@ async function ensureLmStudioContextLength({
   }
 
   const inspected = await inspectLmStudioModelContext(origin, model, signal);
-  if (!inspected.supported && !forceReload) {
+  if (!inspected.supported && !forceReload && !forceCpuKv) {
     return { ok: true, checked: false, reloaded: false, modelToUse: model };
   }
 
@@ -331,10 +532,47 @@ async function ensureLmStudioContextLength({
     inspected.maxContextLength && inspected.maxContextLength > 0
       ? Math.min(numericTarget, inspected.maxContextLength)
       : numericTarget;
+  const modelKey = inspected.modelKey || model;
+  const checkCtx =
+    inspected.loadedInstances.length > 0 &&
+    inspected.loadedContextLength !== null &&
+    inspected.loadedContextLength >= desired
+      ? inspected.loadedContextLength
+      : desired;
 
-  // Already loaded with sufficient context length
+  let vramFit = { shouldDisableGpuKvOffload: false };
+  const shouldProbeVram =
+    !forceCpuKv &&
+    inspected.apiVersion === 'v1' &&
+    (inspected.sizeBytes !== null || inspected.loadedOffloadKvCacheToGpu !== null) &&
+    (inspected.loadedInstances.length === 0 ||
+      inspected.loadedOffloadKvCacheToGpu === true ||
+      (inspected.loadedContextLength !== null && inspected.loadedContextLength < desired) ||
+      forceReload);
+
+  if (shouldProbeVram) {
+    const [nvidiaVram, estimatedGpuBytes] = await Promise.all([
+      queryNvidiaFreeVramBytes(),
+      estimateModelLoadGpuBytes(modelKey, checkCtx),
+    ]);
+    vramFit = assessVramFitForLoad({
+      modelSizeBytes: inspected.sizeBytes,
+      loadedInstancesCount: inspected.loadedInstances.length,
+      desiredContextLength: checkCtx,
+      nvidiaVram,
+      estimatedGpuBytes,
+    });
+  }
+
+  const needsCpuKvReload =
+    inspected.loadedInstances.length > 0 &&
+    inspected.loadedOffloadKvCacheToGpu !== false &&
+    (forceCpuKv || vramFit.shouldDisableGpuKvOffload);
+
+  // Already loaded with sufficient context length and safe KV placement
   if (
     !forceReload &&
+    !needsCpuKvReload &&
     inspected.loadedContextLength !== null &&
     inspected.loadedContextLength >= desired
   ) {
@@ -343,14 +581,16 @@ async function ensureLmStudioContextLength({
       checked: true,
       reloaded: false,
       activeContextLength: inspected.loadedContextLength,
+      offloadKvCacheToGpu: inspected.loadedOffloadKvCacheToGpu,
       modelToUse: model,
     };
   }
 
   // If the model IS already loaded and LM Studio didn't expose config.context_length (older API),
-  // skip speculative unload unless forceReload is triggered by an exceed_context_size_error.
+  // skip speculative unload unless forceReload or forceCpuKv is triggered.
   if (
     !forceReload &&
+    !forceCpuKv &&
     inspected.loadedInstances.length > 0 &&
     inspected.loadedContextLength === null
   ) {
@@ -363,35 +603,70 @@ async function ensureLmStudioContextLength({
     };
   }
 
-  const modelKey = inspected.modelKey || model;
-  if (inspected.loadedInstances.length > 0) {
-    await unloadInstancesViaRest(
-      origin,
-      inspected.loadedInstances.map((i) => i.id),
-      signal,
-    );
+  // Unload other resident models first so they don't compete for VRAM, plus any existing instances of this model
+  const instancesToUnload = [
+    ...(inspected.otherLoadedInstanceIds || []),
+    ...inspected.loadedInstances.map((i) => i.id),
+  ];
+  if (instancesToUnload.length > 0) {
+    await unloadInstancesViaRest(origin, instancesToUnload, signal);
+    if (shouldProbeVram && inspected.otherLoadedInstanceIds && inspected.otherLoadedInstanceIds.length > 0) {
+      // Re-measure free VRAM now that other models have been unloaded
+      const [nvidiaVramAfter, estimatedGpuBytes] = await Promise.all([
+        queryNvidiaFreeVramBytes(),
+        estimateModelLoadGpuBytes(modelKey, desired),
+      ]);
+      vramFit = assessVramFitForLoad({
+        modelSizeBytes: inspected.sizeBytes,
+        loadedInstancesCount: 0,
+        desiredContextLength: desired,
+        nvidiaVram: nvidiaVramAfter,
+        estimatedGpuBytes,
+      });
+    }
   }
 
-  // Attempt LM Studio REST v1 load with explicit context_length
+  const useCpuKv = Boolean(forceCpuKv || vramFit.shouldDisableGpuKvOffload);
+
+  // Attempt LM Studio REST v1 load with explicit context_length (and safe KV/parallel flags)
   let restLoadErr = '';
   let restLoadUnsupported = false;
-  try {
-    const loadResp = await fetchWithTimeout(
+  const attemptRestLoad = async (includeSafetyFlags) => {
+    const body = {
+      model: modelKey,
+      context_length: desired,
+      echo_load_config: true,
+      ...(includeSafetyFlags
+        ? {
+            parallel: 1,
+            ...(useCpuKv ? { offload_kv_cache_to_gpu: false } : {}),
+          }
+        : {}),
+    };
+    return fetchWithTimeout(
       `${origin}/api/v1/models/load`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: modelKey,
-          context_length: desired,
-          echo_load_config: true,
-        }),
+        body: JSON.stringify(body),
       },
-      45000,
+      60000,
       signal,
     );
-    const loadText = await loadResp.text().catch(() => '');
+  };
+
+  try {
+    let loadResp = await attemptRestLoad(true);
+    let loadText = await loadResp.text().catch(() => '');
+    if (
+      (loadResp.status === 400 || loadResp.status === 422) &&
+      /parallel|offload_kv_cache_to_gpu|unrecognized|unknown/i.test(loadText)
+    ) {
+      loadResp = await attemptRestLoad(false);
+      loadText = await loadResp.text().catch(() => '');
+    }
     if (loadResp.ok) {
+      invalidateVramCache();
       let loadJson = null;
       try {
         loadJson = JSON.parse(loadText);
@@ -404,6 +679,12 @@ async function ensureLmStudioContextLength({
         typeof loadJson.load_config.context_length === 'number'
           ? loadJson.load_config.context_length
           : desired;
+      const loadedOffloadKv =
+        loadJson &&
+        loadJson.load_config &&
+        typeof loadJson.load_config.offload_kv_cache_to_gpu === 'boolean'
+          ? loadJson.load_config.offload_kv_cache_to_gpu
+          : !useCpuKv;
       const loadedInstanceId =
         loadJson && typeof loadJson.instance_id === 'string' && loadJson.instance_id.trim()
           ? loadJson.instance_id.trim()
@@ -413,6 +694,8 @@ async function ensureLmStudioContextLength({
         checked: true,
         reloaded: true,
         activeContextLength: loadedCfgCtx,
+        offloadKvCacheToGpu: loadedOffloadKv,
+        vramGuardReason: vramFit.reason,
         modelToUse: loadedInstanceId,
       };
     }
@@ -431,15 +714,16 @@ async function ensureLmStudioContextLength({
 
   // CLI fallback (older LM Studio builds lacking /api/v1/models/load)
   if (restLoadUnsupported) {
-    if (inspected.loadedInstances.length > 0) {
+    if (instancesToUnload.length > 0) {
       await runLmsCommand(['unload', '--all'], 8000);
     }
-    const cliArgs = ['load', modelKey, '--context-length', String(desired), '-y'];
+    const cliArgs = ['load', modelKey, '--context-length', String(desired), '--parallel', '1', '-y'];
     if (model !== modelKey && model !== 'local-model') {
       cliArgs.push('--identifier', model);
     }
-    const cliRes = await runLmsCommand(cliArgs, 45000);
+    const cliRes = await runLmsCommand(cliArgs, 60000);
     if (cliRes.ok) {
+      invalidateVramCache();
       return {
         ok: true,
         checked: true,
@@ -448,7 +732,7 @@ async function ensureLmStudioContextLength({
         modelToUse: model,
       };
     }
-    if (!forceReload) {
+    if (!forceReload && !forceCpuKv) {
       return {
         ok: true,
         checked: false,
@@ -461,7 +745,7 @@ async function ensureLmStudioContextLength({
 
   // If forceReload was explicitly triggered after an exceed_context_size_error, report the load failure clearly.
   // Otherwise (!forceReload), fall back gracefully to /v1/chat/completions instead of blocking a working model.
-  if (!forceReload) {
+  if (!forceReload && !forceCpuKv) {
     return {
       ok: true,
       checked: false,
@@ -619,10 +903,14 @@ function ensureUserQueryInMessages(messages) {
 }
 
 module.exports = {
+  assessVramFitForLoad,
+  computeFirstChunkTimeoutMs,
   ensureLmStudioContextLength,
   ensureUserQueryInMessages,
   formatContextLimitErrorMessage,
   inspectLmStudioModelContext,
+  invalidateVramCache,
   parseExceedContextError,
+  parseLmsEstimateOutput,
   sanitizeMessagesForUpstream,
 };

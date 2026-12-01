@@ -634,3 +634,216 @@ test('HTTP integration: /api/local-llm/chat syncs LM Studio context_length and r
     await closeServer(mockLmStudio.server);
   }
 });
+
+test('lmStudioContext VRAM fit helpers detect GPU overflow and compute bounded stall timeouts', async () => {
+  const {
+    parseLmsEstimateOutput,
+    assessVramFitForLoad,
+    computeFirstChunkTimeoutMs,
+  } = (await import('../desktop/lmStudioContext.cjs')) as {
+    parseLmsEstimateOutput: (text: string) => number | null;
+    assessVramFitForLoad: (params: {
+      modelSizeBytes?: number | null;
+      loadedInstancesCount?: number;
+      desiredContextLength: number;
+      nvidiaVram?: { freeBytes: number; totalBytes: number } | null;
+      estimatedGpuBytes?: number | null;
+    }) => { shouldDisableGpuKvOffload: boolean; reason?: string };
+    computeFirstChunkTimeoutMs: (
+      messages: Array<{ role: string; content: string | null }>,
+      tools?: unknown[],
+    ) => number;
+  };
+
+  const giB = 1024 ** 3;
+  assert.equal(parseLmsEstimateOutput('Estimated GPU Memory:   13.36 GiB\n'), Math.round(13.36 * giB));
+  assert.equal(parseLmsEstimateOutput('Estimated GPU Memory: 512 MiB'), 512 * 1024 ** 2);
+  assert.equal(parseLmsEstimateOutput('no memory info'), null);
+
+  // 27B at 64K (13.36 GiB) on 12 GiB GPU (10.7 GiB free) -> must disable GPU KV offload
+  const overflow = assessVramFitForLoad({
+    modelSizeBytes: 8.6 * giB,
+    loadedInstancesCount: 0,
+    desiredContextLength: 65536,
+    nvidiaVram: { freeBytes: 10.7 * giB, totalBytes: 11.94 * giB },
+    estimatedGpuBytes: 13.36 * giB,
+  });
+  assert.equal(overflow.shouldDisableGpuKvOffload, true);
+  assert.ok(overflow.reason);
+
+  // 9B at 64K (10.04 GiB) on 12 GiB GPU (10.7 GiB free) -> fits with GPU KV offload
+  const fits = assessVramFitForLoad({
+    modelSizeBytes: 6.1 * giB,
+    loadedInstancesCount: 0,
+    desiredContextLength: 65536,
+    nvidiaVram: { freeBytes: 10.7 * giB, totalBytes: 11.94 * giB },
+    estimatedGpuBytes: 10.04 * giB,
+  });
+  assert.equal(fits.shouldDisableGpuKvOffload, false);
+
+  // Fallback heuristic when lms estimate is unavailable
+  const heuristicTight = assessVramFitForLoad({
+    modelSizeBytes: 9.0 * giB,
+    loadedInstancesCount: 0,
+    desiredContextLength: 32768,
+    nvidiaVram: { freeBytes: 10.7 * giB, totalBytes: 11.94 * giB },
+    estimatedGpuBytes: null,
+  });
+  assert.equal(heuristicTight.shouldDisableGpuKvOffload, true);
+
+  assert.ok(computeFirstChunkTimeoutMs([{ role: 'user', content: 'hi' }]) >= 45000);
+  assert.equal(
+    computeFirstChunkTimeoutMs([{ role: 'user', content: 'x'.repeat(1_000_000) }]),
+    180000,
+  );
+});
+
+test('HTTP integration: proxy recovers from prompt-processing stall with CPU KV reload, unloads other models, and returns 504 on persistent stall', async () => {
+  let offloadKvGpu: boolean | null = true;
+  let loadedOtherModel = true;
+  const unloadedIds: string[] = [];
+  const loadPayloads: Array<Record<string, unknown>> = [];
+  let forcePermanentStall = false;
+  let abortedUpstreamRequests = 0;
+
+  const stallingLmStudio = await listenServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/api/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          models: [
+            ...(loadedOtherModel
+              ? [{ key: 'old/model-9b', loaded_instances: [{ id: 'old/model-9b' }] }]
+              : []),
+            {
+              key: 'prism-ml/test-27b',
+              max_context_length: 131072,
+              loaded_instances: [
+                {
+                  id: 'prism-ml/test-27b',
+                  config: {
+                    context_length: 65536,
+                    ...(offloadKvGpu !== null ? { offload_kv_cache_to_gpu: offloadKvGpu } : {}),
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/api/v1/models/unload') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { instance_id?: string };
+        if (parsed.instance_id) unloadedIds.push(parsed.instance_id);
+        if (parsed.instance_id === 'old/model-9b') loadedOtherModel = false;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ instance_id: parsed.instance_id }));
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/api/v1/models/load') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        loadPayloads.push(parsed);
+        offloadKvGpu = parsed.offload_kv_cache_to_gpu !== false;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            instance_id: parsed.model,
+            status: 'loaded',
+            load_config: {
+              context_length: parsed.context_length ?? 65536,
+              offload_kv_cache_to_gpu: offloadKvGpu,
+              parallel: parsed.parallel ?? 1,
+            },
+          }),
+        );
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        // Flush headers immediately (matching LM Studio), then hang silently if GPU KV or permanent stall
+        res.flushHeaders?.();
+        if (forcePermanentStall || offloadKvGpu !== false) {
+          res.on('close', () => {
+            if (!res.writableEnded) {
+              abortedUpstreamRequests += 1;
+              res.end();
+            }
+          });
+          return;
+        }
+        res.write('data: {"choices":[{"delta":{"content":"Recovered!"}}]}\n\n');
+        res.write('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n');
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/local-llm', createLocalLlmProxyRouter({ firstChunkTimeoutMs: 120 }));
+  const proxyServer = await listenServer(app);
+
+  try {
+    // 1. Initial request stalls at 0.0% -> proxy aborts upstream, unloads stale models,
+    // reloads with offload_kv_cache_to_gpu=false & parallel=1, and streams the recovered reply
+    const recoveredResp = await fetch(`${proxyServer.baseUrl}/api/local-llm/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: stallingLmStudio.baseUrl,
+        model: 'prism-ml/test-27b',
+        target_context_length: 65536,
+        messages: [{ role: 'user', content: 'Hello' }],
+      }),
+    });
+    assert.equal(recoveredResp.status, 200);
+    const sse = await recoveredResp.text();
+    assert.ok(sse.includes('"content":"Recovered!"'));
+    assert.equal(abortedUpstreamRequests, 1);
+    assert.ok(unloadedIds.includes('old/model-9b'));
+    assert.ok(unloadedIds.includes('prism-ml/test-27b'));
+    assert.equal(loadPayloads[0]?.offload_kv_cache_to_gpu, false);
+    assert.equal(loadPayloads[0]?.parallel, 1);
+
+    // 2. If it still stalls even after CPU KV reload, proxy returns HTTP 504 instead of hanging forever
+    forcePermanentStall = true;
+    const timeoutResp = await fetch(`${proxyServer.baseUrl}/api/local-llm/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: stallingLmStudio.baseUrl,
+        model: 'prism-ml/test-27b',
+        target_context_length: 65536,
+        messages: [{ role: 'user', content: 'Hello again' }],
+      }),
+    });
+    assert.equal(timeoutResp.status, 504);
+    const timeoutJson = (await timeoutResp.json()) as { error: string };
+    assert.match(timeoutJson.error, /stalled during prompt processing/i);
+  } finally {
+    await closeServer(proxyServer.server);
+    await closeServer(stallingLmStudio.server);
+  }
+});
