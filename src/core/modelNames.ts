@@ -2,6 +2,7 @@ import type { BackendType } from './types';
 
 export type ModelOrigin =
   | 'google'
+  | 'gemma'
   | 'qwen'
   | 'meta'
   | 'mistral'
@@ -12,6 +13,7 @@ export type ModelOrigin =
   | 'nvidia'
   | 'kimi'
   | 'xai'
+  | 'grok'
   | 'cohere'
   | 'huggingface'
   | 'perplexity'
@@ -19,11 +21,12 @@ export type ModelOrigin =
   | 'minimax'
   | 'ibm'
   | 'yi'
-  | 'allenai'
-  | 'nous'
   | 'ollama'
+  | 'lmstudio'
   | 'apple'
   | 'amazon'
+  | 'groq'
+  | 'liquid'
   | 'inkling'
   | 'generic_spark'
   | 'generic_bot'
@@ -38,6 +41,7 @@ export const MODEL_ICON_OPTIONS: Array<{
   { id: 'generic_spark', label: 'Spark', group: 'generic' },
   { id: 'generic_bot', label: 'Bot', group: 'generic' },
   { id: 'google', label: 'Google', group: 'provider' },
+  { id: 'gemma', label: 'Gemma', group: 'provider' },
   { id: 'qwen', label: 'Qwen', group: 'provider' },
   { id: 'openai', label: 'ChatGPT', group: 'provider' },
   { id: 'anthropic', label: 'Claude', group: 'provider' },
@@ -47,19 +51,21 @@ export const MODEL_ICON_OPTIONS: Array<{
   { id: 'nvidia', label: 'NVIDIA', group: 'provider' },
   { id: 'kimi', label: 'Kimi', group: 'provider' },
   { id: 'xai', label: 'xAI', group: 'provider' },
+  { id: 'grok', label: 'Grok', group: 'provider' },
   { id: 'microsoft', label: 'Phi / MS', group: 'provider' },
   { id: 'cohere', label: 'Cohere', group: 'provider' },
   { id: 'huggingface', label: 'Hugging Face', group: 'provider' },
   { id: 'perplexity', label: 'Perplexity', group: 'provider' },
-  { id: 'zhipu', label: 'Zhipu GLM', group: 'provider' },
+  { id: 'zhipu', label: 'Z.ai / GLM', group: 'provider' },
   { id: 'minimax', label: 'MiniMax', group: 'provider' },
   { id: 'ibm', label: 'IBM', group: 'provider' },
   { id: 'yi', label: '01.AI / Yi', group: 'provider' },
-  { id: 'allenai', label: 'AllenAI', group: 'provider' },
-  { id: 'nous', label: 'Nous', group: 'provider' },
   { id: 'ollama', label: 'Ollama', group: 'provider' },
+  { id: 'lmstudio', label: 'LM Studio', group: 'provider' },
   { id: 'apple', label: 'Apple', group: 'provider' },
   { id: 'amazon', label: 'Amazon', group: 'provider' },
+  { id: 'groq', label: 'Groq', group: 'provider' },
+  { id: 'liquid', label: 'Liquid AI', group: 'provider' },
   { id: 'inkling', label: 'Inkling', group: 'provider' },
 ];
 
@@ -245,7 +251,7 @@ function detectOriginFromText(text: string): ModelOrigin | null {
     return 'microsoft';
   }
   if (/\bgrok\b/i.test(lower) || /(?:^|[-_/])grok/i.test(lower)) {
-    return 'xai';
+    return 'grok';
   }
   if (/\b(?:command[-_ ]?[ra]|c4ai|aya[-_ ]?expanse|cohere)\b/i.test(lower)) {
     return 'cohere';
@@ -265,11 +271,8 @@ function detectOriginFromText(text: string): ModelOrigin | null {
   if (/(?:^|[-_/])yi[-_ ]?(?:\d|coder|vl)/i.test(lower)) {
     return 'yi';
   }
-  if (/\b(?:olmo\d*|molmo|tulu[-_ ]?\d)\b/i.test(lower)) {
-    return 'allenai';
-  }
-  if (/\bhermes\b/i.test(lower)) {
-    return 'nous';
+  if (/\blfm\d*\b/i.test(lower) || /\bliquid\b/i.test(lower)) {
+    return 'liquid';
   }
   if (/\bopenelm\b/i.test(lower)) {
     return 'apple';
@@ -340,11 +343,12 @@ export function detectModelOrigin(params: {
     if (org === 'minimaxai' || org === 'minimax') return 'minimax';
     if (org === 'ibm-granite' || org === 'ibm') return 'ibm';
     if (org === '01-ai') return 'yi';
-    if (org === 'allenai') return 'allenai';
-    if (org === 'nousresearch') return 'nous';
     if (org === 'ollama') return 'ollama';
+    if (org === 'lmstudio' || org === 'lmstudio-community') return 'lmstudio';
     if (org === 'apple' || org === 'mlx-community') return 'apple';
     if (org === 'amazon' || org === 'aws') return 'amazon';
+    if (org === 'groq') return 'groq';
+    if (org === 'liquidai' || org === 'liquid') return 'liquid';
     if (org === 'openai') return 'openai';
     if (org === 'anthropic') return 'anthropic';
     if (org.includes('thinking') || org.includes('inkling')) return 'inkling';

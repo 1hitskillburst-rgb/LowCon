@@ -811,7 +811,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 <div className="mt-2 px-1.5 pb-1 text-[10.5px] font-semibold tracking-wide text-[var(--lc-surf-mute)] uppercase">
                                   Models &amp; Providers
                                 </div>
-                                <div className="grid max-h-[300px] grid-cols-3 gap-1 overflow-y-auto pr-0.5">
+                                <div className="grid max-h-[340px] grid-cols-3 gap-1 overflow-y-auto pr-0.5">
                                   {providerOptions.map((opt) => {
                                     const selected = hasCustomIcon && activeOrigin === opt.id;
                                     return (
