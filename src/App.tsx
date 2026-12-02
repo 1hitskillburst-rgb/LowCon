@@ -5307,6 +5307,7 @@ export const App: React.FC = () => {
                 onSelectLmModel={handleSelectLmModel}
                 effortLevel={workspace.settings.effortLevel}
                 chatWidth={workspace.settings.chatWidth ?? 'default'}
+                latexEnabled={workspace.settings.latexRenderingEnabled ?? true}
                 onChangeEffortLevel={(level) => {
                   setLastTurnInspection(null);
                   setWorkspace((prev) => ({
@@ -5419,6 +5420,7 @@ export const App: React.FC = () => {
                       width={isCompactViewport ? undefined : effectiveDesktopPreviewWidth}
                       onResizeWidth={isCompactViewport ? undefined : handleResizeFilePreview}
                       fullWidth={isCompactViewport}
+                      latexEnabled={workspace.settings.latexRenderingEnabled ?? true}
                       isInWorkspaceFiles={
                         Boolean(matchedWorkspaceFile) ||
                         workspaceFilenames.has(displayedPreviewFile.filename.toLowerCase())

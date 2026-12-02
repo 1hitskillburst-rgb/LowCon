@@ -63,7 +63,7 @@ import {
   LeftSidebarToggleButton,
   RightSidebarToggleButton,
 } from '../layout/SidebarToggleIcons';
-import { MarkdownMessage } from './MarkdownMessage';
+import { MarkdownMessage, PromptMathText } from './MarkdownMessage';
 import { ModelOriginIcon } from './ModelOriginIcon';
 
 const EFFORT_OPTIONS: Array<{ id: EffortLevel; label: string }> = [
@@ -261,6 +261,7 @@ interface ThinkingProcessBoxProps {
   isExpanded: boolean;
   isThinkingActive: boolean;
   isStreaming: boolean;
+  latexEnabled?: boolean;
   onToggle: () => void;
 }
 
@@ -271,6 +272,7 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
   isExpanded,
   isThinkingActive,
   isStreaming,
+  latexEnabled = true,
   onToggle,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -330,7 +332,7 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
           data-testid={`thinking-content-${messageId}`}
           className="max-h-72 overflow-y-auto border-t border-[var(--lc-panel-line)] px-3 py-2.5"
         >
-          <MarkdownMessage content={thinkingContent} compact />
+          <MarkdownMessage content={thinkingContent} compact latexEnabled={latexEnabled} />
         </div>
       )}
     </div>
@@ -352,6 +354,7 @@ interface ChatViewProps {
   onSelectLmModel: (modelName: string) => void;
   effortLevel: EffortLevel;
   chatWidth?: ChatWidthPreset;
+  latexEnabled?: boolean;
   onChangeEffortLevel: (level: EffortLevel) => void;
   backendLabel?: string;
   workerStatus: WorkerStatus;
@@ -412,6 +415,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSelectLmModel,
   effortLevel,
   chatWidth = 'default',
+  latexEnabled = true,
   onChangeEffortLevel,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
@@ -839,7 +843,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 ))}
                               </div>
                             )}
-                            <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{displayPromptText}</div>
+                            <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                              <PromptMathText content={displayPromptText} latexEnabled={latexEnabled} />
+                            </div>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 pl-4">
@@ -915,6 +921,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             isExpanded={isThinkingExpanded}
                             isThinkingActive={isThinkingActive}
                             isStreaming={isMsgStreaming}
+                            latexEnabled={latexEnabled}
                             onToggle={() =>
                               setExpandedThinkingIds((prev) => ({
                                 ...prev,
@@ -930,7 +937,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               {msg.content}
                             </div>
                           ) : (
-                            <MarkdownMessage content={msg.content} />
+                            <MarkdownMessage content={msg.content} latexEnabled={latexEnabled} />
                           )
                         ) : isMsgStreaming ? (
                           <p

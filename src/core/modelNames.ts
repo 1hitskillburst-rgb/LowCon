@@ -1,6 +1,7 @@
 import type { BackendType } from './types';
 
 export type ModelOrigin =
+  | 'lowcon'
   | 'google'
   | 'gemma'
   | 'qwen'
@@ -40,6 +41,7 @@ export const MODEL_ICON_OPTIONS: Array<{
   { id: 'default', label: 'Chip', group: 'generic' },
   { id: 'generic_spark', label: 'Spark', group: 'generic' },
   { id: 'generic_bot', label: 'Bot', group: 'generic' },
+  { id: 'lowcon', label: 'LowCon', group: 'provider' },
   { id: 'google', label: 'Google', group: 'provider' },
   { id: 'gemma', label: 'Gemma', group: 'provider' },
   { id: 'qwen', label: 'Qwen', group: 'provider' },
@@ -72,6 +74,7 @@ export const MODEL_ICON_OPTIONS: Array<{
 const VALID_MODEL_ORIGINS = new Set<ModelOrigin>(MODEL_ICON_OPTIONS.map((opt) => opt.id));
 
 const EXACT_TOKEN_CASE: Record<string, string> = {
+  lowcon: 'LowCon',
   gemma: 'Gemma',
   qwen: 'Qwen',
   llama: 'Llama',
@@ -119,6 +122,12 @@ function formatToken(token: string): string {
 
   const exact = EXACT_TOKEN_CASE[lower];
   if (exact) return exact;
+
+  const lowconAttached = /^lowcon(\d+(?:\.\d+)?)$/i.exec(lower);
+  if (lowconAttached) {
+    const ver = lowconAttached[1].includes('.') ? lowconAttached[1] : `${lowconAttached[1]}.0`;
+    return `LowCon ${ver}`;
+  }
 
   const attached = ATTACHED_FAMILY_VERSION_PATTERN.exec(lower);
   if (attached) {
@@ -216,6 +225,9 @@ function detectOriginFromText(text: string): ModelOrigin | null {
 
   // Check underlying base model architecture/family first (handles fine-tunes & distills,
   // e.g. `bartowski/DeepSeek-R1-Distill-Qwen-14B` -> `qwen`, `unsloth/gemma-4-e2b` -> `google`)
+  if (/\blowcon\d*\b/i.test(lower) || /(?:^|[-_/])lowcon/i.test(lower)) {
+    return 'lowcon';
+  }
   if (/\b(?:nemotron|nvidia)\b/i.test(lower)) {
     return 'nvidia';
   }
@@ -327,6 +339,7 @@ export function detectModelOrigin(params: {
   // 4. Publisher prefix fallback (e.g. `google/...`, `thinking-machines/...`)
   if (params.modelId && params.modelId.includes('/')) {
     const org = params.modelId.slice(0, params.modelId.indexOf('/')).toLowerCase();
+    if (org === 'lowcon') return 'lowcon';
     if (org === 'google') return 'google';
     if (org === 'qwen') return 'qwen';
     if (org === 'meta-llama' || org === 'meta') return 'meta';

@@ -1,6 +1,7 @@
 import React, { useId } from 'react';
 import { Bot, Cpu, Droplet, Sparkles } from 'lucide-react';
 import type { ModelOrigin } from '../../core/modelNames';
+import { LowConLogoMark } from '../layout/LowConBrand';
 import { BRAND_ICON_CATALOG, type BrandSvgNode } from './brandIconCatalog.generated';
 
 interface ModelOriginIconProps {
@@ -10,6 +11,7 @@ interface ModelOriginIconProps {
 }
 
 const ORIGIN_TITLES: Record<ModelOrigin, string> = {
+  lowcon: 'LowCon',
   google: 'Google',
   gemma: 'Gemma',
   qwen: 'Qwen',
@@ -99,6 +101,16 @@ export const ModelOriginIcon: React.FC<ModelOriginIconProps> = ({
   }
 
   switch (origin) {
+    case 'lowcon':
+      return (
+        <LowConLogoMark
+          size={size}
+          className={className}
+          data-origin="lowcon"
+          data-testid="model-origin-icon-lowcon"
+        />
+      );
+
     case 'inkling':
       return (
         <Droplet

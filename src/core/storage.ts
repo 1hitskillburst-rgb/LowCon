@@ -116,6 +116,7 @@ export function createDefaultSettings(): AppSettings {
     storageNamespace: 'localStorage://lowcon.workspace.v1 (Unsealed — enable Vault for AES-256-GCM at rest)',
     theme: createDefaultTheme(),
     chatWidth: 'default',
+    latexRenderingEnabled: true,
     effortLevel: 'medium',
     promptEffortEnabled: false,
     promptEffortPrompts: { ...DEFAULT_PROMPT_EFFORT_PROMPTS },

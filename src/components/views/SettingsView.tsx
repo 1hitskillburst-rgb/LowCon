@@ -580,6 +580,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 })}
               </div>
             </div>
+
+            <div className="mt-4 border-t border-[var(--lc-surf-line)] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                    LaTeX Math Rendering
+                  </div>
+                  <p className="text-[12px] text-[var(--lc-surf-mute)]">
+                    Render inline and display LaTeX expressions ($...$, $$...$$, \(...\), \[...\],
+                    and math environments) using KaTeX.
+                  </p>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] font-semibold text-[var(--lc-surf-ink)]">
+                  <input
+                    type="checkbox"
+                    data-testid="toggle-latex-rendering"
+                    checked={settings.latexRenderingEnabled ?? true}
+                    onChange={(e) =>
+                      onUpdateSettings({ latexRenderingEnabled: e.target.checked })
+                    }
+                    className="h-4 w-4 rounded border-[var(--lc-surf-line)] accent-[var(--lc-accent)]"
+                  />
+                  <span>{(settings.latexRenderingEnabled ?? true) ? 'Enabled' : 'Disabled'}</span>
+                </label>
+              </div>
+            </div>
           </section>
               </>
             )}

@@ -87,8 +87,11 @@ test('SidebarNav removes Settings from primary nav and places Settings cog right
   assert.ok(mainNavHtml.includes('>Memory<'));
   assert.equal(mainNavHtml.includes('Settings'), false);
 
-  // Brand header removes "Local model workbench" and displays small v1.0.0 version label
+  // Brand header renders LowCon interlocking logo mark, gradient wordmark (capital C), and small v1.0.0 version label
   assert.equal(html.includes('Local model workbench'), false);
+  assert.ok(html.includes('data-testid="sidebar-brand-lockup"'));
+  assert.ok(html.includes('data-testid="sidebar-brand-mark"'));
+  assert.ok(html.includes('data-testid="sidebar-brand-wordmark"'));
   assert.ok(html.includes('LowCon'));
   assert.ok(html.includes('data-testid="sidebar-app-version"'));
   assert.ok(html.includes('v1.0.0'));

@@ -9,6 +9,7 @@ import {
 import { formatCompactTokens } from '../../core/tokenUsage';
 import type { NavigationTab, Session } from '../../core/types';
 import type { WorkspaceOverlayKind } from '../../core/workspaceOverlay';
+import { LowConBrandLockup } from './LowConBrand';
 import { SidebarResizeHandle } from './SidebarToggleIcons';
 
 interface SidebarNavProps {
@@ -67,33 +68,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       className="relative flex h-full shrink-0 flex-col border-r border-[var(--lc-line)] bg-[var(--lc-side)] px-3.5 pt-5 pb-4 text-[var(--lc-side-ink)]"
     >
       {/* Brand Header */}
-      <div className="flex items-center gap-2.5">
-        <svg
-          width="26"
-          height="26"
-          viewBox="0 0 26 26"
-          fill="none"
-          aria-hidden="true"
-          className="shrink-0"
-        >
-          <rect x="1.5" y="1.5" width="23" height="23" rx="5" stroke="var(--lc-side-ink)" strokeWidth="2" />
-          <line x1="8" y1="2" x2="8" y2="24" stroke="var(--lc-accent)" strokeWidth="2" />
-          <line x1="12" y1="8" x2="21" y2="8" stroke="var(--lc-side-ink)" strokeWidth="2" />
-          <line x1="12" y1="13" x2="21" y2="13" stroke="var(--lc-side-ink)" strokeWidth="2" />
-          <line x1="12" y1="18" x2="17" y2="18" stroke="var(--lc-side-ink)" strokeWidth="2" />
-        </svg>
-        <div className="flex min-w-0 items-baseline gap-1.5">
-          <span className="text-[19px] leading-none font-bold tracking-tight text-[var(--lc-side-ink)]">
-            LowCon
-          </span>
-          <span
-            data-testid="sidebar-app-version"
-            className="text-[11px] leading-none font-medium text-[var(--lc-side-mute)] tabular-nums"
-          >
-            v1.0.0
-          </span>
-        </div>
-      </div>
+      <LowConBrandLockup />
 
       {/* Primary Navigation Tabs */}
       <nav aria-label="Main sections" className="mt-5 flex flex-col gap-1">

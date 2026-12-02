@@ -15,15 +15,18 @@ import {
 import {
   parseInlineTokens,
   parseMarkdownBlocks,
+  tokenizeMathSegments,
   type CalloutKind,
   type InlineToken,
   type ListBlock,
   type MarkdownBlock,
+  type ParseMarkdownOptions,
 } from '../../core/markdown';
 
 interface MarkdownMessageProps {
   content: string;
   compact?: boolean;
+  latexEnabled?: boolean;
 }
 
 const CALLOUT_STYLES: Record<
@@ -146,7 +149,14 @@ const CodeBlockView: React.FC<{ lang: string; code: string; closed: boolean; com
   );
 };
 
-function renderInlineTokens(tokens: InlineToken[], keyPrefix: string): React.ReactNode[] {
+const MATH_BLOCK_CLASS =
+  'my-2 block overflow-x-auto rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3.5 py-2.5 text-center text-[var(--lc-surf-ink)]';
+
+function renderInlineTokens(
+  tokens: InlineToken[],
+  keyPrefix: string,
+  options?: ParseMarkdownOptions,
+): React.ReactNode[] {
   return tokens.map((token, idx) => {
     const key = `${keyPrefix}-${idx}`;
     switch (token.type) {
@@ -164,35 +174,42 @@ function renderInlineTokens(tokens: InlineToken[], keyPrefix: string): React.Rea
           </code>
         );
       case 'math':
-        return (
+        return token.display ? (
           <span
             key={key}
-            className="inline-block align-middle"
+            data-testid="math-block"
+            className={MATH_BLOCK_CLASS}
+            dangerouslySetInnerHTML={{ __html: renderKatexHtml(token.expr, true) }}
+          />
+        ) : (
+          <span
+            key={key}
+            className="align-baseline"
             dangerouslySetInnerHTML={{ __html: renderKatexHtml(token.expr, false) }}
           />
         );
       case 'bold':
         return (
           <strong key={key} className="font-semibold text-[var(--lc-ink)]">
-            {renderInlineTokens(token.children, key)}
+            {renderInlineTokens(token.children, key, options)}
           </strong>
         );
       case 'italic':
         return (
           <em key={key} className="italic">
-            {renderInlineTokens(token.children, key)}
+            {renderInlineTokens(token.children, key, options)}
           </em>
         );
       case 'bold_italic':
         return (
           <strong key={key} className="font-semibold italic text-[var(--lc-ink)]">
-            {renderInlineTokens(token.children, key)}
+            {renderInlineTokens(token.children, key, options)}
           </strong>
         );
       case 'strike':
         return (
           <del key={key} className="text-[var(--lc-mute)] line-through">
-            {renderInlineTokens(token.children, key)}
+            {renderInlineTokens(token.children, key, options)}
           </del>
         );
       case 'kbd':
@@ -213,7 +230,7 @@ function renderInlineTokens(tokens: InlineToken[], keyPrefix: string): React.Rea
             rel="noopener noreferrer"
             className="font-medium text-[var(--lc-accent)] underline decoration-[var(--lc-accent)]/40 underline-offset-2 hover:decoration-[var(--lc-accent)]"
           >
-            {renderInlineTokens(token.label, key)}
+            {renderInlineTokens(token.label, key, options)}
           </a>
         );
       case 'image':
@@ -246,8 +263,12 @@ function renderInlineTokens(tokens: InlineToken[], keyPrefix: string): React.Rea
   });
 }
 
-function renderInline(text: string, keyPrefix: string): React.ReactNode {
-  return renderInlineTokens(parseInlineTokens(text), keyPrefix);
+function renderInline(
+  text: string,
+  keyPrefix: string,
+  options?: ParseMarkdownOptions,
+): React.ReactNode {
+  return renderInlineTokens(parseInlineTokens(text, options), keyPrefix, options);
 }
 
 const HEADING_CLASSES: Record<1 | 2 | 3 | 4 | 5 | 6, string> = {
@@ -265,7 +286,11 @@ const ALIGN_CLASS: Record<'left' | 'center' | 'right', string> = {
   right: 'text-right',
 };
 
-function renderList(list: ListBlock, keyPrefix: string): React.ReactNode {
+function renderList(
+  list: ListBlock,
+  keyPrefix: string,
+  options?: ParseMarkdownOptions,
+): React.ReactNode {
   const Tag = list.ordered ? 'ol' : 'ul';
   const listClass = list.ordered
     ? 'list-decimal space-y-1 pl-6'
@@ -288,9 +313,9 @@ function renderList(list: ListBlock, keyPrefix: string): React.ReactNode {
               />
             )}
             <div className="min-w-0 flex-1 space-y-1">
-              <div>{renderInline(item.text, itemKey)}</div>
+              <div>{renderInline(item.text, itemKey, options)}</div>
               {item.children?.map((child, childIdx) =>
-                renderList(child, `${itemKey}-child-${childIdx}`),
+                renderList(child, `${itemKey}-child-${childIdx}`, options),
               )}
             </div>
           </li>
@@ -300,7 +325,12 @@ function renderList(list: ListBlock, keyPrefix: string): React.ReactNode {
   );
 }
 
-function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string, compact?: boolean): React.ReactNode {
+function renderBlocks(
+  blocks: MarkdownBlock[],
+  keyPrefix: string,
+  compact?: boolean,
+  options?: ParseMarkdownOptions,
+): React.ReactNode {
   return blocks.map((block, idx) => {
     const key = `${keyPrefix}-${idx}`;
     switch (block.type) {
@@ -308,7 +338,7 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string, compact?: bool
         const HeadingTag = `h${block.depth}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
         return (
           <HeadingTag key={key} className={HEADING_CLASSES[block.depth]}>
-            {renderInline(block.text, key)}
+            {renderInline(block.text, key, options)}
           </HeadingTag>
         );
       }
@@ -327,7 +357,7 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string, compact?: bool
           <div
             key={key}
             data-testid="math-block"
-            className="my-2 overflow-x-auto rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3.5 py-2.5 text-center text-[var(--lc-surf-ink)]"
+            className={MATH_BLOCK_CLASS}
             dangerouslySetInnerHTML={{ __html: renderKatexHtml(block.expr, true) }}
           />
         );
@@ -339,7 +369,7 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string, compact?: bool
             key={key}
             className="my-2 space-y-1.5 border-l-[3px] border-[var(--lc-line)] pl-3.5 text-[var(--lc-ink2)]"
           >
-            {renderBlocks(block.blocks, key, compact)}
+            {renderBlocks(block.blocks, key, compact, options)}
           </blockquote>
         );
       case 'callout': {
@@ -354,7 +384,7 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string, compact?: bool
               <span>{block.title}</span>
             </div>
             <div className="space-y-1.5 text-[14px] text-[var(--lc-ink)]">
-              {renderBlocks(block.blocks, key, compact)}
+              {renderBlocks(block.blocks, key, compact, options)}
             </div>
           </div>
         );
@@ -374,7 +404,7 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string, compact?: bool
                           align ? ALIGN_CLASS[align] : 'text-left'
                         }`}
                       >
-                        {renderInline(header, `${key}-th-${hIdx}`)}
+                        {renderInline(header, `${key}-th-${hIdx}`, options)}
                       </th>
                     );
                   })}
@@ -392,7 +422,7 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string, compact?: bool
                             align ? ALIGN_CLASS[align] : 'text-left'
                           }`}
                         >
-                          {renderInline(cell, `${key}-td-${rIdx}-${cIdx}`)}
+                          {renderInline(cell, `${key}-td-${rIdx}-${cIdx}`, options)}
                         </td>
                       );
                     })}
@@ -403,7 +433,7 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string, compact?: bool
           </div>
         );
       case 'list':
-        return renderList(block, key);
+        return renderList(block, key, options);
       case 'details':
         return (
           <details
@@ -411,25 +441,71 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string, compact?: bool
             className="my-2 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3.5 py-2 text-[var(--lc-surf-ink)]"
           >
             <summary className="cursor-pointer text-[13.5px] font-semibold text-[var(--lc-surf-ink)]">
-              {renderInline(block.summary, `${key}-summary`)}
+              {renderInline(block.summary, `${key}-summary`, options)}
             </summary>
             <div className="mt-2 space-y-2 border-t border-[var(--lc-surf-line)] pt-2 text-[14px]">
-              {renderBlocks(block.blocks, `${key}-body`, compact)}
+              {renderBlocks(block.blocks, `${key}-body`, compact, options)}
             </div>
           </details>
         );
       case 'paragraph':
         return (
           <p key={key} className="leading-relaxed">
-            {renderInline(block.text, key)}
+            {renderInline(block.text, key, options)}
           </p>
         );
     }
   });
 }
 
-export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content, compact }) => {
-  const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
+export const PromptMathText: React.FC<{ content: string; latexEnabled?: boolean }> = ({
+  content,
+  latexEnabled = true,
+}) => {
+  const segments = useMemo(
+    () => (latexEnabled ? tokenizeMathSegments(content) : null),
+    [content, latexEnabled],
+  );
+
+  if (!segments || segments.every((seg) => seg.type === 'text')) {
+    return <>{content}</>;
+  }
+
+  return (
+    <>
+      {segments.map((seg, idx) => {
+        if (seg.type === 'text') {
+          return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
+        }
+        return seg.display ? (
+          <span
+            key={idx}
+            data-testid="math-block"
+            className={MATH_BLOCK_CLASS}
+            dangerouslySetInnerHTML={{ __html: renderKatexHtml(seg.expr, true) }}
+          />
+        ) : (
+          <span
+            key={idx}
+            className="align-baseline"
+            dangerouslySetInnerHTML={{ __html: renderKatexHtml(seg.expr, false) }}
+          />
+        );
+      })}
+    </>
+  );
+};
+
+export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({
+  content,
+  compact,
+  latexEnabled = true,
+}) => {
+  const parseOptions = useMemo<ParseMarkdownOptions>(
+    () => ({ latex: latexEnabled }),
+    [latexEnabled],
+  );
+  const blocks = useMemo(() => parseMarkdownBlocks(content, parseOptions), [content, parseOptions]);
 
   return (
     <div
@@ -440,7 +516,7 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content, compa
           : 'space-y-2.5 text-[15.5px] leading-relaxed break-words text-[var(--lc-ink)]'
       }
     >
-      {renderBlocks(blocks, 'md', compact)}
+      {renderBlocks(blocks, 'md', compact, parseOptions)}
     </div>
   );
 };

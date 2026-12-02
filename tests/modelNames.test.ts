@@ -17,6 +17,7 @@ test('formatCleanModelName cleans publisher prefixes, noisy suffixes, and parame
   assert.equal(formatCleanModelName('qwen2.5-7b-instruct'), 'Qwen 2.5 7B');
   assert.equal(formatCleanModelName('lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF'), 'Llama 3.1 8B');
   assert.equal(formatCleanModelName('openai/gpt-oss-20b'), 'GPT OSS 20B');
+  assert.equal(formatCleanModelName('lowcon1-4b'), 'LowCon 1.0 4B');
   assert.equal(formatCleanModelName('bartowski/DeepSeek-R1-Distill-Qwen-14B-Q4_K_M'), 'DeepSeek R1 Distill Qwen 14B Q4_K_M');
 });
 
@@ -38,6 +39,7 @@ test('detectModelOrigin identifies base model family across fine-tunes, architec
   assert.equal(detectModelOrigin({ modelId: 'bartowski/DeepSeek-R1-Distill-Qwen-14B-Q4_K_M' }), 'qwen');
   assert.equal(detectModelOrigin({ modelId: 'lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF' }), 'meta');
   assert.equal(detectModelOrigin({ modelId: 'thinking-machines/Inkling-2-Mini' }), 'inkling');
+  assert.equal(detectModelOrigin({ modelId: 'lowcon1-4b' }), 'lowcon');
   assert.equal(detectModelOrigin({ architecture: 'mistral' }), 'mistral');
   assert.equal(detectModelOrigin({ modelId: 'custom/unknown-model-v1' }), 'default');
   assert.equal(detectModelOrigin({ backendType: 'mock', architecture: 'qwen2' }), 'default');

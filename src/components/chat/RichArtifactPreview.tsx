@@ -16,9 +16,13 @@ export type RichArtifactPreviewKind = Exclude<ArtifactPreviewKind, 'code'>;
 export interface RichArtifactPreviewProps {
   file: GeneratedFileArtifact;
   kind: RichArtifactPreviewKind;
+  latexEnabled?: boolean;
 }
 
-const MarkdownPreview: React.FC<{ content: string }> = ({ content }) => {
+const MarkdownPreview: React.FC<{ content: string; latexEnabled?: boolean }> = ({
+  content,
+  latexEnabled = true,
+}) => {
   if (!content.trim()) {
     return (
       <div
@@ -35,7 +39,7 @@ const MarkdownPreview: React.FC<{ content: string }> = ({ content }) => {
       data-testid="rich-markdown-preview"
       className="h-full min-h-0 w-full overflow-auto bg-[var(--lc-bg)] px-6 py-5 text-[var(--lc-ink)]"
     >
-      <MarkdownMessage content={content} />
+      <MarkdownMessage content={content} latexEnabled={latexEnabled} />
     </div>
   );
 };
@@ -221,10 +225,14 @@ const HtmlPreview: React.FC<{ file: GeneratedFileArtifact }> = ({ file }) => {
   );
 };
 
-export const RichArtifactPreview: React.FC<RichArtifactPreviewProps> = ({ file, kind }) => {
+export const RichArtifactPreview: React.FC<RichArtifactPreviewProps> = ({
+  file,
+  kind,
+  latexEnabled = true,
+}) => {
   switch (kind) {
     case 'markdown':
-      return <MarkdownPreview content={file.content} />;
+      return <MarkdownPreview content={file.content} latexEnabled={latexEnabled} />;
     case 'csv':
       return <CsvPreview file={file} />;
     case 'svg':

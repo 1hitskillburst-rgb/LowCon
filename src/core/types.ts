@@ -350,6 +350,7 @@ export interface AppSettings {
   storageNamespace: string;
   theme?: ThemeSettings;
   chatWidth?: ChatWidthPreset;
+  latexRenderingEnabled?: boolean;
   effortLevel: EffortLevel;
   promptEffortEnabled: boolean;
   promptEffortPrompts: PromptEffortPrompts;

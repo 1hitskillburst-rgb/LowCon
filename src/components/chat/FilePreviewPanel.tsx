@@ -36,6 +36,7 @@ interface FilePreviewPanelProps {
   width?: number;
   onResizeWidth?: (width: number) => void;
   fullWidth?: boolean;
+  latexEnabled?: boolean;
 }
 
 function renderKindIcon(kind: ArtifactPreviewKind): React.ReactNode {
@@ -63,6 +64,7 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
   width = FILE_PREVIEW_DEFAULT_WIDTH,
   onResizeWidth,
   fullWidth = false,
+  latexEnabled = true,
 }) => {
   const [copied, setCopied] = useState(false);
   const [wordWrap, setWordWrap] = useState(false);
@@ -325,7 +327,7 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
       {/* Rich Preview or Line-numbered Syntax-Highlighted Code */}
       {isRichFormat && activeViewMode === 'preview' ? (
         <div className="min-h-0 flex-1 overflow-hidden">
-          <RichArtifactPreview file={file} kind={previewKind} />
+          <RichArtifactPreview file={file} kind={previewKind} latexEnabled={latexEnabled} />
         </div>
       ) : wordWrap ? (
         <div

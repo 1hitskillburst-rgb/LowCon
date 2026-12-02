@@ -7,8 +7,9 @@ import {
   parseMarkdownBlocks,
   sanitizeHref,
   sanitizeImageSrc,
+  tokenizeMathSegments,
 } from '../src/core/markdown.ts';
-import { MarkdownMessage } from '../src/components/chat/MarkdownMessage.tsx';
+import { MarkdownMessage, PromptMathText } from '../src/components/chat/MarkdownMessage.tsx';
 
 test('parses closed and streaming unclosed fenced code blocks', () => {
   const md = [
@@ -192,4 +193,72 @@ test('sanitizes unsafe link protocols, blocks protocol-relative URLs, and handle
   assert.ok(rendered.includes('data-testid="blocked-remote-image"'));
   assert.equal(rendered.includes('<img src="https://tracker.test/px.png"'), false);
   assert.ok(rendered.includes('src="data:image/png;base64,AAA"'));
+});
+
+test('renders spaced inline $ math, inline \\\\[...\\\\], raw environments, ```math blocks, and multi-block lines without breaking currency or code', () => {
+  const md = [
+    'Spaced math $ x + y = z $ and $ \\alpha_1 $ plus $100 and $25.50 or `$x$` in code.',
+    '',
+    'Inline display: \\[ \\frac{a}{b} = c \\] after text.',
+    '',
+    '1. First step \\[ \\begin{pmatrix} 1 \\\\ 2 \\end{pmatrix} \\]',
+    '2. Piecewise \\begin{cases} 1 & x > 0 \\\\ 0 & x \\le 0 \\end{cases}',
+    '',
+    '$$ a = 1 $$ and $$ b = 2 $$',
+    '',
+    '$$',
+    'y = mx + b',
+    '$$ where $m$ is slope.',
+    '',
+    '```math',
+    '\\int_0^1 x^2 \\, dx = \\frac{1}{3}',
+    '```',
+    '',
+    '\\begin{align*}',
+    'u &= v + 1 \\\\',
+    'w &= u^2',
+    '\\end{align*}',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(md);
+  const inlineParagraph = blocks[0];
+  assert.equal(inlineParagraph.type, 'paragraph');
+  if (inlineParagraph.type === 'paragraph') {
+    const tokens = parseInlineTokens(inlineParagraph.text);
+    const mathExprs = tokens.filter((t) => t.type === 'math').map((t) => t.expr);
+    assert.deepEqual(mathExprs, ['x + y = z', '\\alpha_1']);
+    assert.ok(tokens.some((t) => t.type === 'code' && t.code === '$x$'));
+    const plain = tokens
+      .filter((t): t is { type: 'text'; text: string } => t.type === 'text')
+      .map((t) => t.text)
+      .join('');
+    assert.ok(plain.includes('$100'));
+    assert.ok(plain.includes('$25.50'));
+  }
+
+  const rendered = renderToStaticMarkup(React.createElement(MarkdownMessage, { content: md }));
+  assert.ok(rendered.includes('class="katex"'));
+  assert.ok(rendered.includes('data-testid="math-block"'));
+  assert.ok(rendered.includes('where '));
+  assert.ok(rendered.includes('$100'));
+  assert.ok(rendered.includes('>$x$</code>'));
+
+  // Disabling LaTeX leaves math delimiters unrendered while preserving markdown
+  const disabledHtml = renderToStaticMarkup(
+    React.createElement(MarkdownMessage, {
+      content: '**Bold** $x^2 + 1$',
+      latexEnabled: false,
+    }),
+  );
+  assert.equal(disabledHtml.includes('class="katex"'), false);
+  assert.ok(disabledHtml.includes('$x^2 + 1$'));
+  assert.ok(disabledHtml.includes('<strong'));
+
+  // User prompt math segments keep plain text verbatim and render math cleanly
+  const promptSegs = tokenizeMathSegments('Solve $ x^2 = 4 $ and `$ignored$`');
+  assert.equal(promptSegs.filter((s) => s.type === 'math').length, 1);
+  const promptHtml = renderToStaticMarkup(
+    React.createElement(PromptMathText, { content: 'Solve \\[ x^2 = 4 \\] cleanly' }),
+  );
+  assert.ok(promptHtml.includes('class="katex"'));
 });
