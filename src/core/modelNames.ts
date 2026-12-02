@@ -9,6 +9,21 @@ export type ModelOrigin =
   | 'openai'
   | 'microsoft'
   | 'anthropic'
+  | 'nvidia'
+  | 'kimi'
+  | 'xai'
+  | 'cohere'
+  | 'huggingface'
+  | 'perplexity'
+  | 'zhipu'
+  | 'minimax'
+  | 'ibm'
+  | 'yi'
+  | 'allenai'
+  | 'nous'
+  | 'ollama'
+  | 'apple'
+  | 'amazon'
   | 'inkling'
   | 'generic_spark'
   | 'generic_bot'
@@ -29,7 +44,22 @@ export const MODEL_ICON_OPTIONS: Array<{
   { id: 'meta', label: 'Meta', group: 'provider' },
   { id: 'mistral', label: 'Mistral', group: 'provider' },
   { id: 'deepseek', label: 'DeepSeek', group: 'provider' },
+  { id: 'nvidia', label: 'NVIDIA', group: 'provider' },
+  { id: 'kimi', label: 'Kimi', group: 'provider' },
+  { id: 'xai', label: 'xAI', group: 'provider' },
   { id: 'microsoft', label: 'Phi / MS', group: 'provider' },
+  { id: 'cohere', label: 'Cohere', group: 'provider' },
+  { id: 'huggingface', label: 'Hugging Face', group: 'provider' },
+  { id: 'perplexity', label: 'Perplexity', group: 'provider' },
+  { id: 'zhipu', label: 'Zhipu GLM', group: 'provider' },
+  { id: 'minimax', label: 'MiniMax', group: 'provider' },
+  { id: 'ibm', label: 'IBM', group: 'provider' },
+  { id: 'yi', label: '01.AI / Yi', group: 'provider' },
+  { id: 'allenai', label: 'AllenAI', group: 'provider' },
+  { id: 'nous', label: 'Nous', group: 'provider' },
+  { id: 'ollama', label: 'Ollama', group: 'provider' },
+  { id: 'apple', label: 'Apple', group: 'provider' },
+  { id: 'amazon', label: 'Amazon', group: 'provider' },
   { id: 'inkling', label: 'Inkling', group: 'provider' },
 ];
 
@@ -42,6 +72,11 @@ const EXACT_TOKEN_CASE: Record<string, string> = {
   mistral: 'Mistral',
   mixtral: 'Mixtral',
   deepseek: 'DeepSeek',
+  nemotron: 'Nemotron',
+  kimi: 'Kimi',
+  grok: 'Grok',
+  glm: 'GLM',
+  minimax: 'MiniMax',
   phi: 'Phi',
   gpt: 'GPT',
   oss: 'OSS',
@@ -53,12 +88,15 @@ const EXACT_TOKEN_CASE: Record<string, string> = {
   dolphin: 'Dolphin',
   smollm: 'SmolLM',
   smollm2: 'SmolLM2',
+  smollm3: 'SmolLM3',
   tinyllama: 'TinyLlama',
   granite: 'Granite',
   olmo: 'OLMo',
+  olmo2: 'OLMo2',
   yi: 'Yi',
   vl: 'VL',
   r1: 'R1',
+  k2: 'K2',
   v2: 'V2',
   v3: 'V3',
 };
@@ -68,7 +106,7 @@ const STRIP_TRAILING_TOKENS = new Set(['gguf', 'hf', 'mlx', 'instruct', 'chat', 
 const QUANT_PATTERN = /^q\d+(?:_[a-z0-9]+)*$/i;
 const COMPACT_E_SIZE_PATTERN = /^e(\d+(?:\.\d+)?)b$/i;
 const SIZE_B_PATTERN = /^(\d+(?:\.\d+)?)([bm])$/i;
-const ATTACHED_FAMILY_VERSION_PATTERN = /^(gemma|qwen|llama|phi|mistral|deepseek)(\d+(?:\.\d+)?)$/i;
+const ATTACHED_FAMILY_VERSION_PATTERN = /^(gemma|qwen|llama|phi|mistral|deepseek|glm|olmo)(\d+(?:\.\d+)?)$/i;
 
 function formatToken(token: string): string {
   const lower = token.toLowerCase();
@@ -172,6 +210,12 @@ function detectOriginFromText(text: string): ModelOrigin | null {
 
   // Check underlying base model architecture/family first (handles fine-tunes & distills,
   // e.g. `bartowski/DeepSeek-R1-Distill-Qwen-14B` -> `qwen`, `unsloth/gemma-4-e2b` -> `google`)
+  if (/\b(?:nemotron|nvidia)\b/i.test(lower)) {
+    return 'nvidia';
+  }
+  if (/\b(?:kimi|moonshot)\b/i.test(lower) || /(?:^|[-_/])kimi/i.test(lower)) {
+    return 'kimi';
+  }
   if (/\b(?:distill[-_ ]?qwen|qwen\d*|qwq)\b/i.test(lower) || /(?:^|[-_/])qwen/i.test(lower)) {
     return 'qwen';
   }
@@ -183,7 +227,7 @@ function detectOriginFromText(text: string): ModelOrigin | null {
   ) {
     return 'meta';
   }
-  if (/\b(?:gemma\d*|codegemma|paligemma|recurrentgemma)\b/i.test(lower) || /(?:^|[-_/])gemma/i.test(lower)) {
+  if (/\b(?:gemma\d*|codegemma|paligemma|recurrentgemma|gemini)\b/i.test(lower) || /(?:^|[-_/])gemma/i.test(lower)) {
     return 'google';
   }
   if (
@@ -191,11 +235,47 @@ function detectOriginFromText(text: string): ModelOrigin | null {
   ) {
     return 'mistral';
   }
+  if (/\br1[-_ ]?1776\b/i.test(lower) || /\b(?:perplexity|sonar)\b/i.test(lower)) {
+    return 'perplexity';
+  }
   if (/\bdeepseek\b/i.test(lower)) {
     return 'deepseek';
   }
   if (/\bphi[-_ ]?\d/i.test(lower) || /(?:^|[-_/])phi\d/i.test(lower)) {
     return 'microsoft';
+  }
+  if (/\bgrok\b/i.test(lower) || /(?:^|[-_/])grok/i.test(lower)) {
+    return 'xai';
+  }
+  if (/\b(?:command[-_ ]?[ra]|c4ai|aya[-_ ]?expanse|cohere)\b/i.test(lower)) {
+    return 'cohere';
+  }
+  if (/\b(?:smollm\d*|smolvlm\d*|starcoder\d*|zephyr)\b/i.test(lower)) {
+    return 'huggingface';
+  }
+  if (/\b(?:chatglm\d*|glm[-_ ]?\d|codegeex|cogvlm)\b/i.test(lower) || /(?:^|[-_/])glm\d/i.test(lower)) {
+    return 'zhipu';
+  }
+  if (/\bminimax\b/i.test(lower)) {
+    return 'minimax';
+  }
+  if (/\bgranite\b/i.test(lower)) {
+    return 'ibm';
+  }
+  if (/(?:^|[-_/])yi[-_ ]?(?:\d|coder|vl)/i.test(lower)) {
+    return 'yi';
+  }
+  if (/\b(?:olmo\d*|molmo|tulu[-_ ]?\d)\b/i.test(lower)) {
+    return 'allenai';
+  }
+  if (/\bhermes\b/i.test(lower)) {
+    return 'nous';
+  }
+  if (/\bopenelm\b/i.test(lower)) {
+    return 'apple';
+  }
+  if (/\b(?:amazon[-_ ]?nova|nova[-_ ]?(?:micro|lite|pro|premier))\b/i.test(lower)) {
+    return 'amazon';
   }
   if (/\binklings?\b/i.test(lower)) {
     return 'inkling';
@@ -249,7 +329,22 @@ export function detectModelOrigin(params: {
     if (org === 'meta-llama' || org === 'meta') return 'meta';
     if (org === 'mistralai' || org === 'mistral') return 'mistral';
     if (org === 'deepseek-ai' || org === 'deepseek') return 'deepseek';
+    if (org === 'nvidia') return 'nvidia';
+    if (org === 'moonshotai' || org === 'moonshot' || org === 'kimi') return 'kimi';
+    if (org === 'xai' || org === 'xai-org') return 'xai';
     if (org === 'microsoft') return 'microsoft';
+    if (org === 'cohereforai' || org === 'cohere' || org === 'coherelabs') return 'cohere';
+    if (org === 'huggingface' || org === 'huggingfacetb' || org === 'huggingfaceh4') return 'huggingface';
+    if (org === 'perplexity-ai' || org === 'perplexity') return 'perplexity';
+    if (org === 'thudm' || org === 'zai-org' || org === 'zhipuai') return 'zhipu';
+    if (org === 'minimaxai' || org === 'minimax') return 'minimax';
+    if (org === 'ibm-granite' || org === 'ibm') return 'ibm';
+    if (org === '01-ai') return 'yi';
+    if (org === 'allenai') return 'allenai';
+    if (org === 'nousresearch') return 'nous';
+    if (org === 'ollama') return 'ollama';
+    if (org === 'apple' || org === 'mlx-community') return 'apple';
+    if (org === 'amazon' || org === 'aws') return 'amazon';
     if (org === 'openai') return 'openai';
     if (org === 'anthropic') return 'anthropic';
     if (org.includes('thinking') || org.includes('inkling')) return 'inkling';

@@ -764,7 +764,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               <div
                                 role="menu"
                                 data-testid="lm-model-icon-menu"
-                                className="absolute top-full left-0 z-40 mt-1.5 w-[276px] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-2 text-[var(--lc-surf-ink)] shadow-xl"
+                                className="absolute top-full left-0 z-40 mt-1.5 w-[376px] max-w-[calc(100vw-3rem)] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-2 text-[var(--lc-surf-ink)] shadow-xl"
                               >
                                 <button
                                   type="button"
@@ -811,7 +811,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 <div className="mt-2 px-1.5 pb-1 text-[10.5px] font-semibold tracking-wide text-[var(--lc-surf-mute)] uppercase">
                                   Models &amp; Providers
                                 </div>
-                                <div className="grid grid-cols-3 gap-1">
+                                <div className="grid max-h-[300px] grid-cols-3 gap-1 overflow-y-auto pr-0.5">
                                   {providerOptions.map((opt) => {
                                     const selected = hasCustomIcon && activeOrigin === opt.id;
                                     return (

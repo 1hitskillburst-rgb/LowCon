@@ -68,8 +68,27 @@ test('resolveModelOrigin honors custom overrides (generic, ChatGPT, Claude) and 
   );
 });
 
-test('ModelOriginIcon renders all MODEL_ICON_OPTIONS including generic, ChatGPT, Claude, and Inkling', () => {
+test('detectModelOrigin identifies newly added AI labs including NVIDIA, Kimi, xAI, Cohere, Hugging Face, Perplexity, Zhipu, MiniMax, IBM, 01.AI, AllenAI, Nous, Ollama, Apple, and Amazon', () => {
+  assert.equal(detectModelOrigin({ modelId: 'nvidia/Llama-3.1-Nemotron-70B-Instruct' }), 'nvidia');
+  assert.equal(detectModelOrigin({ modelId: 'moonshotai/Kimi-K2-Instruct' }), 'kimi');
+  assert.equal(detectModelOrigin({ modelId: 'xai-org/grok-2' }), 'xai');
+  assert.equal(detectModelOrigin({ modelId: 'CohereForAI/c4ai-command-r-plus' }), 'cohere');
+  assert.equal(detectModelOrigin({ modelId: 'HuggingFaceTB/SmolLM2-1.7B-Instruct' }), 'huggingface');
+  assert.equal(detectModelOrigin({ modelId: 'perplexity-ai/r1-1776' }), 'perplexity');
+  assert.equal(detectModelOrigin({ modelId: 'THUDM/glm-4-9b-chat' }), 'zhipu');
+  assert.equal(detectModelOrigin({ modelId: 'MiniMaxAI/MiniMax-M1-80k' }), 'minimax');
+  assert.equal(detectModelOrigin({ modelId: 'ibm-granite/granite-3.1-8b-instruct' }), 'ibm');
+  assert.equal(detectModelOrigin({ modelId: '01-ai/Yi-1.5-9B-Chat' }), 'yi');
+  assert.equal(detectModelOrigin({ modelId: 'allenai/OLMo-2-1124-7B-Instruct' }), 'allenai');
+  assert.equal(detectModelOrigin({ modelId: 'NousResearch/Hermes-3-8B' }), 'nous');
+  assert.equal(detectModelOrigin({ modelId: 'ollama/custom-local' }), 'ollama');
+  assert.equal(detectModelOrigin({ modelId: 'apple/OpenELM-3B-Instruct' }), 'apple');
+  assert.equal(detectModelOrigin({ modelId: 'amazon/nova-pro-v1' }), 'amazon');
+});
+
+test('ModelOriginIcon renders all MODEL_ICON_OPTIONS including generic, NVIDIA, Kimi, ChatGPT, Claude, and Inkling', () => {
   assert.ok(MODEL_ICON_OPTIONS.filter((o) => o.group === 'generic').length === 3);
+  assert.ok(MODEL_ICON_OPTIONS.filter((o) => o.group === 'provider').length >= 24);
   for (const opt of MODEL_ICON_OPTIONS) {
     const html = renderToStaticMarkup(React.createElement(ModelOriginIcon, { origin: opt.id, size: 14 }));
     assert.ok(html.includes(`data-testid="model-origin-icon-${opt.id}"`));
