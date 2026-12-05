@@ -2450,6 +2450,7 @@ export const App: React.FC = () => {
       });
 
       let duplicateReadCount = 0;
+      let duplicateMemoryCount = 0;
 
       for (const tc of roundToolCalls) {
         const readSig = buildReadToolSignature(tc.function.name, tc.function.arguments);
@@ -3058,27 +3059,70 @@ export const App: React.FC = () => {
             createUuid,
             targetSession.title,
             targetSessionId,
+            { existingNotes: sessionMemoryNotes },
           );
           if (exec.ok) {
             hadUnresolvedToolError = false;
-            executedReadSignatures.clear();
-            sessionMemoryNotes = [exec.note, ...sessionMemoryNotes];
-            setWorkspace((prev) => ({
-              ...prev,
-              memoryNotes: [exec.note, ...prev.memoryNotes],
-            }));
-            pushActionEntry({
-              id: `act_${tc.id}`,
-              kind: 'memory',
-              verb: 'Saved note',
-              label: safeTruncateChars(exec.note.title, 40),
-              status: 'ok',
-            });
-            toolActivityLabels.push(`Saved note: ${safeTruncateChars(exec.note.title, 40)}`);
-            logger.info(
-              'memory',
-              `Tool save_memory_note created note ${exec.note.id} (pinned=${exec.note.isPinned})`,
-            );
+            if (exec.action === 'created') {
+              executedReadSignatures.clear();
+              sessionMemoryNotes = [exec.note, ...sessionMemoryNotes];
+              setWorkspace((prev) => ({
+                ...prev,
+                memoryNotes: prev.memoryNotes.some((n) => n.id === exec.note.id)
+                  ? prev.memoryNotes
+                  : [exec.note, ...prev.memoryNotes],
+              }));
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'memory',
+                verb: 'Saved note',
+                label: safeTruncateChars(exec.note.title, 40),
+                status: 'ok',
+              });
+              toolActivityLabels.push(`Saved note: ${safeTruncateChars(exec.note.title, 40)}`);
+              logger.info(
+                'memory',
+                `Tool save_memory_note created note ${exec.note.id} (pinned=${exec.note.isPinned})`,
+              );
+            } else if (exec.action === 'updated') {
+              executedReadSignatures.clear();
+              sessionMemoryNotes = sessionMemoryNotes.map((n) =>
+                n.id === exec.note.id ? exec.note : n,
+              );
+              setWorkspace((prev) => ({
+                ...prev,
+                memoryNotes: prev.memoryNotes.map((n) => (n.id === exec.note.id ? exec.note : n)),
+              }));
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'memory',
+                verb: 'Updated note',
+                label: safeTruncateChars(exec.note.title, 40),
+                status: 'ok',
+              });
+              toolActivityLabels.push(`Updated note: ${safeTruncateChars(exec.note.title, 40)}`);
+              logger.info(
+                'memory',
+                `Tool save_memory_note promoted existing note ${exec.note.id} (pinned=${exec.note.isPinned})`,
+              );
+            } else {
+              duplicateMemoryCount += 1;
+              const alreadyLabel = `Already in memory: ${safeTruncateChars(exec.note.title, 40)}`;
+              if (!toolActivityLabels.includes(alreadyLabel)) {
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'memory',
+                  verb: 'Already saved',
+                  label: safeTruncateChars(exec.note.title, 40),
+                  status: 'ok',
+                });
+                toolActivityLabels.push(alreadyLabel);
+              }
+              logger.info(
+                'memory',
+                `Tool save_memory_note skipped duplicate of ${exec.note.id}`,
+              );
+            }
           } else {
             pushActionEntry({
               id: `act_${tc.id}`,
@@ -4617,12 +4661,12 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (duplicateReadCount === roundToolCalls.length) {
+      if (duplicateReadCount + duplicateMemoryCount === roundToolCalls.length) {
         forceFinalTextRound = true;
         currentStepReasoningOverride = 'low';
         logger.info(
           'chat',
-          `Round ${round + 1} repeated only already-read calls; switching next step to text-only answer.`,
+          `Round ${round + 1} repeated only already-executed calls; switching next step to text-only answer.`,
         );
       }
 

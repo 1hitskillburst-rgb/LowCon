@@ -18,7 +18,11 @@ import {
   SAVE_WORKSPACE_FILE_TOOL_NAME,
   SEARCH_MEMORY_TOOL_NAME,
 } from './tier1Tools';
-import { CREATE_FILE_TOOL_NAME, parseToolArgumentsJson } from './tools';
+import {
+  CREATE_FILE_TOOL_NAME,
+  normalizeToolArgumentsJsonString,
+  parseToolArgumentsJson,
+} from './tools';
 import type {
   EffortLevel,
   ModelProfile,
@@ -920,6 +924,33 @@ export async function consumeSseStream(
       }
     }
 
+    // Deduplicate identical (name + canonical arguments) tool calls within a single model step
+    // so models that emit 2-3 duplicate tool calls in one response execute only once.
+    if (collectedTools.length > 1) {
+      const canonicalizeValue = (val: unknown): unknown => {
+        if (Array.isArray(val)) return val.map(canonicalizeValue);
+        if (val && typeof val === 'object') {
+          const sorted: Record<string, unknown> = {};
+          for (const k of Object.keys(val as Record<string, unknown>).sort()) {
+            sorted[k] = canonicalizeValue((val as Record<string, unknown>)[k]);
+          }
+          return sorted;
+        }
+        return val;
+      };
+      const seenCallKeys = new Set<string>();
+      collectedTools = collectedTools.filter((call) => {
+        const parsedArgs = parseToolArgumentsJson(call.function.arguments);
+        const canonicalArgs = parsedArgs
+          ? JSON.stringify(canonicalizeValue(parsedArgs))
+          : normalizeToolArgumentsJsonString(call.function.arguments);
+        const key = `${call.function.name}:${canonicalArgs}`;
+        if (seenCallKeys.has(key)) return false;
+        seenCallKeys.add(key);
+        return true;
+      });
+    }
+
     // Preserve tool_calls whenever valid tool calls were emitted — even if llama.cpp /
     // LM Studio ended the turn with finish_reason="stop_sequence" or "eos".
     const hasValidCollectedTools =
@@ -1113,6 +1144,12 @@ export function generateDeterministicMockReply(
       const isPinned = parsed?.isPinned === true;
       const sourceRef =
         typeof parsed?.sourceReference === 'string' ? parsed.sourceReference : 'Saved via AI tool';
+      if (parsed?.action === 'already_exists') {
+        return `Memory note **"${title}"** is already saved — ${sourceRef}.`;
+      }
+      if (parsed?.action === 'updated') {
+        return `Updated existing memory note **"${title}"**${isPinned ? ' (pinned to persistent context)' : ''} — ${sourceRef}.`;
+      }
       return `Saved memory note **"${title}"**${isPinned ? ' (pinned to persistent context)' : ''} — ${sourceRef}.`;
     }
 

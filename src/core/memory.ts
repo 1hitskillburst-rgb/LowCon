@@ -54,6 +54,85 @@ export function tokenizeSearchTerms(input: string): string[] {
 }
 
 /**
+ * Normalizes memory note text for duplicate detection (case-insensitive, stripped punctuation/markdown).
+ */
+export function normalizeMemoryComparisonText(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[`*_~>#"':()[\]{}.,!?;:/\\|<>@#$%&+=_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function computeTokenJaccard(aTokens: string[], bTokens: string[]): number {
+  const setA = new Set(aTokens);
+  const setB = new Set(bTokens);
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let intersection = 0;
+  for (const t of setA) {
+    if (setB.has(t)) intersection += 1;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+/**
+ * Finds an existing active non-summary MemoryNote that matches or substantially duplicates
+ * the candidate `(title, content)` so LLMs repeating `save_memory_note` cannot create duplicates.
+ */
+export function findDuplicateMemoryNote(
+  notes: MemoryNote[],
+  candidate: { title: string; content: string; sessionId?: string },
+): MemoryNote | null {
+  const normCandTitle = normalizeMemoryComparisonText(candidate.title);
+  const normCandContent = normalizeMemoryComparisonText(candidate.content);
+  if (!normCandContent) return null;
+
+  const candContentTokens = tokenizeSearchTerms(candidate.content);
+
+  for (const note of notes) {
+    if (note.isDisabled || note.isSummary) continue;
+    if (candidate.sessionId && note.sessionId && note.sessionId !== candidate.sessionId) {
+      continue;
+    }
+
+    const normNoteTitle = normalizeMemoryComparisonText(note.title);
+    const normNoteContent = normalizeMemoryComparisonText(note.content);
+    if (!normNoteContent) continue;
+
+    // 1. Exact normalized content match (catches identical saves & minor punctuation/casing diffs)
+    if (normCandContent === normNoteContent) {
+      return note;
+    }
+
+    // 2. Containment match when one note is a minor prefix/suffix expansion of the other
+    const shorter = normCandContent.length <= normNoteContent.length ? normCandContent : normNoteContent;
+    const longer = normCandContent.length <= normNoteContent.length ? normNoteContent : normCandContent;
+    if (
+      shorter.length >= 12 &&
+      longer.includes(shorter) &&
+      shorter.length / longer.length >= 0.78
+    ) {
+      return note;
+    }
+
+    // 3. High token overlap on content (catches slight LLM rewordings in the same turn)
+    const noteContentTokens = tokenizeSearchTerms(note.content);
+    const contentJaccard = computeTokenJaccard(candContentTokens, noteContentTokens);
+    if (candContentTokens.length >= 3 && noteContentTokens.length >= 3 && contentJaccard >= 0.85) {
+      return note;
+    }
+
+    // 4. Same normalized title + high content overlap
+    if (normCandTitle.length >= 4 && normCandTitle === normNoteTitle && contentJaccard >= 0.65) {
+      return note;
+    }
+  }
+
+  return null;
+}
+
+/**
  * Exponential half-life recency decay: 2^(-age / halfLifeSecs).
  */
 export function calculateRecencyScore(

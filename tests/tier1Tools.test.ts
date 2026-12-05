@@ -1215,3 +1215,97 @@ test('edit_file supports pure rename, atomic edit + rename, case-only rename, an
     assert.ok(emptyRename.error.includes('"new_filename" must be a non-empty'));
   }
 });
+
+test('executeSaveMemoryNoteTool deduplicates repeated and near-duplicate saves across calls', () => {
+  const existing: MemoryNote[] = [];
+
+  // 1. First save creates note
+  const first = executeSaveMemoryNoteTool(
+    JSON.stringify({
+      title: 'Dark mode preference',
+      content: 'The user prefers dark mode for all editors and terminals.',
+      is_pinned: false,
+    }),
+    () => '11112222',
+    'Prefs',
+    'sess_1',
+    { nowMs: 1000, existingNotes: existing },
+  );
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  assert.equal(first.action, 'created');
+  assert.equal(first.deduplicated, false);
+  existing.unshift(first.note);
+
+  // 2. Identical save (even with different title/punctuation) is skipped
+  const second = executeSaveMemoryNoteTool(
+    JSON.stringify({
+      title: 'Editor Theme',
+      content: 'the user prefers dark mode for all editors and terminals',
+      is_pinned: false,
+    }),
+    () => '33334444',
+    'Prefs',
+    'sess_1',
+    { nowMs: 2000, existingNotes: existing },
+  );
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  assert.equal(second.action, 'already_exists');
+  assert.equal(second.deduplicated, true);
+  assert.equal(second.note.id, first.note.id);
+  assert.equal(existing.length, 1);
+
+  // 3. Near-duplicate rephrasing is also skipped
+  const third = executeSaveMemoryNoteTool(
+    JSON.stringify({
+      title: 'User Theme',
+      content: 'User prefers dark mode for all editors and terminals',
+      is_pinned: false,
+    }),
+    () => '55556666',
+    'Prefs',
+    'sess_1',
+    { nowMs: 3000, existingNotes: existing },
+  );
+  assert.equal(third.ok, true);
+  if (!third.ok) return;
+  assert.equal(third.action, 'already_exists');
+  assert.equal(third.deduplicated, true);
+  assert.equal(third.note.id, first.note.id);
+
+  // 4. Pinning an existing unpinned duplicate promotes it in place instead of creating a copy
+  const promoted = executeSaveMemoryNoteTool(
+    JSON.stringify({
+      title: 'Dark mode preference',
+      content: 'The user prefers dark mode for all editors and terminals.',
+      is_pinned: true,
+    }),
+    () => '77778888',
+    'Prefs',
+    'sess_1',
+    { nowMs: 4000, existingNotes: existing },
+  );
+  assert.equal(promoted.ok, true);
+  if (!promoted.ok) return;
+  assert.equal(promoted.action, 'updated');
+  assert.equal(promoted.deduplicated, true);
+  assert.equal(promoted.note.id, first.note.id);
+  assert.equal(promoted.note.isPinned, true);
+
+  // 5. Distinct memory fact is NOT merged
+  const distinct = executeSaveMemoryNoteTool(
+    JSON.stringify({
+      title: 'Database Engine',
+      content: 'Use PostgreSQL 16 for production persistence.',
+    }),
+    () => '99990000',
+    'Prefs',
+    'sess_1',
+    { nowMs: 5000, existingNotes: existing },
+  );
+  assert.equal(distinct.ok, true);
+  if (!distinct.ok) return;
+  assert.equal(distinct.action, 'created');
+  assert.equal(distinct.deduplicated, false);
+});

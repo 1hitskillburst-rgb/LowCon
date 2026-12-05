@@ -1,5 +1,5 @@
 import { compactTier1ToolDefinition } from './agentContext';
-import { retrieveMemoryNotes } from './memory';
+import { findDuplicateMemoryNote, retrieveMemoryNotes } from './memory';
 import { safeTruncateChars } from './privacy';
 import {
   buildToolPolicyInstruction,
@@ -121,12 +121,15 @@ export type SearchMemoryToolResult =
 export interface SaveMemoryNoteOptions {
   userApproved?: boolean;
   nowMs?: number;
+  existingNotes?: MemoryNote[];
 }
 
 export type SaveMemoryNoteToolResult =
   | {
       ok: true;
       note: MemoryNote;
+      action: 'created' | 'updated' | 'already_exists';
+      deduplicated: boolean;
       toolResultJson: string;
     }
   | {
@@ -3076,12 +3079,66 @@ export function executeSaveMemoryNoteTool(
   const sourceReference = trimmedSessionTitle
     ? `Saved via AI tool (${safeTruncateChars(trimmedSessionTitle, 60)})`
     : 'Saved via AI tool';
+  const boundedTitle = safeTruncateChars(rawTitle, 120);
   const boundedContent = safeTruncateChars(rawContent, MAX_SAVED_NOTE_CONTENT_CHARS);
+
+  const duplicate = options?.existingNotes
+    ? findDuplicateMemoryNote(options.existingNotes, {
+        title: boundedTitle,
+        content: boundedContent,
+        sessionId,
+      })
+    : null;
+
+  if (duplicate) {
+    if (isPinned && !duplicate.isPinned) {
+      const promotedNote: MemoryNote = {
+        ...duplicate,
+        isPinned: true,
+        updatedAt: nowMs,
+      };
+      return {
+        ok: true,
+        note: promotedNote,
+        action: 'updated',
+        deduplicated: true,
+        toolResultJson: JSON.stringify({
+          status: 'ok',
+          action: 'updated',
+          deduplicated: true,
+          id: promotedNote.id,
+          title: promotedNote.title,
+          isPinned: promotedNote.isPinned,
+          userApproved: promotedNote.userApproved,
+          sourceReference: promotedNote.sourceReference,
+          message: `Updated existing memory note '${promotedNote.title}' to pinned (no duplicate created). Do NOT call save_memory_note again for this fact.`,
+        }),
+      };
+    }
+
+    return {
+      ok: true,
+      note: duplicate,
+      action: 'already_exists',
+      deduplicated: true,
+      toolResultJson: JSON.stringify({
+        status: 'ok',
+        action: 'already_exists',
+        deduplicated: true,
+        id: duplicate.id,
+        title: duplicate.title,
+        isPinned: duplicate.isPinned,
+        userApproved: duplicate.userApproved,
+        sourceReference: duplicate.sourceReference,
+        message: `Memory note '${duplicate.title}' is already saved (skipped duplicate). Do NOT call save_memory_note again for this fact—reply directly to the user.`,
+      }),
+    };
+  }
 
   const note: MemoryNote = {
     id: `note_${createId().slice(0, 8)}`,
     ...(sessionId ? { sessionId } : {}),
-    title: safeTruncateChars(rawTitle, 120),
+    title: boundedTitle,
     content: boundedContent,
     sourceReference,
     sourceMessageIds: [],
@@ -3096,15 +3153,19 @@ export function executeSaveMemoryNoteTool(
   return {
     ok: true,
     note,
+    action: 'created',
+    deduplicated: false,
     toolResultJson: JSON.stringify({
       status: 'ok',
+      action: 'created',
+      deduplicated: false,
       id: note.id,
       title: note.title,
       isPinned: note.isPinned,
       userApproved: note.userApproved,
       sourceReference: note.sourceReference,
       ...(boundedContent !== rawContent ? { truncated: true } : {}),
-      message: `Saved memory note '${note.title}'${note.isPinned ? ' (pinned)' : ''}.`,
+      message: `Saved memory note '${note.title}'${note.isPinned ? ' (pinned)' : ''}. Do NOT call save_memory_note again for this fact.`,
     }),
   };
 }

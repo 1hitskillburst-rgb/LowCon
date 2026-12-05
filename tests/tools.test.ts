@@ -797,3 +797,44 @@ test('mock harness and 2K tool selector support editing attached files directly'
   assert.equal(args.new_text, 'final');
 });
 
+test('consumeSseStream deduplicates identical parallel tool calls emitted in a single LLM turn', async () => {
+  const encoder = new TextEncoder();
+  const duplicatePayloads = [
+    { id: 'c1', index: 0, function: { name: 'save_memory_note', arguments: '{"title":"Pref","content":"Use TypeScript"}' } },
+    { id: 'c2', index: 1, function: { name: 'save_memory_note', arguments: '{"title":"Pref","content":"Use TypeScript"}' } },
+    { id: 'c3', index: 2, function: { name: 'save_memory_note', arguments: '{ "content": "Use TypeScript", "title": "Pref" }' } },
+  ];
+  const sseLines =
+    duplicatePayloads
+      .map((tc) => `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [tc] } }] })}\n\n`)
+      .join('') +
+    `data: ${JSON.stringify({ choices: [{ finish_reason: 'tool_calls' }] })}\n\n` +
+    'data: [DONE]\n\n';
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(sseLines));
+      controller.close();
+    },
+  });
+
+  let receivedCalls: ToolCallRecord[] | undefined;
+  await consumeSseStream(
+    stream,
+    new AbortController().signal,
+    {
+      onToken: () => {},
+      onComplete: (_tokens, _stop, stats) => {
+        receivedCalls = stats?.toolCalls;
+      },
+      onCancelled: () => assert.fail('unexpected cancel'),
+      onError: (e) => assert.fail(e),
+    },
+    ['save_memory_note'],
+  );
+
+  // Even if all 3 arrived as separate tool_calls (including reordered JSON keys), only 1 unique call survives
+  assert.equal(receivedCalls?.length, 1);
+  assert.equal(receivedCalls?.[0]?.function.name, 'save_memory_note');
+});
+
