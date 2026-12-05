@@ -162,6 +162,8 @@ import {
   executeUpdatePlanTool,
   FILE_OUTLINE_TOOL_NAME,
   finalizeCompletedPlanSteps,
+  FIND_FILES_TOOL_NAME,
+  findProjectFilesApi,
   LIST_FILES_TOOL_NAME,
   listProjectFilesApi,
   MOVE_PROJECT_FILE_TOOL_NAME,
@@ -173,16 +175,20 @@ import {
   parseDeleteProjectFileArgs,
   parseEditProjectFileArgs,
   parseFileOutlineArgs,
+  parseFindFilesArgs,
   parseListFilesArgs,
   parseMoveProjectFileArgs,
   parseReadFileLinesArgs,
+  parseReadFilesBatchArgs,
   parseRunCheckArgs,
   parseSearchInFilesArgs,
   parseWriteProjectFileArgs,
   previewProjectDiffApi,
   READ_FILE_LINES_TOOL_NAME,
+  READ_FILES_BATCH_TOOL_NAME,
   readProjectFileFullApi,
   readProjectFileLinesApi,
+  readProjectFilesBatchApi,
   reconcilePlanStepsAfterToolAction,
   RUN_CHECK_TOOL_NAME,
   runProjectCheckApi,
@@ -3594,6 +3600,246 @@ export const App: React.FC = () => {
                 status: 'failed',
               });
               toolActivityLabels.push(`Failed list_files: ${msg}`);
+            }
+          }
+          if (toolFailed) {
+            hadUnresolvedToolError = true;
+            const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
+            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
+            failedCallCounts.set(sig, repeatCount);
+            if (repeatCount >= 2) forceFinalTextRound = true;
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: compactToolResultForPrompt(
+              tc.function.name,
+              toolJson,
+              agentProfile.maxToolResultChars,
+            ),
+          });
+        } else if (tc.function.name === FIND_FILES_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
+          const parsedFind = parseFindFilesArgs(tc.function.arguments);
+          let toolJson = '';
+          let toolFailed = false;
+          if (!folderToolsActive || !projectCfg) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'find_files: no folder opened',
+              status: 'failed',
+            });
+            toolActivityLabels.push('Failed find_files: no folder opened');
+          } else if (!parsedFind.ok) {
+            toolFailed = true;
+            toolJson = JSON.stringify({ status: 'error', error: parsedFind.error });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `find_files: ${parsedFind.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed find_files: ${parsedFind.error}`);
+          } else {
+            try {
+              const res = await findProjectFilesApi({
+                rootDir: projectCfg.rootDir,
+                pattern: parsedFind.pattern,
+                subdir: parsedFind.subdir,
+                maxResults: Math.min(
+                  parsedFind.maxResults ?? agentProfile.maxListEntries,
+                  agentProfile.maxListEntries,
+                ),
+                includeDirs: parsedFind.includeDirs,
+              });
+              toolJson = JSON.stringify(res);
+              if (res.ok && readSig) {
+                executedReadSignatures.add(readSig);
+              }
+              if (!res.ok) {
+                toolFailed = true;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `find_files: ${res.error ?? 'error'}`,
+                  status: 'failed',
+                });
+              } else {
+                hadUnresolvedToolError = false;
+                const count = res.entries?.length ?? 0;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'search',
+                  verb: 'Found',
+                  label: `"${safeTruncateChars(parsedFind.pattern, 28)}" (${count} ${count === 1 ? 'file' : 'files'})`,
+                  status: 'ok',
+                });
+                const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                  toolName: FIND_FILES_TOOL_NAME,
+                  ok: true,
+                });
+                if (reconciled !== activePlanSteps) {
+                  applyPlanStepsUpdate(reconciled);
+                }
+              }
+              toolActivityLabels.push(
+                res.ok
+                  ? `Found ${res.entries?.length ?? 0} file(s) matching "${parsedFind.pattern}"`
+                  : `Failed find_files: ${res.error ?? 'error'}`,
+              );
+            } catch (err) {
+              toolFailed = true;
+              const msg = err instanceof Error ? err.message : String(err);
+              toolJson = JSON.stringify({ status: 'error', error: msg });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `find_files: ${msg}`,
+                status: 'failed',
+              });
+              toolActivityLabels.push(`Failed find_files: ${msg}`);
+            }
+          }
+          if (toolFailed) {
+            hadUnresolvedToolError = true;
+            const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
+            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
+            failedCallCounts.set(sig, repeatCount);
+            if (repeatCount >= 2) forceFinalTextRound = true;
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: compactToolResultForPrompt(
+              tc.function.name,
+              toolJson,
+              agentProfile.maxToolResultChars,
+            ),
+          });
+        } else if (tc.function.name === READ_FILES_BATCH_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
+          const parsedBatch = parseReadFilesBatchArgs(tc.function.arguments);
+          let toolJson = '';
+          let toolFailed = false;
+          if (!folderToolsActive || !projectCfg) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'read_files_batch: no folder opened',
+              status: 'failed',
+            });
+            toolActivityLabels.push('Failed read_files_batch: no folder opened');
+          } else if (!parsedBatch.ok) {
+            toolFailed = true;
+            toolJson = JSON.stringify({ status: 'error', error: parsedBatch.error });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `read_files_batch: ${parsedBatch.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed read_files_batch: ${parsedBatch.error}`);
+          } else {
+            try {
+              const res = await readProjectFilesBatchApi({
+                rootDir: projectCfg.rootDir,
+                files: parsedBatch.files,
+                maxLinesPerFile: Math.min(
+                  parsedBatch.maxLinesPerFile ?? agentProfile.maxReadLines,
+                  agentProfile.maxReadLines,
+                ),
+              });
+              toolJson = JSON.stringify(res);
+              if (res.ok && readSig) {
+                executedReadSignatures.add(readSig);
+              }
+              if (!res.ok) {
+                toolFailed = true;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `read_files_batch: ${res.error ?? 'error'}`,
+                  status: 'failed',
+                });
+              } else {
+                hadUnresolvedToolError = false;
+                const succeeded = res.succeeded ?? 0;
+                const total = res.count ?? parsedBatch.files.length;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'read',
+                  verb: 'Batch read',
+                  label: `${succeeded}/${total} file(s)`,
+                  status: 'ok',
+                });
+                for (const item of res.results ?? []) {
+                  if (item.ok && item.path) {
+                    recordToolActionInWorkingState(workingState, {
+                      kind: 'read_file',
+                      path: item.path,
+                      startLine: item.startLine ?? 1,
+                      endLine: item.endLine ?? item.startLine ?? 1,
+                      totalLines: item.totalLines,
+                    });
+                  }
+                }
+                const firstOkPath = (res.results ?? []).find((r) => r.ok && r.path)?.path;
+                const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                  toolName: READ_FILES_BATCH_TOOL_NAME,
+                  targetPath: firstOkPath,
+                  ok: true,
+                });
+                if (reconciled !== activePlanSteps) {
+                  applyPlanStepsUpdate(reconciled);
+                }
+              }
+              toolActivityLabels.push(
+                res.ok
+                  ? `Batch read ${res.succeeded ?? 0}/${res.count ?? parsedBatch.files.length} file(s)`
+                  : `Failed read_files_batch: ${res.error ?? 'error'}`,
+              );
+            } catch (err) {
+              toolFailed = true;
+              const msg = err instanceof Error ? err.message : String(err);
+              toolJson = JSON.stringify({ status: 'error', error: msg });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `read_files_batch: ${msg}`,
+                status: 'failed',
+              });
+              toolActivityLabels.push(`Failed read_files_batch: ${msg}`);
             }
           }
           if (toolFailed) {

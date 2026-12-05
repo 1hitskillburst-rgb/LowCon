@@ -1218,6 +1218,23 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : undefined,
         });
         break;
+      case '/api/project/find-files':
+        result = projectTools.findFilesInProject({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          pattern: typeof body.pattern === 'string' ? body.pattern : '',
+          subdir: typeof body.subdir === 'string' ? body.subdir : '',
+          maxResults: typeof body.maxResults === 'number' ? body.maxResults : undefined,
+          includeDirs: body.includeDirs === true,
+        });
+        break;
+      case '/api/project/read-batch':
+        result = projectTools.readProjectFilesBatch({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          files: Array.isArray(body.files) ? body.files : [],
+          maxLinesPerFile:
+            typeof body.maxLinesPerFile === 'number' ? body.maxLinesPerFile : undefined,
+        });
+        break;
       case '/api/project/read-lines':
         result = projectTools.readProjectFileLines({
           rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',

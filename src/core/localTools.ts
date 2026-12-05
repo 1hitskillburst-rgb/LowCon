@@ -13,8 +13,10 @@ import type {
 } from './types';
 
 export const LIST_FILES_TOOL_NAME = 'list_files';
+export const FIND_FILES_TOOL_NAME = 'find_files';
 export const FILE_OUTLINE_TOOL_NAME = 'file_outline';
 export const READ_FILE_LINES_TOOL_NAME = 'read_file_lines';
+export const READ_FILES_BATCH_TOOL_NAME = 'read_files_batch';
 export const SEARCH_IN_FILES_TOOL_NAME = 'search_in_files';
 export const WRITE_PROJECT_FILE_TOOL_NAME = 'write_project_file';
 export const EDIT_PROJECT_FILE_TOOL_NAME = 'edit_project_file';
@@ -28,8 +30,10 @@ export const UPDATE_PLAN_TOOL_NAME = 'update_plan';
 
 export const SCOPED_FOLDER_TOOL_NAMES = new Set([
   LIST_FILES_TOOL_NAME,
+  FIND_FILES_TOOL_NAME,
   FILE_OUTLINE_TOOL_NAME,
   READ_FILE_LINES_TOOL_NAME,
+  READ_FILES_BATCH_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
@@ -53,6 +57,26 @@ export const LIST_FILES_TOOL_DEFINITION: ToolDefinition = {
         max_entries: { type: 'integer', minimum: 1, maximum: 500 },
         max_depth: { type: 'integer', minimum: 1, maximum: 8 },
       },
+      additionalProperties: false,
+    },
+  },
+};
+
+export const FIND_FILES_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: FIND_FILES_TOOL_NAME,
+    description:
+      'Find files matching a glob or filename pattern (e.g. "*.test.ts", "src/**/*.tsx", "router") strictly inside the scoped local project folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string' },
+        subdir: { type: 'string' },
+        max_results: { type: 'integer', minimum: 1, maximum: 300 },
+        include_dirs: { type: 'boolean' },
+      },
+      required: ['pattern'],
       additionalProperties: false,
     },
   },
@@ -90,6 +114,35 @@ export const READ_FILE_LINES_TOOL_DEFINITION: ToolDefinition = {
         end_line: { type: 'integer', minimum: 1 },
       },
       required: ['path'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export const READ_FILES_BATCH_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: READ_FILES_BATCH_TOOL_NAME,
+    description:
+      'Read line ranges from up to 8 files inside the scoped local project folder in a single call to save tool turns.',
+    parameters: {
+      type: 'object',
+      properties: {
+        files: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string' },
+              start_line: { type: 'integer', minimum: 1 },
+              end_line: { type: 'integer', minimum: 1 },
+            },
+            required: ['path'],
+          },
+        },
+        max_lines_per_file: { type: 'integer', minimum: 10, maximum: 120 },
+      },
+      required: ['files'],
       additionalProperties: false,
     },
   },
@@ -414,8 +467,10 @@ function stripSchemaDescriptions(schema: unknown): unknown {
 function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefinition {
   const shortDescriptions: Record<string, string> = {
     [LIST_FILES_TOOL_NAME]: 'Ls',
+    [FIND_FILES_TOOL_NAME]: 'Glob',
     [FILE_OUTLINE_TOOL_NAME]: 'Outline',
     [READ_FILE_LINES_TOOL_NAME]: 'Read',
+    [READ_FILES_BATCH_TOOL_NAME]: 'ReadBatch',
     [SEARCH_IN_FILES_TOOL_NAME]: 'Find',
     [WRITE_PROJECT_FILE_TOOL_NAME]: 'Write',
     [EDIT_PROJECT_FILE_TOOL_NAME]: micro ? 'Edit' : 'Edit',
@@ -462,6 +517,23 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
       properties: {
         subdir: { type: 'string' },
       },
+    };
+  } else if (def.function.name === FIND_FILES_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string' },
+        subdir: { type: 'string' },
+      },
+      required: ['pattern'],
+    };
+  } else if (def.function.name === READ_FILES_BATCH_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        files: { type: 'array' },
+      },
+      required: ['files'],
     };
   } else if (def.function.name === FILE_OUTLINE_TOOL_NAME) {
     compactParams = {
@@ -600,10 +672,16 @@ export function selectOptInLocalAndMcpTools(
 
   if (hasScopedFolder) {
     definitions.push(LIST_FILES_TOOL_DEFINITION);
+    if (includeExtraLifecycleTools) {
+      definitions.push(FIND_FILES_TOOL_DEFINITION);
+    }
     if (includeOutline) {
       definitions.push(FILE_OUTLINE_TOOL_DEFINITION);
     }
     definitions.push(READ_FILE_LINES_TOOL_DEFINITION);
+    if (includeExtraLifecycleTools) {
+      definitions.push(READ_FILES_BATCH_TOOL_DEFINITION);
+    }
     if (includeSearch) {
       definitions.push(SEARCH_IN_FILES_TOOL_DEFINITION);
     }
@@ -720,7 +798,7 @@ export function buildLocalToolsPolicySection(
         ? `[Project Root] ${projectTools.rootDir.trim()}`
         : `[Scoped Local Project Folder]
 Root folder: ${projectTools.rootDir.trim()}
-- \`list_files\`, \`file_outline\`, \`read_file_lines\`, \`search_in_files\`: Inspect files strictly inside this project folder (call \`file_outline\` first on large files to locate exact line numbers).
+- \`list_files\`, \`find_files\`, \`file_outline\`, \`read_file_lines\`, \`read_files_batch\`, \`search_in_files\`: Inspect files strictly inside this project folder (\`find_files\` globs filenames; \`read_files_batch\` reads up to 8 files at once; call \`file_outline\` first on large files to locate exact line numbers).
 - \`edit_project_file\`: Make targeted surgical edits to existing files (preferred over full rewrites; asks user confirmation with diff preview).
 - \`write_project_file\`: Create a new file or overwrite an entire file in this folder (always asks the user for per-write confirmation).
 - \`create_directory\` / \`move_project_file\` / \`copy_project_file\`: Create directories, move/rename, or copy files strictly inside this project folder.
@@ -814,7 +892,11 @@ export function reconcilePlanStepsAfterToolAction(
   }
 
   let matchedIdx = -1;
-  if (action.toolName === LIST_FILES_TOOL_NAME || action.toolName === SEARCH_IN_FILES_TOOL_NAME) {
+  if (
+    action.toolName === LIST_FILES_TOOL_NAME ||
+    action.toolName === FIND_FILES_TOOL_NAME ||
+    action.toolName === SEARCH_IN_FILES_TOOL_NAME
+  ) {
     matchedIdx = steps.findIndex(
       (s) =>
         (s.status === 'in_progress' || s.status === 'pending') &&
@@ -823,7 +905,9 @@ export function reconcilePlanStepsAfterToolAction(
         ),
     );
   } else if (
-    (action.toolName === READ_FILE_LINES_TOOL_NAME || action.toolName === FILE_OUTLINE_TOOL_NAME) &&
+    (action.toolName === READ_FILE_LINES_TOOL_NAME ||
+      action.toolName === READ_FILES_BATCH_TOOL_NAME ||
+      action.toolName === FILE_OUTLINE_TOOL_NAME) &&
     action.targetPath?.trim()
   ) {
     const rawTarget = action.targetPath.trim().toLowerCase();
@@ -1029,6 +1113,89 @@ export function parseListFilesArgs(rawArgs: string): {
     subdir,
     ...(maxEntries !== undefined ? { maxEntries } : {}),
     ...(maxDepth !== undefined ? { maxDepth } : {}),
+  };
+}
+
+export function parseFindFilesArgs(rawArgs: string):
+  | { ok: true; pattern: string; subdir: string; maxResults?: number; includeDirs: boolean }
+  | { ok: false; error: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid JSON arguments for find_files.' };
+  }
+  const pattern = pickFirstString(parsed, ['pattern', 'glob', 'query', 'name', 'file_pattern']);
+  if (!pattern) {
+    return { ok: false, error: 'find_files requires a non-empty "pattern" glob/name string.' };
+  }
+  const subdir = pickFirstString(parsed, ['subdir', 'path', 'dir', 'directory', 'folder']);
+  const maxResults = parseFiniteInt(parsed.max_results ?? parsed.maxResults ?? parsed.limit);
+  return {
+    ok: true,
+    pattern,
+    subdir,
+    ...(maxResults !== undefined ? { maxResults } : {}),
+    includeDirs: parsed.include_dirs === true || parsed.includeDirs === true,
+  };
+}
+
+export function parseReadFilesBatchArgs(rawArgs: string):
+  | {
+      ok: true;
+      files: Array<{ path: string; startLine?: number; endLine?: number }>;
+      maxLinesPerFile?: number;
+    }
+  | { ok: false; error: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid JSON arguments for read_files_batch.' };
+  }
+  let rawFiles = parsed.files ?? parsed.paths ?? parsed.items;
+  if (typeof rawFiles === 'string' && rawFiles.trim()) {
+    const rawStr = rawFiles.trim();
+    try {
+      const maybeArr = JSON.parse(rawStr) as unknown;
+      rawFiles = Array.isArray(maybeArr) ? maybeArr : [rawStr];
+    } catch {
+      rawFiles = [rawStr];
+    }
+  }
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    return { ok: false, error: 'read_files_batch requires a non-empty "files" array.' };
+  }
+  const files: Array<{ path: string; startLine?: number; endLine?: number }> = [];
+  for (const item of rawFiles.slice(0, 8)) {
+    if (typeof item === 'string' && item.trim()) {
+      files.push({ path: item.trim() });
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      const filePath = pickFirstString(obj, [
+        'path',
+        'file_path',
+        'filepath',
+        'filename',
+        'file',
+        'target',
+      ]);
+      if (!filePath) continue;
+      const startLine = parseFiniteInt(obj.start_line ?? obj.startLine ?? obj.from_line);
+      const endLine = parseFiniteInt(obj.end_line ?? obj.endLine ?? obj.to_line);
+      files.push({
+        path: filePath,
+        ...(startLine !== undefined ? { startLine: Math.max(1, startLine) } : {}),
+        ...(endLine !== undefined ? { endLine: Math.max(1, endLine) } : {}),
+      });
+    }
+  }
+  if (files.length === 0) {
+    return { ok: false, error: 'read_files_batch requires at least one valid file path.' };
+  }
+  const maxLinesPerFile = parseFiniteInt(
+    parsed.max_lines_per_file ?? parsed.maxLinesPerFile ?? parsed.max_lines,
+  );
+  return {
+    ok: true,
+    files,
+    ...(maxLinesPerFile !== undefined ? { maxLinesPerFile } : {}),
   };
 }
 
@@ -1497,6 +1664,49 @@ export async function listProjectFilesApi(params: {
     truncated?: boolean;
     error?: string;
   }>('/api/project/list-files', params);
+}
+
+export async function findProjectFilesApi(params: {
+  rootDir: string;
+  pattern: string;
+  subdir?: string;
+  maxResults?: number;
+  includeDirs?: boolean;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    pattern?: string;
+    subdir?: string;
+    count?: number;
+    entries?: Array<{ path: string; type: 'file' | 'dir'; sizeBytes?: number }>;
+    truncated?: boolean;
+    error?: string;
+  }>('/api/project/find-files', params);
+}
+
+export async function readProjectFilesBatchApi(params: {
+  rootDir: string;
+  files: Array<{ path: string; startLine?: number; endLine?: number }>;
+  maxLinesPerFile?: number;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    count?: number;
+    succeeded?: number;
+    truncatedBatch?: boolean;
+    results?: Array<{
+      ok: boolean;
+      path?: string;
+      startLine?: number;
+      endLine?: number;
+      totalLines?: number;
+      hasMore?: boolean;
+      capped?: boolean;
+      content?: string;
+      error?: string;
+    }>;
+    error?: string;
+  }>('/api/project/read-batch', params);
 }
 
 export async function outlineProjectFileApi(params: {

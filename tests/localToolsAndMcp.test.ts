@@ -27,6 +27,8 @@ import {
   deleteProjectFileApi,
   executeUpdatePlanTool,
   finalizeCompletedPlanSteps,
+  FIND_FILES_TOOL_NAME,
+  findProjectFilesApi,
   LIST_FILES_TOOL_NAME,
   MOVE_PROJECT_FILE_TOOL_NAME,
   moveProjectFileApi,
@@ -34,10 +36,14 @@ import {
   parseCreateDirectoryArgs,
   parseDeleteDirectoryArgs,
   parseDeleteProjectFileArgs,
+  parseFindFilesArgs,
   parseMoveProjectFileArgs,
+  parseReadFilesBatchArgs,
   parseRunCheckArgs,
   parseWriteProjectFileArgs,
   READ_FILE_LINES_TOOL_NAME,
+  READ_FILES_BATCH_TOOL_NAME,
+  readProjectFilesBatchApi,
   reconcilePlanStepsAfterToolAction,
   RUN_CHECK_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
@@ -63,12 +69,37 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     entries?: Array<{ path: string; type: string }>;
     error?: string;
   };
+  findFilesInProject: (params: {
+    rootDir: string;
+    pattern: string;
+    subdir?: string;
+    maxResults?: number;
+    includeDirs?: boolean;
+  }) => {
+    ok: boolean;
+    pattern?: string;
+    count?: number;
+    entries?: Array<{ path: string; type: string }>;
+    truncated?: boolean;
+    error?: string;
+  };
   readProjectFileLines: (params: {
     rootDir: string;
     filePath: string;
     startLine?: number;
     endLine?: number;
   }) => { ok: boolean; content?: string; startLine?: number; endLine?: number; error?: string };
+  readProjectFilesBatch: (params: {
+    rootDir: string;
+    files: Array<string | { path: string; startLine?: number; endLine?: number }>;
+    maxLinesPerFile?: number;
+  }) => {
+    ok: boolean;
+    count?: number;
+    succeeded?: number;
+    results?: Array<{ ok: boolean; path?: string; startLine?: number; endLine?: number; content?: string; error?: string }>;
+    error?: string;
+  };
   searchInProjectFiles: (params: { rootDir: string; query: string }) => {
     ok: boolean;
     matches?: Array<{ path: string; line: number; text: string }>;
@@ -1470,6 +1501,103 @@ test('delete_directory and copy_project_file enforce strict root confinement, sy
     assert.equal(delRecJson.removedFiles, 1);
     assert.equal(delRecJson.removedDirs, 1);
     assert.equal(fs.existsSync(path.join(rootDir, 'src', 'nested')), false);
+  } finally {
+    await closeHttp(apiServer);
+    fs.rmSync(tempParent, { recursive: true, force: true });
+  }
+});
+
+test('find_files and read_files_batch support globs, multi-file reads, and strict root boundary', async () => {
+  assert.equal(FIND_FILES_TOOL_NAME, 'find_files');
+  assert.equal(READ_FILES_BATCH_TOOL_NAME, 'read_files_batch');
+  assert.equal(typeof findProjectFilesApi, 'function');
+  assert.equal(typeof readProjectFilesBatchApi, 'function');
+
+  const parsedFind = parseFindFilesArgs(JSON.stringify({ glob: '*.test.ts', limit: 25 }));
+  assert.equal(parsedFind.ok, true);
+  if (parsedFind.ok) {
+    assert.equal(parsedFind.pattern, '*.test.ts');
+    assert.equal(parsedFind.maxResults, 25);
+  }
+
+  const parsedBatch = parseReadFilesBatchArgs(
+    JSON.stringify({
+      files: ['src/a.ts', { path: 'src/b.ts', start_line: 2, end_line: 4 }],
+      max_lines_per_file: 40,
+    }),
+  );
+  assert.equal(parsedBatch.ok, true);
+  if (parsedBatch.ok) {
+    assert.equal(parsedBatch.files.length, 2);
+    assert.equal(parsedBatch.files[1].startLine, 2);
+    assert.equal(parsedBatch.files[1].endLine, 4);
+    assert.equal(parsedBatch.maxLinesPerFile, 40);
+  }
+
+  const tempParent = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-find-batch-'));
+  const rootDir = path.join(tempParent, 'repo');
+  fs.mkdirSync(path.join(rootDir, 'src', 'routes'), { recursive: true });
+  fs.mkdirSync(path.join(rootDir, 'node_modules', 'pkg'), { recursive: true });
+  fs.writeFileSync(path.join(rootDir, 'src', 'routes', 'auth.ts'), 'line1\nline2\nline3\nline4\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'src', 'routes', 'auth.test.ts'), 'test1\ntest2\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'node_modules', 'pkg', 'ignored.test.ts'), 'skip\n', 'utf8');
+
+  const apiApp = createApiApp();
+  const apiServer = apiApp.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => apiServer.once('listening', resolve));
+  const apiUrl = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
+
+  try {
+    // find_files matches glob & ignores node_modules
+    const findResp = await fetch(`${apiUrl}/api/project/find-files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, pattern: '*.test.ts' }),
+    });
+    assert.equal(findResp.status, 200);
+    const findJson = (await findResp.json()) as {
+      ok: boolean;
+      count?: number;
+      entries?: Array<{ path: string }>;
+    };
+    assert.equal(findJson.ok, true);
+    assert.equal(findJson.count, 1);
+    assert.equal(findJson.entries?.[0]?.path, 'src/routes/auth.test.ts');
+
+    // Path glob with ** matches deeply
+    const deepGlob = projectTools.findFilesInProject({
+      rootDir,
+      pattern: 'src/**/auth*',
+    });
+    assert.equal(deepGlob.ok, true);
+    assert.equal(deepGlob.count, 2);
+
+    // read_files_batch reads valid files & flags escaped paths per-item cleanly
+    const batchResp = await fetch(`${apiUrl}/api/project/read-batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rootDir,
+        files: [
+          { path: 'src/routes/auth.ts', startLine: 2, endLine: 3 },
+          'src/routes/auth.test.ts',
+          '../outside.txt',
+        ],
+      }),
+    });
+    assert.equal(batchResp.status, 200);
+    const batchJson = (await batchResp.json()) as {
+      ok: boolean;
+      count?: number;
+      succeeded?: number;
+      results?: Array<{ ok: boolean; path?: string; content?: string; error?: string }>;
+    };
+    assert.equal(batchJson.ok, true);
+    assert.equal(batchJson.count, 3);
+    assert.equal(batchJson.succeeded, 2);
+    assert.match(batchJson.results?.[0]?.content ?? '', /2: line2/);
+    assert.match(batchJson.results?.[1]?.content ?? '', /1: test1/);
+    assert.equal(batchJson.results?.[2]?.ok, false);
   } finally {
     await closeHttp(apiServer);
     fs.rmSync(tempParent, { recursive: true, force: true });

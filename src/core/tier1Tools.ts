@@ -657,10 +657,14 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Saving to Files tab...';
     case 'list_files':
       return 'Listing project files...';
+    case 'find_files':
+      return 'Finding matching files...';
     case 'file_outline':
       return 'Outlining file symbols...';
     case 'read_file_lines':
       return 'Reading project file...';
+    case 'read_files_batch':
+      return 'Reading multiple project files...';
     case 'search_in_files':
       return 'Searching project files...';
     case 'write_project_file':

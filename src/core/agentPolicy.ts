@@ -467,7 +467,7 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
       });
     }
 
-    if (tool === 'list_files') {
+    if (tool === 'list_files' || tool === 'find_files') {
       const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
       const sample = entries
         .slice(0, aggressive ? 4 : 8)
@@ -476,9 +476,24 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
       return JSON.stringify({
         status: 'ok',
         subdir: parsed.subdir ?? '.',
+        ...(parsed.pattern ? { pattern: parsed.pattern } : {}),
         entry_count: entries.length,
         sample,
         note: 'Older directory listing compacted.',
+      });
+    }
+
+    if (tool === 'read_files_batch') {
+      const results = Array.isArray(parsed.results) ? parsed.results : [];
+      const files = results
+        .slice(0, aggressive ? 4 : 8)
+        .map((r) => (r && typeof r === 'object' ? (r as { path?: string }).path : String(r)))
+        .filter(Boolean);
+      return JSON.stringify({
+        status: 'ok',
+        count: results.length,
+        files,
+        note: 'Older batch read compacted.',
       });
     }
 

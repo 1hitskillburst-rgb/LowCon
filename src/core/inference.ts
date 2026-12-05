@@ -5,9 +5,11 @@ import {
   DELETE_DIRECTORY_TOOL_NAME,
   DELETE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
+  FIND_FILES_TOOL_NAME,
   LIST_FILES_TOOL_NAME,
   MOVE_PROJECT_FILE_TOOL_NAME,
   READ_FILE_LINES_TOOL_NAME,
+  READ_FILES_BATCH_TOOL_NAME,
   RUN_CHECK_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   UPDATE_PLAN_TOOL_NAME,
@@ -384,7 +386,9 @@ const KNOWN_WORKSPACE_TOOL_NAMES = new Set<string>([
   LIST_WORKSPACE_FILES_TOOL_NAME,
   SAVE_WORKSPACE_FILE_TOOL_NAME,
   LIST_FILES_TOOL_NAME,
+  FIND_FILES_TOOL_NAME,
   READ_FILE_LINES_TOOL_NAME,
+  READ_FILES_BATCH_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
@@ -1242,7 +1246,7 @@ export function generateDeterministicMockReply(
       return `Copied \`${src}\` to \`${dest}\` inside the scoped project folder.`;
     }
 
-    if (lastMsg.name === LIST_FILES_TOOL_NAME) {
+    if (lastMsg.name === LIST_FILES_TOOL_NAME || lastMsg.name === FIND_FILES_TOOL_NAME) {
       const entries = Array.isArray(parsed?.entries)
         ? (parsed.entries as Array<{ path?: string; type?: string }>)
         : [];

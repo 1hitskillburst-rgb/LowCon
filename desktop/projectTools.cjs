@@ -455,6 +455,213 @@ function matchesGlobSimple(filename, pattern) {
   }
 }
 
+function matchesFindGlob(relPath, rawPattern) {
+  const pat = typeof rawPattern === 'string' ? rawPattern.trim().replace(/\\/g, '/') : '';
+  if (!pat) return true;
+  const relNorm = normalizeSlashes(relPath);
+  const base = path.basename(relNorm);
+
+  // Plain substring query without glob wildcards or slash: match basename or relative path
+  if (!/[*?/]/.test(pat)) {
+    const low = pat.toLowerCase();
+    return base.toLowerCase().includes(low) || relNorm.toLowerCase().includes(low);
+  }
+
+  // Strip leading "./" or "**/" for basename-only globs
+  const cleaned = pat.replace(/^\.\//, '');
+  if (!cleaned.includes('/')) {
+    return matchesGlobSimple(relNorm, cleaned);
+  }
+
+  let regexSrc = '^';
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (ch === '*') {
+      if (cleaned[i + 1] === '*') {
+        if (cleaned[i + 2] === '/') {
+          regexSrc += '(?:.+/)?';
+          i += 2;
+        } else {
+          regexSrc += '.*';
+          i += 1;
+        }
+      } else {
+        regexSrc += '[^/]*';
+      }
+    } else if (ch === '?') {
+      regexSrc += '[^/]';
+    } else {
+      regexSrc += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  regexSrc += '$';
+  try {
+    return new RegExp(regexSrc, 'i').test(relNorm);
+  } catch {
+    return false;
+  }
+}
+
+function findFilesInProject({
+  rootDir,
+  pattern = '',
+  subdir = '',
+  maxResults = 120,
+  includeDirs = false,
+}) {
+  const rawPat = typeof pattern === 'string' ? pattern.trim() : '';
+  if (!rawPat) {
+    return { ok: false, error: 'find_files requires a non-empty "pattern" string.' };
+  }
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const targetCheck = resolveScopedPath(rootCheck.root, subdir, { allowRootSelf: true });
+  if (!targetCheck.ok) return targetCheck;
+
+  let startStat;
+  try {
+    startStat = fs.statSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to inspect directory '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!startStat.isDirectory()) {
+    return { ok: false, error: `'${targetCheck.relPath}' is not a directory.` };
+  }
+
+  const limit = Math.max(1, Math.min(300, Math.floor(Number(maxResults) || 120)));
+  const entries = [];
+  let truncated = false;
+
+  const walk = (dirPath) => {
+    if (entries.length >= limit) {
+      truncated = true;
+      return;
+    }
+    let items;
+    try {
+      items = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    items.sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const item of items) {
+      if (entries.length >= limit) {
+        truncated = true;
+        return;
+      }
+      if (item.isDirectory() && IGNORED_DIR_NAMES.has(item.name)) {
+        continue;
+      }
+      const absItem = path.join(dirPath, item.name);
+      let realItem;
+      try {
+        realItem = fs.realpathSync(absItem);
+      } catch {
+        continue;
+      }
+      if (!isInsideRoot(rootCheck.root, realItem)) {
+        continue;
+      }
+      const rel = normalizeSlashes(path.relative(rootCheck.root, absItem));
+      if (item.isDirectory()) {
+        if (includeDirs && matchesFindGlob(rel, rawPat)) {
+          entries.push({ path: rel, type: 'dir' });
+          if (entries.length >= limit) {
+            truncated = true;
+            return;
+          }
+        }
+        walk(absItem);
+      } else if (item.isFile() && matchesFindGlob(rel, rawPat)) {
+        let sizeBytes = 0;
+        try {
+          sizeBytes = fs.statSync(realItem).size;
+        } catch {
+          sizeBytes = 0;
+        }
+        entries.push({ path: rel, type: 'file', sizeBytes });
+      }
+    }
+  };
+
+  walk(targetCheck.targetPath);
+
+  return {
+    ok: true,
+    pattern: rawPat,
+    subdir: targetCheck.relPath,
+    count: entries.length,
+    entries,
+    truncated,
+  };
+}
+
+function readProjectFilesBatch({ rootDir, files, maxLinesPerFile = 80 }) {
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+  if (!Array.isArray(files) || files.length === 0) {
+    return { ok: false, error: 'read_files_batch requires a non-empty "files" array.' };
+  }
+
+  const MAX_BATCH_FILES = 8;
+  const boundedPerFileCap = Math.max(
+    10,
+    Math.min(MAX_READ_LINES, Math.floor(Number(maxLinesPerFile) || 80)),
+  );
+  const results = [];
+  let succeeded = 0;
+
+  for (const rawItem of files.slice(0, MAX_BATCH_FILES)) {
+    const filePath =
+      typeof rawItem === 'string'
+        ? rawItem.trim()
+        : rawItem && typeof rawItem === 'object' && typeof rawItem.path === 'string'
+          ? rawItem.path.trim()
+          : '';
+    if (!filePath) {
+      results.push({ ok: false, path: '', error: 'Missing file path in batch item.' });
+      continue;
+    }
+    const startLine =
+      rawItem && typeof rawItem === 'object' && typeof rawItem.startLine === 'number'
+        ? rawItem.startLine
+        : rawItem && typeof rawItem === 'object' && typeof rawItem.start_line === 'number'
+          ? rawItem.start_line
+          : 1;
+    const endLine =
+      rawItem && typeof rawItem === 'object' && typeof rawItem.endLine === 'number'
+        ? rawItem.endLine
+        : rawItem && typeof rawItem === 'object' && typeof rawItem.end_line === 'number'
+          ? rawItem.end_line
+          : undefined;
+
+    const readRes = readProjectFileLines({
+      rootDir: rootCheck.root,
+      filePath,
+      startLine,
+      endLine,
+      maxLines: boundedPerFileCap,
+    });
+    if (readRes.ok) {
+      succeeded += 1;
+    }
+    results.push({ path: filePath, ...readRes });
+  }
+
+  return {
+    ok: true,
+    count: results.length,
+    succeeded,
+    truncatedBatch: files.length > MAX_BATCH_FILES,
+    results,
+  };
+}
+
 function searchInProjectFiles({
   rootDir,
   query,
@@ -2585,8 +2792,10 @@ module.exports = {
   validateProjectRoot,
   resolveScopedPath,
   listProjectFiles,
+  findFilesInProject,
   outlineProjectFile,
   readProjectFileLines,
+  readProjectFilesBatch,
   readProjectFileFull,
   searchInProjectFiles,
   writeProjectFile,

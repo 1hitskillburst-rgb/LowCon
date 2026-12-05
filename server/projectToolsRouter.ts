@@ -12,6 +12,13 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     maxEntries?: number;
     maxDepth?: number;
   }) => Record<string, unknown>;
+  findFilesInProject: (params: {
+    rootDir: string;
+    pattern: string;
+    subdir?: string;
+    maxResults?: number;
+    includeDirs?: boolean;
+  }) => Record<string, unknown>;
   outlineProjectFile: (params: {
     rootDir: string;
     filePath: string;
@@ -23,6 +30,11 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     startLine?: number;
     endLine?: number;
     maxLines?: number;
+  }) => Record<string, unknown>;
+  readProjectFilesBatch: (params: {
+    rootDir: string;
+    files: Array<string | { path: string; startLine?: number; endLine?: number }>;
+    maxLinesPerFile?: number;
   }) => Record<string, unknown>;
   readProjectFileFull: (params: { rootDir: string; filePath: string }) => Record<string, unknown>;
   searchInProjectFiles: (params: {
@@ -189,6 +201,45 @@ export function createProjectToolsRouter(): Router {
       subdir: typeof body.subdir === 'string' ? body.subdir : '',
       maxEntries: typeof body.maxEntries === 'number' ? body.maxEntries : undefined,
       maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : undefined,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/find-files', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.pattern !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and pattern strings are required.' });
+      return;
+    }
+    const result = projectTools.findFilesInProject({
+      rootDir: body.rootDir,
+      pattern: body.pattern,
+      subdir: typeof body.subdir === 'string' ? body.subdir : '',
+      maxResults: typeof body.maxResults === 'number' ? body.maxResults : undefined,
+      includeDirs: body.includeDirs === true,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/read-batch', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || !Array.isArray(body.files)) {
+      res.status(400).json({ ok: false, error: 'rootDir string and files array are required.' });
+      return;
+    }
+    const result = projectTools.readProjectFilesBatch({
+      rootDir: body.rootDir,
+      files: body.files as Array<string | { path: string; startLine?: number; endLine?: number }>,
+      maxLinesPerFile:
+        typeof body.maxLinesPerFile === 'number' ? body.maxLinesPerFile : undefined,
     });
     if (!result.ok) {
       res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
