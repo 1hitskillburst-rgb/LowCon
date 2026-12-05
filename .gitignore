@@ -13,6 +13,24 @@ release/
 # Temporary browser verification artifacts
 .playwright-cli/
 
+# Private LowCon model training, datasets, weights, and scripts (closed source)
+datasets/
+models/
+lowcon-model/
+checkpoints/
+adapters/
+lora/
+outputs/
+wandb/
+*.gguf
+*.safetensors
+Modelfile*
+scripts/*lowcon*
+scripts/*train*
+scripts/*eval*
+scripts/__pycache__/
+*.py[cod]
+
 # OS metadata
 .DS_Store
 Thumbs.db
