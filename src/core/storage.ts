@@ -1,3 +1,4 @@
+import { resolveModelSortOrder, sanitizePinnedModels } from './modelNames';
 import { DEFAULT_LM_STUDIO_ENDPOINT, type DiagnosticLogger } from './privacy';
 import { createDefaultTheme, normalizeHexColor } from './theme';
 import { createEmptyTokenUsage, sanitizeTokenUsageHistory } from './tokenUsage';
@@ -108,6 +109,8 @@ export function createDefaultSettings(): AppSettings {
     activeBackendType: 'mock',
     connectedLmModels: [],
     selectedLmModel: '',
+    pinnedModels: [],
+    modelSortOrder: 'default',
     modelDisplayAliases: {},
     modelIconOverrides: {},
     allowAiFileEdits: true,
@@ -117,6 +120,7 @@ export function createDefaultSettings(): AppSettings {
     theme: createDefaultTheme(),
     chatWidth: 'default',
     latexRenderingEnabled: true,
+    inlineContextBarEnabled: true,
     effortLevel: 'medium',
     promptEffortEnabled: false,
     promptEffortPrompts: { ...DEFAULT_PROMPT_EFFORT_PROMPTS },
@@ -302,6 +306,8 @@ export function loadUnsealedWorkspace(logger: DiagnosticLogger): {
           ).includes(parsed.settings?.localPermissionMode as LocalPermissionMode)
             ? (parsed.settings?.localPermissionMode as LocalPermissionMode)
             : 'default',
+          pinnedModels: sanitizePinnedModels(parsed.settings?.pinnedModels),
+          modelSortOrder: resolveModelSortOrder(parsed.settings?.modelSortOrder),
           modelDisplayAliases: {
             ...(parsed.settings?.modelDisplayAliases ?? {}),
           },
@@ -473,6 +479,8 @@ export async function unsealWorkspaceVault(
         ...defaults,
         ...(rawWorkspace.settings ?? {}),
         storageNamespace: 'localStorage://lowcon.vault.sealed.v1 (AES-256-GCM encrypted at rest)',
+        pinnedModels: sanitizePinnedModels(rawWorkspace.settings?.pinnedModels),
+        modelSortOrder: resolveModelSortOrder(rawWorkspace.settings?.modelSortOrder),
         modelDisplayAliases: {
           ...(rawWorkspace.settings?.modelDisplayAliases ?? {}),
         },

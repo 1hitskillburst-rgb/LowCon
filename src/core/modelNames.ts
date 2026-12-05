@@ -1,4 +1,5 @@
-import type { BackendType } from './types';
+import type { BackendType, ModelProfile, ModelSortOrder } from './types';
+import { parseModelParameterCountBillions } from './agentPolicy';
 
 export type ModelOrigin =
   | 'lowcon'
@@ -390,4 +391,277 @@ export function resolveModelOrigin(
     }
   }
   return detectModelOrigin(params);
+}
+
+export const MODEL_SORT_OPTIONS: Array<{
+  id: ModelSortOrder;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'default', label: 'Default Order', hint: 'Keep server / profile list order' },
+  { id: 'best_fit', label: 'Best Fit', hint: 'Rank by context window & size sweet spot' },
+  { id: 'provider', label: 'Provider', hint: 'Group alphabetically by model origin' },
+  { id: 'size_asc', label: 'Size (Smallest)', hint: 'Compact models first (1B → 70B+)' },
+  { id: 'size_desc', label: 'Size (Largest)', hint: 'Largest parameter models first' },
+  { id: 'name', label: 'Name (A–Z)', hint: 'Alphabetical by display name' },
+];
+
+const VALID_MODEL_SORT_ORDERS = new Set<ModelSortOrder>(MODEL_SORT_OPTIONS.map((o) => o.id));
+
+/** Resolves a persisted or arbitrary sort order string to a valid ModelSortOrder. */
+export function resolveModelSortOrder(value?: string | null): ModelSortOrder {
+  if (typeof value === 'string' && VALID_MODEL_SORT_ORDERS.has(value as ModelSortOrder)) {
+    return value as ModelSortOrder;
+  }
+  return 'default';
+}
+
+/** Toggles a model identifier in the pinned list (adding new pins at the end of pinned group or removing). */
+export function togglePinnedModel(pinnedModels: readonly string[] | undefined, modelId: string): string[] {
+  const target = modelId.trim();
+  const normalized = sanitizePinnedModels(pinnedModels);
+  if (!target) return normalized;
+  if (normalized.includes(target)) {
+    return normalized.filter((id) => id !== target);
+  }
+  return [...normalized, target];
+}
+
+/** Deduplicates and trims a persisted pinned-models list. */
+export function sanitizePinnedModels(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+/** Returns a human-readable provider/origin label for sorting and display. */
+export function getModelOriginLabel(origin: ModelOrigin): string {
+  return MODEL_ICON_OPTIONS.find((opt) => opt.id === origin)?.label ?? origin;
+}
+
+/** Computes a heuristic "best-fit" score for a model given the active context cap. */
+export function computeModelBestFitScore(params: {
+  modelId?: string;
+  profileName?: string;
+  origin: ModelOrigin;
+  paramBillions: number | null;
+  contextLimit?: number;
+  backendType?: BackendType;
+}): number {
+  const ctx = typeof params.contextLimit === 'number' && params.contextLimit > 0
+    ? params.contextLimit
+    : 8192;
+  const idealB = ctx <= 4096 ? 3 : ctx <= 16384 ? 7 : ctx <= 32768 ? 9 : 14;
+
+  let score: number;
+  if (params.paramBillions !== null && Number.isFinite(params.paramBillions) && params.paramBillions > 0) {
+    const dist = Math.abs(Math.log2(params.paramBillions) - Math.log2(idealB));
+    score = Math.max(10, 100 - dist * 22);
+    if (ctx >= 8192 && params.paramBillions < 1.2) {
+      score -= 15;
+    }
+  } else {
+    score = 50;
+  }
+
+  if (params.origin === 'lowcon') {
+    score += 14;
+  }
+  if (params.backendType === 'mock') {
+    score -= 25;
+  } else if (params.backendType === 'lm_studio') {
+    score += 5;
+  }
+
+  const labelText = `${params.modelId ?? ''} ${params.profileName ?? ''}`;
+  if (/\b(?:instruct|chat|coder|q[4568])/i.test(labelText)) {
+    score += 3;
+  }
+
+  return Number(score.toFixed(2));
+}
+
+function sortWithPinned<T>(
+  items: readonly T[],
+  options: {
+    getKey: (item: T) => string;
+    getDisplayName: (item: T) => string;
+    getOrigin: (item: T) => ModelOrigin;
+    getParamBillions: (item: T) => number | null;
+    getBestFitScore: (item: T) => number;
+    pinnedModels?: readonly string[];
+    sortOrder?: ModelSortOrder;
+  },
+): T[] {
+  const sortOrder = resolveModelSortOrder(options.sortOrder);
+  const pinnedList = sanitizePinnedModels(options.pinnedModels);
+  const pinnedIndexMap = new Map<string, number>();
+  pinnedList.forEach((id, idx) => pinnedIndexMap.set(id, idx));
+
+  const decorated = items.map((item, origIndex) => {
+    const key = options.getKey(item);
+    return {
+      item,
+      origIndex,
+      pinnedIndex: pinnedIndexMap.has(key) ? (pinnedIndexMap.get(key) as number) : null,
+      displayName: options.getDisplayName(item),
+      originLabel: getModelOriginLabel(options.getOrigin(item)),
+      paramBillions: options.getParamBillions(item),
+      bestFitScore: options.getBestFitScore(item),
+    };
+  });
+
+  decorated.sort((a, b) => {
+    if (a.pinnedIndex !== null && b.pinnedIndex !== null) {
+      return a.pinnedIndex - b.pinnedIndex;
+    }
+    if (a.pinnedIndex !== null) return -1;
+    if (b.pinnedIndex !== null) return 1;
+
+    switch (sortOrder) {
+      case 'best_fit': {
+        const diff = b.bestFitScore - a.bestFitScore;
+        if (Math.abs(diff) > 0.01) return diff;
+        const nameCmp = a.displayName.localeCompare(b.displayName, undefined, {
+          sensitivity: 'base',
+        });
+        return nameCmp !== 0 ? nameCmp : a.origIndex - b.origIndex;
+      }
+      case 'provider': {
+        const provCmp = a.originLabel.localeCompare(b.originLabel, undefined, {
+          sensitivity: 'base',
+        });
+        if (provCmp !== 0) return provCmp;
+        const nameCmp = a.displayName.localeCompare(b.displayName, undefined, {
+          sensitivity: 'base',
+        });
+        return nameCmp !== 0 ? nameCmp : a.origIndex - b.origIndex;
+      }
+      case 'size_asc': {
+        const aSize = a.paramBillions ?? Number.POSITIVE_INFINITY;
+        const bSize = b.paramBillions ?? Number.POSITIVE_INFINITY;
+        if (aSize !== bSize) return aSize - bSize;
+        const nameCmp = a.displayName.localeCompare(b.displayName, undefined, {
+          sensitivity: 'base',
+        });
+        return nameCmp !== 0 ? nameCmp : a.origIndex - b.origIndex;
+      }
+      case 'size_desc': {
+        const aSize = a.paramBillions ?? Number.NEGATIVE_INFINITY;
+        const bSize = b.paramBillions ?? Number.NEGATIVE_INFINITY;
+        if (aSize !== bSize) return bSize - aSize;
+        const nameCmp = a.displayName.localeCompare(b.displayName, undefined, {
+          sensitivity: 'base',
+        });
+        return nameCmp !== 0 ? nameCmp : a.origIndex - b.origIndex;
+      }
+      case 'name': {
+        const nameCmp = a.displayName.localeCompare(b.displayName, undefined, {
+          sensitivity: 'base',
+        });
+        return nameCmp !== 0 ? nameCmp : a.origIndex - b.origIndex;
+      }
+      case 'default':
+      default:
+        return a.origIndex - b.origIndex;
+    }
+  });
+
+  return decorated.map((d) => d.item);
+}
+
+/** Sorts connected LM Studio server model IDs with pinned entries always first. */
+export function sortAndPinLmModels(
+  lmModels: readonly string[],
+  options: {
+    pinnedModels?: readonly string[];
+    sortOrder?: ModelSortOrder;
+    modelDisplayAliases?: Record<string, string>;
+    modelIconOverrides?: Record<string, ModelOrigin>;
+    contextLimit?: number;
+  } = {},
+): string[] {
+  return sortWithPinned(lmModels, {
+    getKey: (id) => id,
+    getDisplayName: (id) => resolveModelDisplayName(id, options.modelDisplayAliases),
+    getOrigin: (id) =>
+      resolveModelOrigin({ modelId: id, backendType: 'lm_studio' }, options.modelIconOverrides),
+    getParamBillions: (id) => parseModelParameterCountBillions({ modelId: id }),
+    getBestFitScore: (id) =>
+      computeModelBestFitScore({
+        modelId: id,
+        origin: resolveModelOrigin(
+          { modelId: id, backendType: 'lm_studio' },
+          options.modelIconOverrides,
+        ),
+        paramBillions: parseModelParameterCountBillions({ modelId: id }),
+        contextLimit: options.contextLimit,
+        backendType: 'lm_studio',
+      }),
+    pinnedModels: options.pinnedModels,
+    sortOrder: options.sortOrder,
+  });
+}
+
+/** Sorts built-in/custom ModelProfiles with pinned entries always first. */
+export function sortAndPinModelProfiles(
+  profiles: readonly ModelProfile[],
+  options: {
+    pinnedModels?: readonly string[];
+    sortOrder?: ModelSortOrder;
+    modelIconOverrides?: Record<string, ModelOrigin>;
+    contextLimit?: number;
+  } = {},
+): ModelProfile[] {
+  return sortWithPinned(profiles, {
+    getKey: (m) => m.id,
+    getDisplayName: (m) => m.name,
+    getOrigin: (m) =>
+      resolveModelOrigin(
+        {
+          modelId: m.id,
+          profileName: m.name,
+          architecture: m.architecture,
+          backendType: m.backendType,
+        },
+        options.modelIconOverrides,
+      ),
+    getParamBillions: (m) =>
+      parseModelParameterCountBillions({
+        modelId: m.id,
+        profileName: m.name,
+        fileSizeBytes: m.fileSizeBytes,
+      }),
+    getBestFitScore: (m) =>
+      computeModelBestFitScore({
+        modelId: m.id,
+        profileName: m.name,
+        origin: resolveModelOrigin(
+          {
+            modelId: m.id,
+            profileName: m.name,
+            architecture: m.architecture,
+            backendType: m.backendType,
+          },
+          options.modelIconOverrides,
+        ),
+        paramBillions: parseModelParameterCountBillions({
+          modelId: m.id,
+          profileName: m.name,
+          fileSizeBytes: m.fileSizeBytes,
+        }),
+        contextLimit: options.contextLimit ?? m.contextLimit,
+        backendType: m.backendType,
+      }),
+    pinnedModels: options.pinnedModels,
+    sortOrder: options.sortOrder,
+  });
 }

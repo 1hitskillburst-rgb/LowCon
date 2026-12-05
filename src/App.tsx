@@ -67,7 +67,12 @@ import {
   retrieveMemoryNotes,
 } from './core/memory';
 import { DiagnosticLogger, safeTruncateChars } from './core/privacy';
-import { resolveModelDisplayName, resolveModelOrigin } from './core/modelNames';
+import {
+  resolveModelDisplayName,
+  resolveModelOrigin,
+  sortAndPinLmModels,
+  togglePinnedModel,
+} from './core/modelNames';
 import {
   clampLeftSidebarWidth,
   clampRightSidebarWidth,
@@ -6889,9 +6894,16 @@ export const App: React.FC = () => {
       return;
     }
 
-    const firstModel = res.models[0] ?? '';
     setWorkspace((prev) => {
       const currentSelected = prev.settings.selectedLmModel;
+      const orderedModels = sortAndPinLmModels(res.models, {
+        pinnedModels: prev.settings.pinnedModels,
+        sortOrder: prev.settings.modelSortOrder,
+        modelDisplayAliases: prev.settings.modelDisplayAliases,
+        modelIconOverrides: prev.settings.modelIconOverrides,
+        contextLimit: prev.settings.contextLimitOverride,
+      });
+      const firstModel = orderedModels[0] ?? '';
       const nextSelectedModel =
         res.models.length > 0
           ? res.models.includes(currentSelected)
@@ -6962,6 +6974,16 @@ export const App: React.FC = () => {
     },
     [logger, triggerLmStudioUnloadAll],
   );
+
+  const handleTogglePinModel = useCallback((modelId: string) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        pinnedModels: togglePinnedModel(prev.settings.pinnedModels, modelId),
+      },
+    }));
+  }, []);
 
   const handleLockVault = useCallback(
     async (passphrase: string): Promise<{ ok: true } | { ok: false; error: string }> => {
@@ -7134,10 +7156,15 @@ export const App: React.FC = () => {
                 selectedLmModel={workspace.settings.selectedLmModel}
                 modelDisplayAliases={workspace.settings.modelDisplayAliases}
                 modelIconOverrides={workspace.settings.modelIconOverrides}
+                pinnedModels={workspace.settings.pinnedModels ?? []}
+                modelSortOrder={workspace.settings.modelSortOrder ?? 'default'}
+                contextLimitOverride={workspace.settings.contextLimitOverride}
+                onTogglePinModel={handleTogglePinModel}
                 onSelectLmModel={handleSelectLmModel}
                 effortLevel={workspace.settings.effortLevel}
                 chatWidth={workspace.settings.chatWidth ?? 'default'}
                 latexEnabled={workspace.settings.latexRenderingEnabled ?? true}
+                inlineContextBarEnabled={workspace.settings.inlineContextBarEnabled ?? true}
                 onChangeEffortLevel={(level) => {
                   setLastTurnInspection(null);
                   setWorkspace((prev) => ({
@@ -7455,6 +7482,7 @@ export const App: React.FC = () => {
       >
         <SettingsView
           settings={workspace.settings}
+          models={workspace.models}
           activeModel={activeModel}
           diagnosticEntries={diagnosticEntries}
           isTestingConnection={isTestingConnection}

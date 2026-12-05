@@ -287,3 +287,124 @@ test('SettingsView renders internal category sidebar and isolates panels per cat
   assert.ok(securityHtml.includes('Local Privacy &amp; Loopback Boundary'));
   assert.equal(securityHtml.includes('data-testid="settings-mcp-section"'), false);
 });
+
+test('inlineContextBarEnabled setting defaults true, toggles in SettingsView, and controls ChatView strip', () => {
+  const ws = createDefaultWorkspace();
+  assert.equal(ws.settings.inlineContextBarEnabled, true);
+
+  const settingsBaseProps = {
+    activeModel: ws.models[0],
+    diagnosticEntries: [],
+    isTestingConnection: false,
+    initialCategory: 'appearance' as const,
+    onUpdateSettings: () => {},
+    onSwitchBackend: () => {},
+    onTestLmStudioConnection: async () => {},
+    onSelectLmModel: () => {},
+    onLockVault: async () => ({ ok: true as const }),
+    onClearDiagnostics: () => {},
+  };
+
+  const enabledSettingsHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, { ...settingsBaseProps, settings: ws.settings }),
+  );
+  assert.match(enabledSettingsHtml, /aria-checked="true"[^>]*data-testid="toggle-inline-context-bar"/);
+
+  const disabledSettingsHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      ...settingsBaseProps,
+      settings: { ...ws.settings, inlineContextBarEnabled: false },
+    }),
+  );
+  assert.match(disabledSettingsHtml, /aria-checked="false"[^>]*data-testid="toggle-inline-context-bar"/);
+
+  const sessionWithBudget = {
+    ...ws.sessions[0],
+    messages: [
+      {
+        id: 'm_user_1',
+        role: 'user' as const,
+        authorName: 'You',
+        createdAt: Date.now() - 1000,
+        content: 'Hello',
+        sources: [],
+      },
+      {
+        id: 'm_asst_1',
+        role: 'assistant' as const,
+        authorName: 'LowCon',
+        createdAt: Date.now(),
+        content: 'Hi there!',
+        sources: [],
+        turnBudget: {
+          totalLimit: 8192,
+          segments: [
+            {
+              key: 'core' as const,
+              name: 'Core Instructions',
+              tokens: 320,
+              color: '#161B26',
+              description: 'System instructions',
+            },
+            {
+              key: 'recent' as const,
+              name: 'Recent Turns',
+              tokens: 64,
+              color: '#F2D452',
+              description: 'Latest user message',
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  const baseChatProps = {
+    session: sessionWithBudget,
+    models: ws.models,
+    activeModelId: ws.activeModelId,
+    onSelectActiveModel: () => {},
+    connectedLmModels: [],
+    selectedLmModel: '',
+    onSelectLmModel: () => {},
+    effortLevel: 'medium' as const,
+    onChangeEffortLevel: () => {},
+    workerStatus: {
+      state: 'loaded' as const,
+      modelId: ws.activeModelId,
+      modelName: ws.models[0].name,
+      backend: 'built_in_mock' as const,
+      contextLimit: 8192,
+    },
+    composerText: '',
+    onComposerTextChange: () => {},
+    attachedFile: null,
+    onAttachFile: () => {},
+    memoryRetrievalEnabled: true,
+    onToggleMemoryRetrieval: () => {},
+    isGenerating: false,
+    hoveredSegment: null,
+    onHoverSegment: () => {},
+    onSendMessage: () => {},
+    onStopGeneration: () => {},
+    onNewSession: () => {},
+    onSummarizeSession: () => true,
+    onReviewSummaries: () => {},
+    onOpenSources: () => {},
+    onSaveAsNote: () => {},
+    onOpenFilePreview: () => {},
+  };
+
+  const chatWithBarHtml = renderToStaticMarkup(
+    React.createElement(ChatView, { ...baseChatProps, inlineContextBarEnabled: true }),
+  );
+  assert.match(chatWithBarHtml, /data-testid="inline-context-bar"/);
+  assert.match(chatWithBarHtml, /Context used for this reply/);
+
+  const chatWithoutBarHtml = renderToStaticMarkup(
+    React.createElement(ChatView, { ...baseChatProps, inlineContextBarEnabled: false }),
+  );
+  assert.equal(chatWithoutBarHtml.includes('data-testid="inline-context-bar"'), false);
+  assert.equal(chatWithoutBarHtml.includes('Context used for this reply'), false);
+  assert.match(chatWithoutBarHtml, /Hi there!/);
+});

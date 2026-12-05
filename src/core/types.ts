@@ -355,6 +355,14 @@ export interface PendingToolApproval {
 
 export type LocalPermissionMode = 'request_review' | 'default' | 'auto' | 'turbo';
 
+export type ModelSortOrder =
+  | 'default'
+  | 'best_fit'
+  | 'provider'
+  | 'size_asc'
+  | 'size_desc'
+  | 'name';
+
 export interface AppSettings {
   outputReservePct: number;
   safetyMarginPct: number;
@@ -365,6 +373,8 @@ export interface AppSettings {
   activeBackendType: BackendType;
   connectedLmModels: string[];
   selectedLmModel: string;
+  pinnedModels?: string[];
+  modelSortOrder?: ModelSortOrder;
   modelDisplayAliases?: Record<string, string>;
   modelIconOverrides?: Record<string, ModelOrigin>;
   allowAiFileEdits: boolean;
@@ -374,6 +384,7 @@ export interface AppSettings {
   theme?: ThemeSettings;
   chatWidth?: ChatWidthPreset;
   latexRenderingEnabled?: boolean;
+  inlineContextBarEnabled?: boolean;
   effortLevel: EffortLevel;
   promptEffortEnabled: boolean;
   promptEffortPrompts: PromptEffortPrompts;

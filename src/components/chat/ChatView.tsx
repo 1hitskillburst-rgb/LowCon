@@ -22,6 +22,7 @@ import {
   Lock,
   MinusCircle,
   Paperclip,
+  Pin,
   Plug,
   RotateCcw,
   Shield,
@@ -43,27 +44,33 @@ import { detectArtifactPreviewKind, type ArtifactPreviewKind } from '../../core/
 import { getPackedTokens } from '../../core/context';
 import { getBasenameFromPath } from '../../core/projectTree';
 import {
+  MODEL_SORT_OPTIONS,
   resolveModelDisplayName,
   resolveModelOrigin,
+  sortAndPinLmModels,
+  sortAndPinModelProfiles,
   type ModelOrigin,
 } from '../../core/modelNames';
+import { parseModelParameterCountBillions } from '../../core/agentPolicy';
 import { formatNumber, formatRelativeTime } from '../../core/privacy';
 import { getTpsColorVar } from '../../core/theme';
 import { shouldIndexAttachedFile } from '../../core/tier1Tools';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
-import type {
-  AgentPlanStep,
-  AttachedImageAttachment,
-  ChatWidthPreset,
-  ContextSegmentKey,
-  EffortLevel,
-  GeneratedFileArtifact,
-  LocalPermissionMode,
-  MessageFileChange,
-  ModelProfile,
-  PendingToolApproval,
-  Session,
-  WorkerStatus,
+import {
+  getEffectiveContextLimit,
+  type AgentPlanStep,
+  type AttachedImageAttachment,
+  type ChatWidthPreset,
+  type ContextSegmentKey,
+  type EffortLevel,
+  type GeneratedFileArtifact,
+  type LocalPermissionMode,
+  type MessageFileChange,
+  type ModelProfile,
+  type ModelSortOrder,
+  type PendingToolApproval,
+  type Session,
+  type WorkerStatus,
 } from '../../core/types';
 import { AgentActionsDropdown } from './AgentActionsDropdown';
 import { ContextStrip } from './ContextBudgetViz';
@@ -360,10 +367,15 @@ interface ChatViewProps {
   selectedLmModel: string;
   modelDisplayAliases?: Record<string, string>;
   modelIconOverrides?: Record<string, ModelOrigin>;
+  pinnedModels?: string[];
+  modelSortOrder?: ModelSortOrder;
+  contextLimitOverride?: number;
+  onTogglePinModel?: (modelId: string) => void;
   onSelectLmModel: (modelName: string) => void;
   effortLevel: EffortLevel;
   chatWidth?: ChatWidthPreset;
   latexEnabled?: boolean;
+  inlineContextBarEnabled?: boolean;
   onChangeEffortLevel: (level: EffortLevel) => void;
   backendLabel?: string;
   workerStatus: WorkerStatus;
@@ -424,10 +436,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   selectedLmModel,
   modelDisplayAliases,
   modelIconOverrides,
+  pinnedModels = [],
+  modelSortOrder = 'default',
+  contextLimitOverride = 8192,
+  onTogglePinModel,
   onSelectLmModel,
   effortLevel,
   chatWidth = 'default',
   latexEnabled = true,
+  inlineContextBarEnabled = true,
   onChangeEffortLevel,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
@@ -558,6 +575,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
     PERMISSION_MODE_OPTIONS.find((o) => o.id === localPermissionMode) ?? PERMISSION_MODE_OPTIONS[1];
 
   const activeModel = models.find((m) => m.id === activeModelId) ?? models[0];
+  const effectiveContextLimit = activeModel
+    ? getEffectiveContextLimit(activeModel, contextLimitOverride)
+    : contextLimitOverride;
+  const pinnedModelSet = new Set(pinnedModels);
+  const sortedModels = sortAndPinModelProfiles(models, {
+    pinnedModels,
+    sortOrder: modelSortOrder,
+    modelIconOverrides,
+    contextLimit: effectiveContextLimit,
+  });
+  const sortedLmModels = sortAndPinLmModels(connectedLmModels, {
+    pinnedModels,
+    sortOrder: modelSortOrder,
+    modelDisplayAliases,
+    modelIconOverrides,
+    contextLimit: effectiveContextLimit,
+  });
+  const activeSortMeta = MODEL_SORT_OPTIONS.find((opt) => opt.id === modelSortOrder);
   const activeModelDisplayName =
     activeModel?.backendType === 'lm_studio' && selectedLmModel
       ? resolveModelDisplayName(selectedLmModel, modelDisplayAliases)
@@ -690,6 +725,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onSendMessage();
       }
     }
+  };
+
+  const renderModelPinButton = (modelKey: string, displayLabel: string, isPinned: boolean) => {
+    if (!onTogglePinModel) return null;
+    return (
+      <button
+        type="button"
+        data-testid={`pin-model-${modelKey}`}
+        aria-label={isPinned ? `Unpin ${displayLabel}` : `Pin ${displayLabel}`}
+        aria-pressed={isPinned}
+        title={isPinned ? 'Unpin from top' : 'Pin to top'}
+        onClick={(e) => {
+          e.stopPropagation();
+          onTogglePinModel(modelKey);
+        }}
+        className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] transition-opacity ${
+          isPinned
+            ? 'text-[var(--lc-accent)] opacity-100 hover:bg-[var(--lc-surface)]'
+            : 'text-[var(--lc-surf-mute)] opacity-45 group-hover:opacity-100 hover:bg-[var(--lc-surface)] hover:text-[var(--lc-surf-ink)]'
+        }`}
+      >
+        <Pin className={`h-3 w-3 ${isPinned ? 'fill-current' : ''}`} />
+      </button>
+    );
   };
 
   return (
@@ -1327,8 +1386,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         )}
 
                         {/* Per-Turn Context Strip */}
-                        {msg.turnBudget && (
-                          <div className="pt-2">
+                        {inlineContextBarEnabled && msg.turnBudget && (
+                          <div className="pt-2" data-testid="inline-context-bar">
                             <div className="mb-1.5 flex items-center justify-between text-[12px]">
                               <span className="font-semibold text-[var(--lc-ink)]">
                                 Context used for this reply
@@ -1672,13 +1731,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     className="absolute bottom-full left-0 z-40 mb-2 flex flex-col gap-2 sm:flex-row sm:items-end"
                   >
                     {/* Model list */}
-                    <div className="w-[270px] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
-                      <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
-                        Model
+                    <div className="w-[295px] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
+                        <span>Model</span>
+                        {(modelSortOrder !== 'default' || pinnedModels.length > 0) && (
+                          <span className="truncate text-[10px] font-medium text-[var(--lc-surf-mute)]">
+                            {pinnedModels.length > 0 ? `${pinnedModels.length} pinned` : ''}
+                            {pinnedModels.length > 0 && modelSortOrder !== 'default' ? ' · ' : ''}
+                            {modelSortOrder !== 'default' && activeSortMeta ? activeSortMeta.label : ''}
+                          </span>
+                        )}
                       </div>
-                      <div className="max-h-60 overflow-y-auto space-y-0.5">
-                        {models.map((m) => {
+                      <div className="max-h-64 overflow-y-auto space-y-0.5">
+                        {sortedModels.map((m) => {
                           const isSelected = m.id === activeModelId;
+                          const isPinned = pinnedModelSet.has(m.id);
                           const itemOrigin = resolveModelOrigin(
                             {
                               modelId: m.id,
@@ -1689,38 +1756,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             modelIconOverrides,
                           );
                           return (
-                            <button
+                            <div
                               key={m.id}
-                              type="button"
-                              onClick={() => {
-                                onSelectActiveModel(m.id);
-                                setShowModelEffortMenu(false);
-                              }}
-                              className={`flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
+                              className={`group flex items-center gap-1 rounded-[6px] pr-1 transition-colors ${
                                 isSelected
                                   ? 'bg-[var(--lc-surf-hover)] font-semibold text-[var(--lc-surf-ink)]'
                                   : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/70 hover:text-[var(--lc-surf-ink)]'
                               }`}
                             >
-                              <span className="flex min-w-0 items-center gap-2">
-                                <ModelOriginIcon origin={itemOrigin} size={14} />
-                                <span className="truncate">{m.name}</span>
-                              </span>
-                              {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />}
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectActiveModel(m.id);
+                                  setShowModelEffortMenu(false);
+                                }}
+                                className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left text-[12.5px]"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <ModelOriginIcon origin={itemOrigin} size={14} />
+                                  <span className="truncate">{m.name}</span>
+                                </span>
+                                {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />}
+                              </button>
+                              {renderModelPinButton(m.id, m.name, isPinned)}
+                            </div>
                           );
                         })}
 
-                        {connectedLmModels.length > 0 && (
+                        {sortedLmModels.length > 0 && (
                           <>
                             <div className="mt-1 border-t border-[var(--lc-surf-line)] px-2.5 pt-1.5 pb-0.5 text-[10.5px] font-semibold tracking-wide text-[var(--lc-surf-mute)] uppercase">
                               LM Studio Server Models
                             </div>
-                            {connectedLmModels.map((lmName) => {
+                            {sortedLmModels.map((lmName) => {
                               const isSelected =
                                 activeModel?.backendType === 'lm_studio' &&
                                 selectedLmModel === lmName;
+                              const isPinned = pinnedModelSet.has(lmName);
                               const cleanLabel = resolveModelDisplayName(lmName, modelDisplayAliases);
+                              const sizeB = parseModelParameterCountBillions({ modelId: lmName });
                               const lmOrigin = resolveModelOrigin(
                                 {
                                   modelId: lmName,
@@ -1729,33 +1803,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 modelIconOverrides,
                               );
                               return (
-                                <button
+                                <div
                                   key={lmName}
-                                  type="button"
-                                  title={lmName}
-                                  onClick={() => {
-                                    onSelectLmModel(lmName);
-                                    setShowModelEffortMenu(false);
-                                  }}
-                                  className={`flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
+                                  className={`group flex items-center gap-1 rounded-[6px] pr-1 transition-colors ${
                                     isSelected
                                       ? 'bg-[var(--lc-surf-hover)] font-semibold text-[var(--lc-surf-ink)]'
                                       : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/70 hover:text-[var(--lc-surf-ink)]'
                                   }`}
                                 >
-                                  <span className="flex min-w-0 flex-1 items-center gap-2">
-                                    <ModelOriginIcon origin={lmOrigin} size={14} />
-                                    <div className="min-w-0 flex-1">
-                                      <div className="truncate">{cleanLabel}</div>
-                                      {cleanLabel !== lmName && (
-                                        <div className="truncate font-mono text-[10.5px] text-[var(--lc-surf-mute)]">
-                                          {lmName}
+                                  <button
+                                    type="button"
+                                    title={lmName}
+                                    onClick={() => {
+                                      onSelectLmModel(lmName);
+                                      setShowModelEffortMenu(false);
+                                    }}
+                                    className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left text-[12.5px]"
+                                  >
+                                    <span className="flex min-w-0 flex-1 items-center gap-2">
+                                      <ModelOriginIcon origin={lmOrigin} size={14} />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="truncate">{cleanLabel}</span>
+                                          {sizeB !== null && (
+                                            <span className="shrink-0 rounded bg-[var(--lc-bg)] px-1 py-[1px] font-mono text-[9.5px] font-medium text-[var(--lc-surf-mute)]">
+                                              {sizeB}B
+                                            </span>
+                                          )}
                                         </div>
-                                      )}
-                                    </div>
-                                  </span>
-                                  {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />}
-                                </button>
+                                        {cleanLabel !== lmName && (
+                                          <div className="truncate font-mono text-[10.5px] text-[var(--lc-surf-mute)]">
+                                            {lmName}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </span>
+                                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />}
+                                  </button>
+                                  {renderModelPinButton(lmName, cleanLabel, isPinned)}
+                                </div>
                               );
                             })}
                           </>

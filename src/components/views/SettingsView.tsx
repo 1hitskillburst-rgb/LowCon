@@ -7,6 +7,7 @@ import {
   Gauge,
   Lock,
   Palette,
+  Pin,
   Plug,
   RefreshCw,
   ShieldCheck,
@@ -18,13 +19,19 @@ import {
   X,
 } from 'lucide-react';
 import { calculateBudgetPartition } from '../../core/context';
+import { parseModelParameterCountBillions } from '../../core/agentPolicy';
 import { discoverMcpToolsApi, validateProjectDirectory } from '../../core/localTools';
 import {
   detectModelOrigin,
   formatCleanModelName,
   MODEL_ICON_OPTIONS,
+  MODEL_SORT_OPTIONS,
   resolveModelDisplayName,
   resolveModelOrigin,
+  resolveModelSortOrder,
+  sortAndPinLmModels,
+  sortAndPinModelProfiles,
+  togglePinnedModel,
   type ModelOrigin,
 } from '../../core/modelNames';
 import { formatNumber, isLocalEndpoint } from '../../core/privacy';
@@ -54,6 +61,7 @@ import {
 
 interface SettingsViewProps {
   settings: AppSettings;
+  models?: ModelProfile[];
   activeModel?: ModelProfile;
   diagnosticEntries: DiagnosticEntry[];
   isTestingConnection: boolean;
@@ -100,6 +108,7 @@ const CHAT_WIDTH_OPTIONS: Array<{ id: ChatWidthPreset; label: string; hint: stri
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  models = [],
   activeModel,
   diagnosticEntries,
   isTestingConnection,
@@ -128,6 +137,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [isSealing, setIsSealing] = useState(false);
   const [showIconMenu, setShowIconMenu] = useState(false);
   const iconMenuRef = useRef<HTMLDivElement | null>(null);
+  const selectedLmId = settings.selectedLmModel;
+  const defaultSelectedDisplayName = selectedLmId
+    ? formatCleanModelName(selectedLmId) || selectedLmId
+    : '';
+  const savedSelectedAlias = selectedLmId
+    ? settings.modelDisplayAliases?.[selectedLmId] ?? ''
+    : '';
+  const [aliasDraft, setAliasDraft] = useState<string>(
+    () => savedSelectedAlias || defaultSelectedDisplayName,
+  );
+  const prevAliasSyncRef = useRef({ id: selectedLmId, saved: savedSelectedAlias });
+
+  useEffect(() => {
+    const prev = prevAliasSyncRef.current;
+    if (prev.id !== selectedLmId || prev.saved !== savedSelectedAlias) {
+      prevAliasSyncRef.current = { id: selectedLmId, saved: savedSelectedAlias };
+      if (prev.id === selectedLmId && savedSelectedAlias === '' && aliasDraft === '') {
+        return;
+      }
+      setAliasDraft(savedSelectedAlias || defaultSelectedDisplayName);
+    }
+  }, [selectedLmId, savedSelectedAlias, defaultSelectedDisplayName, aliasDraft]);
   const [projectFolderNotice, setProjectFolderNotice] = useState<{
     kind: 'ok' | 'err';
     text: string;
@@ -606,6 +637,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </label>
               </div>
             </div>
+
+            <div className="mt-4 border-t border-[var(--lc-surf-line)] pt-4">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                    Inline Chat Token Context Bar
+                  </div>
+                  <p className="text-[12px] text-[var(--lc-surf-mute)]">
+                    Show the per-reply context usage strip directly below assistant messages in chat.
+                    Full token breakdowns remain available in the right Context sidebar when turned
+                    off.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.inlineContextBarEnabled !== false}
+                  data-testid="toggle-inline-context-bar"
+                  onClick={() =>
+                    onUpdateSettings({
+                      inlineContextBarEnabled: !(settings.inlineContextBarEnabled !== false),
+                    })
+                  }
+                  className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                    settings.inlineContextBarEnabled !== false
+                      ? 'bg-[var(--lc-accent)]'
+                      : 'bg-[var(--lc-surf-line)]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      settings.inlineContextBarEnabled !== false
+                        ? 'translate-x-4.5'
+                        : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
           </section>
               </>
             )}
@@ -705,7 +775,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              {settings.connectedLmModels.length > 0 && (
+              {settings.connectedLmModels.length > 0 && (() => {
+                const pinnedSet = new Set(settings.pinnedModels ?? []);
+                const modelSortOrder = resolveModelSortOrder(settings.modelSortOrder);
+                const effectiveCtx = activeModel
+                  ? getEffectiveContextLimit(activeModel, settings.contextLimitOverride)
+                  : settings.contextLimitOverride;
+                const sortedLmModels = sortAndPinLmModels(settings.connectedLmModels, {
+                  pinnedModels: settings.pinnedModels,
+                  sortOrder: modelSortOrder,
+                  modelDisplayAliases: settings.modelDisplayAliases,
+                  modelIconOverrides: settings.modelIconOverrides,
+                  contextLimit: effectiveCtx,
+                });
+                const isSelectedPinned = Boolean(
+                  settings.selectedLmModel && pinnedSet.has(settings.selectedLmModel),
+                );
+                return (
                 <div className="space-y-3">
                   <div>
                     <label
@@ -714,25 +800,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     >
                       Selected Server Model
                     </label>
-                    <select
-                      id="lm-model-select"
-                      value={settings.selectedLmModel}
-                      onChange={(e) => onSelectLmModel(e.target.value)}
-                      className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-                    >
-                      {settings.connectedLmModels.map((m) => {
-                        const cleanName = resolveModelDisplayName(m, settings.modelDisplayAliases);
-                        return (
-                          <option key={m} value={m}>
-                            {cleanName !== m ? `${cleanName} (${m})` : m}
-                          </option>
-                        );
-                      })}
-                    </select>
+                    <div className="mt-1 flex items-center gap-2">
+                      <select
+                        id="lm-model-select"
+                        value={settings.selectedLmModel}
+                        onChange={(e) => onSelectLmModel(e.target.value)}
+                        className="min-w-0 flex-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                      >
+                        {sortedLmModels.map((m) => {
+                          const cleanName = resolveModelDisplayName(m, settings.modelDisplayAliases);
+                          const pinPrefix = pinnedSet.has(m) ? '★ ' : '';
+                          return (
+                            <option key={m} value={m}>
+                              {pinPrefix}
+                              {cleanName !== m ? `${cleanName} (${m})` : m}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      {settings.selectedLmModel && (
+                        <button
+                          type="button"
+                          data-testid="settings-pin-selected-model"
+                          aria-pressed={isSelectedPinned}
+                          onClick={() =>
+                            onUpdateSettings({
+                              pinnedModels: togglePinnedModel(
+                                settings.pinnedModels,
+                                settings.selectedLmModel,
+                              ),
+                            })
+                          }
+                          title={isSelectedPinned ? 'Unpin model from top' : 'Pin model to top'}
+                          className={`inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-[6px] border px-3 text-[12px] font-semibold transition-colors ${
+                            isSelectedPinned
+                              ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/12 text-[var(--lc-accent)]'
+                              : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]'
+                          }`}
+                        >
+                          <Pin className={`h-3.5 w-3.5 ${isSelectedPinned ? 'fill-current' : ''}`} />
+                          <span>{isSelectedPinned ? 'Pinned' : 'Pin'}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {settings.selectedLmModel && (() => {
                     const selectedId = settings.selectedLmModel;
+                    const defaultDisplayName = formatCleanModelName(selectedId) || selectedId;
                     const autoOrigin = detectModelOrigin({
                       modelId: selectedId,
                       backendType: 'lm_studio',
@@ -742,6 +857,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       settings.modelIconOverrides,
                     );
                     const hasCustomIcon = Boolean(settings.modelIconOverrides?.[selectedId]);
+                    const hasCustomAlias = Boolean(
+                      settings.modelDisplayAliases?.[selectedId]?.trim() &&
+                        settings.modelDisplayAliases[selectedId].trim() !== defaultDisplayName,
+                    );
                     const activeOptionLabel =
                       MODEL_ICON_OPTIONS.find((o) => o.id === activeOrigin)?.label ?? 'Auto';
                     const genericOptions = MODEL_ICON_OPTIONS.filter((o) => o.group === 'generic');
@@ -764,7 +883,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           htmlFor="lm-model-alias-input"
                           className="block text-[12px] font-semibold text-[var(--lc-surf-ink2)]"
                         >
-                          Display Name &amp; Icon in LowCon (optional override for{' '}
+                          Display Name &amp; Icon in LowCon (edit directly for{' '}
                           <code className="font-mono text-[11px]">{selectedId}</code>)
                         </label>
                         <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -866,28 +985,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             id="lm-model-alias-input"
                             data-testid="lm-model-alias-input"
                             type="text"
-                            value={settings.modelDisplayAliases?.[selectedId] ?? ''}
-                            placeholder={formatCleanModelName(selectedId)}
+                            value={aliasDraft}
                             onChange={(e) => {
-                              const nextAliases = { ...(settings.modelDisplayAliases ?? {}) };
                               const val = e.target.value;
-                              if (val.trim()) {
+                              setAliasDraft(val);
+                              const nextAliases = { ...(settings.modelDisplayAliases ?? {}) };
+                              const trimmed = val.trim();
+                              if (trimmed && trimmed !== defaultDisplayName) {
                                 nextAliases[selectedId] = val;
+                                prevAliasSyncRef.current = { id: selectedId, saved: val };
                               } else {
                                 delete nextAliases[selectedId];
+                                prevAliasSyncRef.current = { id: selectedId, saved: '' };
                               }
                               onUpdateSettings({ modelDisplayAliases: nextAliases });
                             }}
+                            onBlur={() => {
+                              if (!aliasDraft.trim()) {
+                                prevAliasSyncRef.current = { id: selectedId, saved: '' };
+                                setAliasDraft(defaultDisplayName);
+                              }
+                            }}
                             className="min-w-[200px] flex-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none"
                           />
-                          {(settings.modelDisplayAliases?.[selectedId] || hasCustomIcon) && (
+                          {(hasCustomAlias || hasCustomIcon) && (
                             <button
                               type="button"
+                              data-testid="lm-model-alias-reset"
                               onClick={() => {
                                 const nextAliases = { ...(settings.modelDisplayAliases ?? {}) };
                                 const nextIcons = { ...(settings.modelIconOverrides ?? {}) };
                                 delete nextAliases[selectedId];
                                 delete nextIcons[selectedId];
+                                prevAliasSyncRef.current = { id: selectedId, saved: '' };
+                                setAliasDraft(defaultDisplayName);
                                 onUpdateSettings({
                                   modelDisplayAliases: nextAliases,
                                   modelIconOverrides: nextIcons,
@@ -903,7 +1034,165 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     );
                   })()}
                 </div>
-              )}
+                );
+              })()}
+
+              {/* Model Selector Order & Pinned Models */}
+              <div className="border-t border-[var(--lc-surf-line)] pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                      Model Selector Sorting &amp; Pins
+                    </div>
+                    <p className="text-[12px] text-[var(--lc-surf-mute)]">
+                      Pinned models stay at the top of the model selector. Remaining models follow the
+                      sort mode below.
+                    </p>
+                  </div>
+                </div>
+
+                <div
+                  className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3"
+                  role="group"
+                  aria-label="Model selector sort order"
+                >
+                  {MODEL_SORT_OPTIONS.map((opt) => {
+                    const activeSort = resolveModelSortOrder(settings.modelSortOrder);
+                    const isActive = activeSort === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`model-sort-${opt.id}`}
+                        aria-pressed={isActive}
+                        onClick={() => onUpdateSettings({ modelSortOrder: opt.id })}
+                        className={`rounded-[6px] border px-3 py-2 text-left transition-colors ${
+                          isActive
+                            ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                            : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]'
+                        }`}
+                      >
+                        <div className="text-[12.5px] font-semibold">{opt.label}</div>
+                        <div
+                          className={`text-[11px] ${
+                            isActive ? 'opacity-85' : 'text-[var(--lc-surf-mute)]'
+                          }`}
+                        >
+                          {opt.hint}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(() => {
+                  const pinnedList = settings.pinnedModels ?? [];
+                  const pinnedSet = new Set(pinnedList);
+                  const activeSort = resolveModelSortOrder(settings.modelSortOrder);
+                  const effectiveCtx = activeModel
+                    ? getEffectiveContextLimit(activeModel, settings.contextLimitOverride)
+                    : settings.contextLimitOverride;
+                  const sortedLmForPins = sortAndPinLmModels(settings.connectedLmModels, {
+                    pinnedModels: pinnedList,
+                    sortOrder: activeSort,
+                    modelDisplayAliases: settings.modelDisplayAliases,
+                    modelIconOverrides: settings.modelIconOverrides,
+                    contextLimit: effectiveCtx,
+                  });
+                  const sortedProfilesForPins = sortAndPinModelProfiles(models, {
+                    pinnedModels: pinnedList,
+                    sortOrder: activeSort,
+                    modelIconOverrides: settings.modelIconOverrides,
+                    contextLimit: effectiveCtx,
+                  });
+                  if (sortedLmForPins.length === 0 && sortedProfilesForPins.length === 0) {
+                    return null;
+                  }
+                  return (
+                    <div className="mt-3" data-testid="settings-pin-list">
+                      <div className="mb-1.5 text-[11.5px] font-semibold text-[var(--lc-surf-ink2)]">
+                        Pin Models to Top ({pinnedList.length} pinned)
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {sortedLmForPins.map((lmName) => {
+                          const isPinned = pinnedSet.has(lmName);
+                          const cleanName = resolveModelDisplayName(
+                            lmName,
+                            settings.modelDisplayAliases,
+                          );
+                          const sizeB = parseModelParameterCountBillions({ modelId: lmName });
+                          const origin = resolveModelOrigin(
+                            { modelId: lmName, backendType: 'lm_studio' },
+                            settings.modelIconOverrides,
+                          );
+                          return (
+                            <button
+                              key={`lm:${lmName}`}
+                              type="button"
+                              data-testid={`settings-pin-model-${lmName}`}
+                              aria-pressed={isPinned}
+                              title={lmName}
+                              onClick={() =>
+                                onUpdateSettings({
+                                  pinnedModels: togglePinnedModel(settings.pinnedModels, lmName),
+                                })
+                              }
+                              className={`inline-flex max-w-full items-center gap-1.5 rounded-[6px] border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                                isPinned
+                                  ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/12 text-[var(--lc-accent)]'
+                                  : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]'
+                              }`}
+                            >
+                              <ModelOriginIcon origin={origin} size={13} />
+                              <span className="truncate">{cleanName}</span>
+                              {sizeB !== null && (
+                                <span className="rounded bg-[var(--lc-bg)] px-1 py-[0.5px] font-mono text-[10px] opacity-80">
+                                  {sizeB}B
+                                </span>
+                              )}
+                              <Pin className={`h-3 w-3 shrink-0 ${isPinned ? 'fill-current' : 'opacity-65'}`} />
+                            </button>
+                          );
+                        })}
+                        {sortedProfilesForPins.map((m) => {
+                          const isPinned = pinnedSet.has(m.id);
+                          const origin = resolveModelOrigin(
+                            {
+                              modelId: m.id,
+                              profileName: m.name,
+                              architecture: m.architecture,
+                              backendType: m.backendType,
+                            },
+                            settings.modelIconOverrides,
+                          );
+                          return (
+                            <button
+                              key={`profile:${m.id}`}
+                              type="button"
+                              data-testid={`settings-pin-model-${m.id}`}
+                              aria-pressed={isPinned}
+                              onClick={() =>
+                                onUpdateSettings({
+                                  pinnedModels: togglePinnedModel(settings.pinnedModels, m.id),
+                                })
+                              }
+                              className={`inline-flex max-w-full items-center gap-1.5 rounded-[6px] border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                                isPinned
+                                  ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/12 text-[var(--lc-accent)]'
+                                  : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]'
+                              }`}
+                            >
+                              <ModelOriginIcon origin={origin} size={13} />
+                              <span className="truncate">{m.name}</span>
+                              <Pin className={`h-3 w-3 shrink-0 ${isPinned ? 'fill-current' : 'opacity-65'}`} />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
           </section>
 
