@@ -356,7 +356,7 @@ test('HTTP integration: /api/health, /api/local-llm/models, and /api/local-llm/c
 
     const oversizedPayload = JSON.stringify({
       endpoint: mockLlm.baseUrl,
-      messages: [{ role: 'user', content: 'x'.repeat(2 * 1024 * 1024 + 1024) }],
+      messages: [{ role: 'user', content: 'x'.repeat(16 * 1024 * 1024 + 1024) }],
     });
     const tooLarge = await fetch(`${proxyServer.baseUrl}/api/local-llm/chat`, {
       method: 'POST',

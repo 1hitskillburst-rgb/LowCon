@@ -1,4 +1,5 @@
 import { estimateTokensConservative } from './context';
+import { toUpstreamOpenAiMessages } from './imageAttachments';
 import {
   COPY_PROJECT_FILE_TOOL_NAME,
   CREATE_DIRECTORY_TOOL_NAME,
@@ -1376,9 +1377,15 @@ export function generateDeterministicMockReply(
     return `I've created \`${filename}\`${lineNote} and attached it as a preview card below so you can inspect, copy, or download the ${language} file without cluttering the chat.\n\nClick the file card at the bottom of this message to open the right-side preview drawer.`;
   }
 
-  const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? exactPrompt;
+  const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+  const lastUser = lastUserMsg?.content ?? exactPrompt;
+  const attachedImgCount = lastUserMsg?.imageUrls?.length ?? 0;
   const sysContent = messages.find((m) => m.role === 'system')?.content ?? '';
   const lowerUser = (lastUser ?? '').toLowerCase();
+
+  if (attachedImgCount > 0) {
+    return `Received ${attachedImgCount} attached image${attachedImgCount === 1 ? '' : 's'} with your prompt (${lastUser?.trim() ? `"${lastUser.trim()}"` : 'image inspection'}). Switch to a loaded vision-capable local model (e.g. LowCon 1.2 4B or Qwen 3.5) in LM Studio for pixel-level visual analysis.`;
+  }
 
   const hasPinnedRules = sysContent.includes('[Pinned Instructions & Facts]');
   const hasRetrievedMem = sysContent.includes('[Retrieved Memory]');
@@ -2542,7 +2549,7 @@ export class InferenceController {
       body: JSON.stringify({
         endpoint,
         model: modelName,
-        messages: params.structuredMessages,
+        messages: toUpstreamOpenAiMessages(params.structuredMessages),
         temperature: params.temperature,
         top_p: params.topP,
         max_tokens: params.maxTokens,

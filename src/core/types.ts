@@ -120,6 +120,16 @@ export interface AttachedFileAttachment {
   content: string;
 }
 
+export interface AttachedImageAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  width?: number;
+  height?: number;
+  sizeBytes: number;
+}
+
 export type WorkspaceFileSource = 'upload' | 'chat' | 'ai';
 
 export interface WorkspaceFile {
@@ -138,6 +148,7 @@ export interface WorkspaceFile {
 export interface StructuredChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
+  imageUrls?: string[];
   tool_calls?: ToolCallRecord[];
   tool_call_id?: string;
   name?: string;
@@ -225,6 +236,7 @@ export interface ChatMessage {
   turnBudget?: TurnContextBudget;
   generatedFiles?: GeneratedFileArtifact[];
   attachedFiles?: AttachedFileAttachment[];
+  attachedImages?: AttachedImageAttachment[];
   toolActivity?: string[];
   actionEntries?: AgentActionEntry[];
   fileChanges?: MessageFileChange[];

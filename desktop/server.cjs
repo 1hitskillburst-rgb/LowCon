@@ -287,7 +287,11 @@ function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
       total += chunk.length;
       if (total > maxBytes) {
         req.resume();
-        fail(new HttpError(413, 'Request body exceeds the 2MB limit.'));
+        const limitLabel =
+          maxBytes >= 1024 * 1024
+            ? `${Math.round(maxBytes / (1024 * 1024))}MB`
+            : `${maxBytes} bytes`;
+        fail(new HttpError(413, `Request body exceeds the ${limitLabel} limit.`));
         return;
       }
       chunks.push(chunk);
@@ -391,6 +395,44 @@ function validateToolChoice(input) {
   return undefined;
 }
 
+const SAFE_IMAGE_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+function sanitizeMultimodalContentParts(input) {
+  if (!Array.isArray(input) || input.length === 0 || input.length > 16) return null;
+  const parts = [];
+  for (const p of input) {
+    if (!p || typeof p !== 'object') return null;
+    if (p.type === 'text') {
+      if (typeof p.text !== 'string') return null;
+      parts.push({ type: 'text', text: p.text });
+    } else if (p.type === 'image_url') {
+      if (
+        !p.image_url ||
+        typeof p.image_url !== 'object' ||
+        typeof p.image_url.url !== 'string' ||
+        !SAFE_IMAGE_DATA_URL_RE.test(p.image_url.url)
+      ) {
+        return null;
+      }
+      parts.push({
+        type: 'image_url',
+        image_url: {
+          url: p.image_url.url,
+          ...(p.image_url.detail === 'auto' ||
+          p.image_url.detail === 'low' ||
+          p.image_url.detail === 'high'
+            ? { detail: p.image_url.detail }
+            : {}),
+        },
+      });
+    } else {
+      return null;
+    }
+  }
+  return parts;
+}
+
 function validateMessages(input) {
   if (!Array.isArray(input) || input.length === 0 || input.length > 500) return null;
   const roles = new Set(['system', 'user', 'assistant', 'tool']);
@@ -422,6 +464,13 @@ function validateMessages(input) {
         content: typeof item.content === 'string' ? item.content : null,
         tool_calls: toolCalls,
       });
+      continue;
+    }
+
+    if (item.role === 'user' && Array.isArray(item.content)) {
+      const parts = sanitizeMultimodalContentParts(item.content);
+      if (!parts) return null;
+      out.push({ role: 'user', content: parts });
       continue;
     }
 
@@ -464,7 +513,7 @@ async function handleModelsProxy(req, res) {
   res.on('close', onClose);
 
   try {
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 16 * 1024 * 1024);
     const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
     if (!isLocalLoopbackEndpoint(endpoint)) {
       sendJson(res, 403, {
@@ -540,7 +589,7 @@ async function handleChatProxy(req, res) {
   res.on('close', onResponseClose);
 
   try {
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 16 * 1024 * 1024);
     const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
     if (!isLocalLoopbackEndpoint(endpoint)) {
       sendJson(res, 403, {
@@ -929,7 +978,7 @@ async function handleEnsureContextProxy(req, res) {
   };
   res.on('close', onClose);
   try {
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 16 * 1024 * 1024);
     const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
     const model = typeof body.model === 'string' ? body.model.trim() : '';
     const targetContextLength =
@@ -1140,7 +1189,7 @@ function startDesktopServer(distDir, options = {}) {
 
 async function handleUnloadAllProxy(req, res) {
   try {
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 16 * 1024 * 1024);
     const rawEndpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
     if (rawEndpoint && !isLocalLoopbackEndpoint(rawEndpoint)) {
       sendJson(res, 403, {
@@ -1161,7 +1210,7 @@ async function handleUnloadAllProxy(req, res) {
 
 async function handleMcpToolsProxy(req, res) {
   try {
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 16 * 1024 * 1024);
     const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
     if (!endpoint) {
       sendJson(res, 400, { ok: false, error: 'MCP loopback endpoint is required.' });
@@ -1180,7 +1229,7 @@ async function handleMcpToolsProxy(req, res) {
 
 async function handleMcpCallProxy(req, res) {
   try {
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 16 * 1024 * 1024);
     const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
     const toolName = typeof body.toolName === 'string' ? body.toolName.trim() : '';
     if (!endpoint || !toolName) {
@@ -1204,7 +1253,7 @@ async function handleMcpCallProxy(req, res) {
 
 async function handleProjectToolsRoute(req, res, urlPath) {
   try {
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, 16 * 1024 * 1024);
     let result;
     switch (urlPath) {
       case '/api/project/validate':

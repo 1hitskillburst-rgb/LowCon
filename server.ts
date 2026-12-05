@@ -13,7 +13,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 export function createApiApp(): express.Express {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', app: 'LowCon' });
@@ -37,7 +37,7 @@ export function createApiApp(): express.Express {
       return;
     }
     if (bodyErr?.type === 'entity.too.large' || bodyErr?.status === 413 || bodyErr?.statusCode === 413) {
-      res.status(413).json({ error: 'Request body exceeds the 2MB limit.' });
+      res.status(413).json({ error: 'Request body exceeds the 16MB limit.' });
       return;
     }
     if (req.path.startsWith('/api/')) {

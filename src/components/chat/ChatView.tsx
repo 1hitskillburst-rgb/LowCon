@@ -33,6 +33,12 @@ import {
   X,
   Play,
 } from 'lucide-react';
+import {
+  extractClipboardImageFiles,
+  isImageFileCandidate,
+  MAX_ATTACHED_IMAGES_PER_MESSAGE,
+  processImageFileForAttachment,
+} from '../../core/imageAttachments';
 import { detectArtifactPreviewKind, type ArtifactPreviewKind } from '../../core/artifactPreview';
 import { getPackedTokens } from '../../core/context';
 import { getBasenameFromPath } from '../../core/projectTree';
@@ -47,6 +53,7 @@ import { shouldIndexAttachedFile } from '../../core/tier1Tools';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import type {
   AgentPlanStep,
+  AttachedImageAttachment,
   ChatWidthPreset,
   ContextSegmentKey,
   EffortLevel,
@@ -368,6 +375,8 @@ interface ChatViewProps {
   onComposerTextChange: (text: string) => void;
   attachedFile: { name: string; content: string } | null;
   onAttachFile: (file: { name: string; content: string } | null) => void;
+  attachedImages?: AttachedImageAttachment[];
+  onAttachImages?: React.Dispatch<React.SetStateAction<AttachedImageAttachment[]>>;
   memoryRetrievalEnabled: boolean;
   onToggleMemoryRetrieval: (enabled: boolean) => void;
   localPermissionMode?: LocalPermissionMode;
@@ -396,6 +405,7 @@ interface ChatViewProps {
   queuedRequest?: {
     rawInput: string;
     attachedFile: { name: string; content: string } | null;
+    attachedImages?: AttachedImageAttachment[];
   } | null;
   hasQueuedRequestAnywhere?: boolean;
   onCancelQueuedRequest?: () => void;
@@ -427,6 +437,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onComposerTextChange,
   attachedFile,
   onAttachFile,
+  attachedImages = [],
+  onAttachImages,
   memoryRetrievalEnabled,
   onToggleMemoryRetrieval,
   localPermissionMode = 'default',
@@ -457,6 +469,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendQueuedNow,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
   const permissionMenuRef = useRef<HTMLDivElement | null>(null);
   const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
@@ -465,6 +478,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savedNoteMsgId, setSavedNoteMsgId] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [isComposerDragOver, setIsComposerDragOver] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<AttachedImageAttachment | null>(null);
   const [summaryCreatedNotice, setSummaryCreatedNotice] = useState(false);
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [showModelEffortMenu, setShowModelEffortMenu] = useState(false);
@@ -528,6 +543,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [showModelEffortMenu, showPermissionMenu]);
 
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxImage(null);
+      }
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [lightboxImage]);
+
   const activePermissionMeta =
     PERMISSION_MODE_OPTIONS.find((o) => o.id === localPermissionMode) ?? PERMISSION_MODE_OPTIONS[1];
 
@@ -552,27 +578,115 @@ export const ChatView: React.FC<ChatViewProps> = ({
     (m) => (m.role === 'user' || m.role === 'assistant') && !m.isError && m.content.trim().length > 0,
   );
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const attachIncomingImages = async (imageFiles: File[]) => {
+    if (!onAttachImages || imageFiles.length === 0) return;
     setFileError(null);
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (file.size > 128 * 1024) {
-      setFileError('Local file exceeds 128 KB text attachment limit.');
+    const remainingSlots = Math.max(0, MAX_ATTACHED_IMAGES_PER_MESSAGE - attachedImages.length);
+    if (remainingSlots <= 0) {
+      setFileError(`You can attach up to ${MAX_ATTACHED_IMAGES_PER_MESSAGE} images per message.`);
       return;
     }
-    try {
-      const content = await file.text();
-      onAttachFile({ name: file.name, content });
-    } catch {
-      setFileError('Failed to read selected local file.');
+
+    const accepted = imageFiles.slice(0, remainingSlots);
+    const processed: AttachedImageAttachment[] = [];
+    const errors: string[] = [];
+
+    for (let i = 0; i < accepted.length; i++) {
+      const res = await processImageFileForAttachment(
+        accepted[i],
+        () =>
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        { clipboardIndex: attachedImages.length + i + 1 },
+      );
+      if (res.ok) {
+        processed.push(res.image);
+      } else {
+        errors.push(res.error);
+      }
+    }
+
+    if (processed.length > 0) {
+      onAttachImages((prev) => [...prev, ...processed].slice(0, MAX_ATTACHED_IMAGES_PER_MESSAGE));
+    }
+    if (imageFiles.length > remainingSlots) {
+      errors.push(`Max ${MAX_ATTACHED_IMAGES_PER_MESSAGE} images per message (extras skipped).`);
+    }
+    if (errors.length > 0) {
+      setFileError(errors[0]);
+    }
+  };
+
+  const handleIncomingFileList = async (files: File[]) => {
+    if (files.length === 0) return;
+    const imageFiles = files.filter((f) => isImageFileCandidate(f));
+    const textFiles = files.filter((f) => !isImageFileCandidate(f));
+
+    if (imageFiles.length > 0) {
+      await attachIncomingImages(imageFiles);
+    }
+
+    if (textFiles.length > 0) {
+      const file = textFiles[0];
+      if (file.size > 128 * 1024) {
+        setFileError('Local file exceeds 128 KB text attachment limit.');
+        return;
+      }
+      try {
+        const content = await file.text();
+        onAttachFile({ name: file.name, content });
+      } catch {
+        setFileError('Failed to read selected local file.');
+      }
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setFileError(null);
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    await handleIncomingFileList(files);
+  };
+
+  const handleImageInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setFileError(null);
+    const files = e.target.files ? Array.from(e.target.files).filter((f) => isImageFileCandidate(f)) : [];
+    e.target.value = '';
+    if (files.length > 0) {
+      await attachIncomingImages(files);
+    }
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const imageFiles = extractClipboardImageFiles(dt);
+    if (imageFiles.length > 0) {
+      const plainText = dt.getData('text/plain') || '';
+      if (!plainText.trim()) {
+        e.preventDefault();
+      }
+      void attachIncomingImages(imageFiles);
+    }
+  };
+
+  const handleComposerDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsComposerDragOver(false);
+    const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+    if (files.length > 0) {
+      void handleIncomingFileList(files);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if ((composerText.trim() || attachedFile) && (!isGenerating || !hasQueuedRequestAnywhere)) {
+      if (
+        (composerText.trim() || attachedFile || attachedImages.length > 0) &&
+        (!isGenerating || !hasQueuedRequestAnywhere)
+      ) {
         onSendMessage();
       }
     }
@@ -842,6 +956,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                       ({countLines(att.content)} lines)
                                     </span>
                                   </span>
+                                ))}
+                              </div>
+                            )}
+                            {msg.attachedImages && msg.attachedImages.length > 0 && (
+                              <div className="flex flex-wrap gap-2">
+                                {msg.attachedImages.map((img) => (
+                                  <button
+                                    key={`${msg.id}-img-${img.id}`}
+                                    type="button"
+                                    data-testid="message-attached-image"
+                                    onClick={() => setLightboxImage(img)}
+                                    title={`${img.name}${img.width && img.height ? ` (${img.width}x${img.height})` : ''} — click to zoom`}
+                                    className="group overflow-hidden rounded-[8px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] text-left transition-colors hover:border-[var(--lc-accent)]/60"
+                                  >
+                                    <img
+                                      src={img.dataUrl}
+                                      alt={img.name}
+                                      className="max-h-44 max-w-[260px] object-contain bg-[var(--lc-bg)]"
+                                    />
+                                    <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-[var(--lc-panel-ink2)]">
+                                      <span className="max-w-[160px] truncate font-medium">{img.name}</span>
+                                      {img.width && img.height && (
+                                        <span className="text-[var(--lc-panel-mute)]">
+                                          {img.width}×{img.height}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </button>
                                 ))}
                               </div>
                             )}
@@ -1302,7 +1444,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         <div
           data-testid="chat-composer-card"
-          className={`mx-auto w-full ${widthLayout.innerMax} rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-4 py-3 text-[var(--lc-surf-ink)] shadow-xs focus-within:border-[var(--lc-accent)]`}
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types?.includes('Files')) {
+              e.preventDefault();
+              setIsComposerDragOver(true);
+            }
+          }}
+          onDragLeave={() => setIsComposerDragOver(false)}
+          onDrop={handleComposerDrop}
+          className={`mx-auto w-full ${widthLayout.innerMax} rounded-[12px] border bg-[var(--lc-surface)] px-4 py-3 text-[var(--lc-surf-ink)] shadow-xs transition-colors focus-within:border-[var(--lc-accent)] ${
+            isComposerDragOver ? 'border-[var(--lc-accent)] ring-2 ring-[var(--lc-accent)]/20' : 'border-[var(--lc-surf-line)]'
+          }`}
         >
           {queuedRequest && (
             <div
@@ -1315,11 +1467,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {isGenerating ? 'Queued (runs next):' : 'Queued (paused):'}
                 </span>
                 <span className="truncate text-[var(--lc-surf-ink2)]">
-                  {queuedRequest.rawInput || queuedRequest.attachedFile?.name}
+                  {queuedRequest.rawInput ||
+                    queuedRequest.attachedFile?.name ||
+                    (queuedRequest.attachedImages?.length
+                      ? `${queuedRequest.attachedImages.length} image(s)`
+                      : '')}
                 </span>
                 {queuedRequest.attachedFile && queuedRequest.rawInput && (
                   <span className="shrink-0 rounded border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-panel-ink2)]">
                     +{queuedRequest.attachedFile.name}
+                  </span>
+                )}
+                {queuedRequest.attachedImages && queuedRequest.attachedImages.length > 0 && (
+                  <span className="shrink-0 rounded border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-panel-ink2)]">
+                    +{queuedRequest.attachedImages.length} image
+                    {queuedRequest.attachedImages.length === 1 ? '' : 's'}
                   </span>
                 )}
               </div>
@@ -1378,6 +1540,52 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
+          {attachedImages.length > 0 && (
+            <div
+              data-testid="composer-image-strip"
+              className="mb-2 flex flex-wrap gap-2"
+            >
+              {attachedImages.map((img) => (
+                <div
+                  key={img.id}
+                  data-testid="composer-attached-image"
+                  className="group relative flex items-center gap-2 rounded-[7px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] p-1.5 pr-7 text-[11.5px] text-[var(--lc-panel-ink)]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setLightboxImage(img)}
+                    className="h-11 w-11 shrink-0 overflow-hidden rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]"
+                    title="Preview image"
+                  >
+                    <img
+                      src={img.dataUrl}
+                      alt={img.name}
+                      className="h-full w-full object-cover"
+                    />
+                  </button>
+                  <div className="min-w-0 max-w-[140px]">
+                    <div className="truncate font-medium">{img.name}</div>
+                    <div className="text-[10.5px] text-[var(--lc-panel-mute)]">
+                      {img.width && img.height ? `${img.width}×${img.height} · ` : ''}
+                      {Math.max(1, Math.round(img.sizeBytes / 1024))} KB
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`remove-attached-image-${img.id}`}
+                    aria-label={`Remove ${img.name}`}
+                    onClick={() =>
+                      onAttachImages?.((prev) => prev.filter((item) => item.id !== img.id))
+                    }
+                    className="absolute top-1 right-1 rounded p-0.5 text-[var(--lc-panel-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {fileError && (
             <div className="mb-2 text-[12px] text-[var(--lc-danger)]" role="alert">
               {fileError}
@@ -1392,11 +1600,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             value={composerText}
             onChange={(e) => onComposerTextChange(e.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={handleComposerPaste}
             rows={2}
             placeholder={
               mode === 'agent'
-                ? 'Describe a coding task, refactor, bug investigation, or test check...'
-                : 'Message local model. Nothing leaves this device.'
+                ? 'Describe a coding task, refactor, bug investigation, or paste an image...'
+                : 'Message local model (or paste/upload images). Nothing leaves this device.'
             }
             className="w-full resize-none border-0 bg-transparent text-[14.5px] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none"
           />
@@ -1406,18 +1615,39 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".txt,.md,.markdown,.log,.json,.csv,.tsv,.svg,.html,.htm,.yaml,.yml,.toml,.css,.sql,.sh,.rs,.ts,.tsx,.js,.jsx,.py,.go,.c,.cpp,.java"
+                multiple
+                accept=".txt,.md,.markdown,.log,.json,.csv,.tsv,.svg,.html,.htm,.yaml,.yml,.toml,.css,.sql,.sh,.rs,.ts,.tsx,.js,.jsx,.py,.go,.c,.cpp,.java,.png,.jpg,.jpeg,.webp,.gif,.bmp,image/png,image/jpeg,image/webp,image/gif"
                 onChange={(e) => void handleFileChange(e)}
                 className="hidden"
               />
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                aria-label="Attach local file"
-                title="Attach local file"
+                aria-label="Attach local file or image"
+                title="Attach local file or image"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
               >
                 <Paperclip className="h-3.5 w-3.5" />
+              </button>
+
+              <input
+                ref={imageInputRef}
+                data-testid="image-file-input"
+                type="file"
+                multiple
+                accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,.png,.jpg,.jpeg,.webp,.gif,.bmp"
+                onChange={(e) => void handleImageInputChange(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                data-testid="attach-image-button"
+                onClick={() => imageInputRef.current?.click()}
+                aria-label="Upload image"
+                title="Upload image (or paste into box)"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+              >
+                <Image className="h-3.5 w-3.5" />
               </button>
 
               {/* Model & Effort Popover Selector */}
@@ -1667,7 +1897,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     type="button"
                     data-testid="queue-message-button"
                     onClick={onSendMessage}
-                    disabled={hasQueuedRequestAnywhere || (!composerText.trim() && !attachedFile)}
+                    disabled={
+                      hasQueuedRequestAnywhere ||
+                      (!composerText.trim() && !attachedFile && attachedImages.length === 0)
+                    }
                     title={
                       hasQueuedRequestAnywhere
                         ? '1 request is already queued'
@@ -1691,7 +1924,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={onSendMessage}
-                  disabled={!composerText.trim() && !attachedFile}
+                  disabled={!composerText.trim() && !attachedFile && attachedImages.length === 0}
                   className="rounded-[8px] bg-[var(--lc-accent)] px-4 py-1.5 text-[13px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Send
@@ -1701,6 +1934,43 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       </div>
+
+      {lightboxImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Image preview: ${lightboxImage.name}`}
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-h-[90vh] max-w-[90vw] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-3 shadow-2xl"
+          >
+            <div className="mb-2 flex items-center justify-between gap-4 text-[12.5px] text-[var(--lc-surf-ink)]">
+              <span className="truncate font-semibold">
+                {lightboxImage.name}
+                {lightboxImage.width && lightboxImage.height
+                  ? ` (${lightboxImage.width}×${lightboxImage.height})`
+                  : ''}
+              </span>
+              <button
+                type="button"
+                aria-label="Close image preview"
+                onClick={() => setLightboxImage(null)}
+                className="rounded p-1 text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={lightboxImage.dataUrl}
+              alt={lightboxImage.name}
+              className="max-h-[78vh] max-w-[84vw] rounded-[6px] object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

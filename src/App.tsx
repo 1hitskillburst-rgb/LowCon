@@ -227,6 +227,7 @@ import {
   type AgentPlanStep,
   type AppSettings,
   type AttachedFileAttachment,
+  type AttachedImageAttachment,
   type BackendType,
   type ChatMessage,
   type ContextSegmentKey,
@@ -361,6 +362,9 @@ function mapSessionHistoryTurns(messages: ChatMessage[]): ConversationTurnCandid
         id: m.id,
         role: m.role as 'user' | 'assistant',
         content,
+        ...(m.role === 'user' && m.attachedImages && m.attachedImages.length > 0
+          ? { imageUrls: m.attachedImages.map((img) => img.dataUrl) }
+          : {}),
       };
     });
 }
@@ -402,6 +406,7 @@ function buildLivePreviewInspection(
   settings: AppSettings,
   composerText: string,
   attachedFile: { name: string; content: string } | null,
+  attachedImages: AttachedImageAttachment[] = [],
 ): { inspection: PromptInspection; previewWarning: string | null } {
   const effectiveLimit = getEffectiveContextLimit(activeModel, settings.contextLimitOverride);
   const templateType = activeModel?.chatTemplate ?? 'ChatML';
@@ -505,6 +510,9 @@ function buildLivePreviewInspection(
   const candidates: AssemblyCandidates = {
     coreInstruction: previewCoreInstruction,
     currentUserMessage: previewUserMsg,
+    ...(attachedImages.length > 0
+      ? { currentUserImageUrls: attachedImages.map((img) => img.dataUrl) }
+      : {}),
     pinnedFacts: pinnedNotes.map((n) => ({
       id: n.id,
       title: n.title,
@@ -682,6 +690,7 @@ export const App: React.FC = () => {
   }, []);
   const [composerText, setComposerText] = useState('');
   const [attachedFile, setAttachedFile] = useState<{ name: string; content: string } | null>(null);
+  const [attachedImages, setAttachedImages] = useState<AttachedImageAttachment[]>([]);
   const [hoveredSegment, setHoveredSegment] = useState<ContextSegmentKey | null>(null);
   const [showPromptInspector, setShowPromptInspector] = useState(false);
   const [activeSources, setActiveSources] = useState<string[] | null>(null);
@@ -709,6 +718,7 @@ export const App: React.FC = () => {
     sessionId: string;
     rawInput: string;
     attachedFile: AttachedFileAttachment | null;
+    attachedImages?: AttachedImageAttachment[];
   } | null>(null);
   const [pendingToolApproval, setPendingToolApproval] = useState<PendingToolApproval | null>(null);
   const pendingToolApprovalResolverRef = useRef<
@@ -935,6 +945,7 @@ export const App: React.FC = () => {
       lastTurnInspection &&
       !composerText.trim() &&
       !attachedFile &&
+      attachedImages.length === 0 &&
       activeSession &&
       activeSession.messages.length > 0 &&
       generatingSessionId === activeSession.id
@@ -949,11 +960,13 @@ export const App: React.FC = () => {
       workspace.settings,
       composerText,
       attachedFile,
+      attachedImages,
     );
   }, [
     lastTurnInspection,
     composerText,
     attachedFile,
+    attachedImages,
     activeSession,
     generatingSessionId,
     activeModel,
@@ -1209,6 +1222,7 @@ export const App: React.FC = () => {
       sessionId: string;
       rawInput: string;
       attachedFile: AttachedFileAttachment | null;
+      attachedImages?: AttachedImageAttachment[];
       truncateFromMessageId?: string;
       continueAssistantMessageId?: string;
       clearComposer?: boolean;
@@ -1219,8 +1233,12 @@ export const App: React.FC = () => {
         currentWs.models.find((m) => m.id === currentWs.activeModelId) ?? currentWs.models[0];
       const rawInput = params.rawInput.trim();
       const currentAttachedFile = params.attachedFile;
+      const currentAttachedImages = params.attachedImages ?? [];
       if (
-        (!rawInput && !currentAttachedFile && !params.continueAssistantMessageId) ||
+        (!rawInput &&
+          !currentAttachedFile &&
+          currentAttachedImages.length === 0 &&
+          !params.continueAssistantMessageId) ||
         !targetSession ||
         !currentModel ||
         !controllerRef.current
@@ -1495,6 +1513,9 @@ export const App: React.FC = () => {
             {
               ...baseAssemblyCandidates,
               currentUserMessage: userContent,
+              ...(currentAttachedImages.length > 0
+                ? { currentUserImageUrls: currentAttachedImages.map((img) => img.dataUrl) }
+                : {}),
               conversationTurns: effectiveHistoryTurns,
             },
             {
@@ -1581,6 +1602,7 @@ export const App: React.FC = () => {
           createdAt: now,
           content: rawInput,
           ...(currentAttachedFile ? { attachedFiles: [currentAttachedFile] } : {}),
+          ...(currentAttachedImages.length > 0 ? { attachedImages: currentAttachedImages } : {}),
           sources: [],
         };
 
@@ -1616,7 +1638,13 @@ export const App: React.FC = () => {
               ...s,
               ...(sessionKind === 'agent' ? { activePlan: undefined } : {}),
               title: shouldRename
-                ? safeTruncateChars(rawInput || currentAttachedFile?.name || 'Attached file', 36)
+                ? safeTruncateChars(
+                    rawInput ||
+                      currentAttachedFile?.name ||
+                      currentAttachedImages[0]?.name ||
+                      'Attached file',
+                    36,
+                  )
                 : s.title,
               updatedAt: now,
               messages: [...baseMsgs, userMessage, assistantPlaceholder],
@@ -1631,6 +1659,7 @@ export const App: React.FC = () => {
       if (params.clearComposer) {
         setComposerText('');
         setAttachedFile(null);
+        setAttachedImages([]);
       }
       setGeneratingSessionId(targetSessionId);
       setLiveTokensPerSecond(null);
@@ -6482,7 +6511,7 @@ export const App: React.FC = () => {
 
   const handleSendMessage = useCallback(async () => {
     const rawInput = composerText.trim();
-    if ((!rawInput && !attachedFile) || !activeSession) {
+    if ((!rawInput && !attachedFile && attachedImages.length === 0) || !activeSession) {
       return;
     }
     if (generatingSessionId) {
@@ -6491,9 +6520,11 @@ export const App: React.FC = () => {
           sessionId: activeSession.id,
           rawInput,
           attachedFile,
+          attachedImages,
         });
         setComposerText('');
         setAttachedFile(null);
+        setAttachedImages([]);
       }
       return;
     }
@@ -6501,9 +6532,18 @@ export const App: React.FC = () => {
       sessionId: activeSession.id,
       rawInput,
       attachedFile,
+      attachedImages,
       clearComposer: true,
     });
-  }, [composerText, attachedFile, activeSession, generatingSessionId, queuedRequest, dispatchChatTurn]);
+  }, [
+    composerText,
+    attachedFile,
+    attachedImages,
+    activeSession,
+    generatingSessionId,
+    queuedRequest,
+    dispatchChatTurn,
+  ]);
 
   useEffect(() => {
     if (generatingSessionId !== null || !queuedRequest) return;
@@ -6516,6 +6556,7 @@ export const App: React.FC = () => {
       sessionId: next.sessionId,
       rawInput: next.rawInput,
       attachedFile: next.attachedFile,
+      attachedImages: next.attachedImages,
       clearComposer: false,
     });
   }, [generatingSessionId, queuedRequest, dispatchChatTurn]);
@@ -6533,6 +6574,7 @@ export const App: React.FC = () => {
       sessionId: next.sessionId,
       rawInput: next.rawInput,
       attachedFile: next.attachedFile,
+      attachedImages: next.attachedImages,
       clearComposer: false,
     });
   }, [queuedRequest, generatingSessionId, dispatchChatTurn]);
@@ -6549,11 +6591,13 @@ export const App: React.FC = () => {
           ? targetMsg.content.replace(/\n\n\[Attached local file[\s\S]*$/, '').trim()
           : targetMsg.content.trim();
       const targetAttachment = targetMsg.attachedFiles?.[0] ?? null;
-      if (!cleanPrompt && !targetAttachment) return;
+      const targetImages = targetMsg.attachedImages ?? [];
+      if (!cleanPrompt && !targetAttachment && targetImages.length === 0) return;
       await dispatchChatTurn({
         sessionId: activeSession.id,
         rawInput: cleanPrompt,
         attachedFile: targetAttachment,
+        attachedImages: targetImages,
         truncateFromMessageId: messageId,
         clearComposer: false,
       });
@@ -7111,6 +7155,8 @@ export const App: React.FC = () => {
                 onComposerTextChange={setComposerText}
                 attachedFile={attachedFile}
                 onAttachFile={setAttachedFile}
+                attachedImages={attachedImages}
+                onAttachImages={setAttachedImages}
                 memoryRetrievalEnabled={workspace.settings.memoryRetrievalEnabled}
                 onToggleMemoryRetrieval={(enabled) => {
                   setLastTurnInspection(null);

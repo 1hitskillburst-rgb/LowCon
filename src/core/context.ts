@@ -14,6 +14,7 @@ import {
   type ToolDefinition,
   type TurnContextBudget,
 } from './types';
+import { estimateImageTokensConservative, isValidImageDataUrl } from './imageAttachments';
 import { safeTruncateChars } from './privacy';
 
 export interface PinnedFactCandidate {
@@ -50,6 +51,7 @@ export interface ConversationTurnCandidate {
   id: string;
   role: 'user' | 'assistant' | 'tool';
   content: string;
+  imageUrls?: string[];
   toolCalls?: ToolCallRecord[];
   toolCallId?: string;
   name?: string;
@@ -59,6 +61,7 @@ export interface ConversationTurnCandidate {
 export interface AssemblyCandidates {
   coreInstruction: string;
   currentUserMessage: string;
+  currentUserImageUrls?: string[];
   currentUserMetadata?: string;
   pinnedFacts: PinnedFactCandidate[];
   taskState?: TaskStateCandidate;
@@ -417,6 +420,7 @@ function renderStructuredAndPrompt(
   useCompactSummaries: boolean,
   turns: ConversationTurnCandidate[],
   userMessage: string,
+  userImageUrls: string[],
   userMetadata: string | undefined,
   includeMetadata: boolean,
 ): { exactRenderedPrompt: string; structuredMessages: StructuredChatMessage[] } {
@@ -430,11 +434,14 @@ function renderStructuredAndPrompt(
   );
 
   let finalUserText = userMessage.trim();
+  if (!finalUserText && userImageUrls.length > 0) {
+    finalUserText = 'Please analyze the attached image(s).';
+  }
   if (includeMetadata && userMetadata?.trim()) {
     finalUserText += `\n[Context Metadata: ${userMetadata.trim()}]`;
   }
 
-  const hasTrailingUserContent = finalUserText.length > 0;
+  const hasTrailingUserContent = finalUserText.length > 0 || userImageUrls.length > 0;
   const isContinuationWithoutNewUser = !hasTrailingUserContent && turns.length > 0;
   const templateTurns = turns.map(formatTurnForTemplate);
   const exactRenderedPrompt = isContinuationWithoutNewUser
@@ -465,11 +472,21 @@ function renderStructuredAndPrompt(
         tool_calls: t.toolCalls,
       });
     } else {
-      structuredMessages.push({ role: t.role, content: t.content });
+      structuredMessages.push({
+        role: t.role,
+        content: t.content,
+        ...(t.role === 'user' && t.imageUrls && t.imageUrls.length > 0
+          ? { imageUrls: t.imageUrls }
+          : {}),
+      });
     }
   }
   if (!isContinuationWithoutNewUser) {
-    structuredMessages.push({ role: 'user', content: finalUserText });
+    structuredMessages.push({
+      role: 'user',
+      content: finalUserText,
+      ...(userImageUrls.length > 0 ? { imageUrls: userImageUrls } : {}),
+    });
   } else if (
     !structuredMessages.some(
       (m) =>
@@ -512,7 +529,10 @@ export function assembleContext(
   const partition = budgetRes.partition;
   const promptBudget = partition.promptBudget;
 
-  if (!candidates.currentUserMessage.trim() && !options.allowEmptyUserMessage) {
+  const currentUserImageUrls = (candidates.currentUserImageUrls ?? []).filter((u) =>
+    isValidImageDataUrl(u),
+  );
+  if (!candidates.currentUserMessage.trim() && currentUserImageUrls.length === 0 && !options.allowEmptyUserMessage) {
     return { ok: false, code: 'EMPTY_USER_MESSAGE', message: 'Cannot assemble context for an empty user message.' };
   }
 
@@ -535,6 +555,18 @@ export function assembleContext(
   let includeMetadata = Boolean(candidates.currentUserMetadata?.trim());
   const excludedCandidates: ExcludedCandidate[] = [];
 
+  const calcRenderedTokens = (
+    promptText: string,
+    turns: ConversationTurnCandidate[],
+  ): number => {
+    const historyImgs = turns.reduce((sum, t) => sum + (t.imageUrls?.length ?? 0), 0);
+    return (
+      estimateTokensConservative(promptText) +
+      toolsTokens +
+      estimateImageTokensConservative(historyImgs + currentUserImageUrls.length)
+    );
+  };
+
   let rendered = renderStructuredAndPrompt(
     options.templateType,
     coreInstruction,
@@ -545,10 +577,11 @@ export function assembleContext(
     useCompactSummaries,
     workingTurns,
     candidates.currentUserMessage,
+    currentUserImageUrls,
     candidates.currentUserMetadata,
     includeMetadata,
   );
-  let currentTokens = estimateTokensConservative(rendered.exactRenderedPrompt) + toolsTokens;
+  let currentTokens = calcRenderedTokens(rendered.exactRenderedPrompt, workingTurns);
 
   // Stage 1: Drop lowest-ranked unpinned retrieved memory notes
   while (currentTokens > promptBudget) {
@@ -580,10 +613,11 @@ export function assembleContext(
       useCompactSummaries,
       workingTurns,
       candidates.currentUserMessage,
+      currentUserImageUrls,
       candidates.currentUserMetadata,
       includeMetadata,
     );
-    currentTokens = estimateTokensConservative(rendered.exactRenderedPrompt) + toolsTokens;
+    currentTokens = calcRenderedTokens(rendered.exactRenderedPrompt, workingTurns);
   }
 
   // Stage 2: Compact then drop unpinned summaries
@@ -599,10 +633,11 @@ export function assembleContext(
       useCompactSummaries,
       workingTurns,
       candidates.currentUserMessage,
+      currentUserImageUrls,
       candidates.currentUserMetadata,
       includeMetadata,
     );
-    currentTokens = estimateTokensConservative(rendered.exactRenderedPrompt) + toolsTokens;
+    currentTokens = calcRenderedTokens(rendered.exactRenderedPrompt, workingTurns);
   }
 
   while (currentTokens > promptBudget) {
@@ -634,10 +669,11 @@ export function assembleContext(
       useCompactSummaries,
       workingTurns,
       candidates.currentUserMessage,
+      currentUserImageUrls,
       candidates.currentUserMetadata,
       includeMetadata,
     );
-    currentTokens = estimateTokensConservative(rendered.exactRenderedPrompt) + toolsTokens;
+    currentTokens = calcRenderedTokens(rendered.exactRenderedPrompt, workingTurns);
   }
 
   // Stage 3: Drop oldest unpinned conversation turns (keeping assistant tool_calls + tool results atomic)
@@ -670,7 +706,9 @@ export function assembleContext(
         id: removed.id,
         kind: 'conversation_turn',
         label: `Turn (${removed.role}): ${safeTruncateChars(removedPreview, 28)}`,
-        estimatedTokens: estimateTokensConservative(formatTurnForTemplate(removed).content),
+        estimatedTokens:
+          estimateTokensConservative(formatTurnForTemplate(removed).content) +
+          estimateImageTokensConservative(removed.imageUrls?.length ?? 0),
         reason: `Trimmed during Stage 3 overflow pass: oldest unpinned turn removed to preserve newer turns within ${promptBudget} token budget.`,
       });
     }
@@ -685,10 +723,11 @@ export function assembleContext(
       useCompactSummaries,
       workingTurns,
       candidates.currentUserMessage,
+      currentUserImageUrls,
       candidates.currentUserMetadata,
       includeMetadata,
     );
-    currentTokens = estimateTokensConservative(rendered.exactRenderedPrompt) + toolsTokens;
+    currentTokens = calcRenderedTokens(rendered.exactRenderedPrompt, workingTurns);
   }
 
   // Stage 4: Strip optional metadata
@@ -712,16 +751,19 @@ export function assembleContext(
       useCompactSummaries,
       workingTurns,
       candidates.currentUserMessage,
+      currentUserImageUrls,
       candidates.currentUserMetadata,
       includeMetadata,
     );
-    currentTokens = estimateTokensConservative(rendered.exactRenderedPrompt) + toolsTokens;
+    currentTokens = calcRenderedTokens(rendered.exactRenderedPrompt, workingTurns);
   }
 
   // Stage 5: Mandatory Content Verification (NEVER silently clip)
   if (currentTokens > promptBudget) {
     const coreTok = estimateTokensConservative(coreInstruction) + toolsTokens;
-    const userTok = estimateTokensConservative(candidates.currentUserMessage);
+    const userTok =
+      estimateTokensConservative(candidates.currentUserMessage) +
+      estimateImageTokensConservative(currentUserImageUrls.length);
     const pinnedTok = pinnedFacts.reduce(
       (sum, f) => sum + estimateTokensConservative(`${f.title}: ${f.content}`),
       0,
@@ -864,9 +906,18 @@ export function assembleContext(
 
   // Conversation turns + current user message -> 'recent' segment
   const turnsBlock = workingTurns.map((t) => formatTurnForTemplate(t).content).join('\n');
-  const turnsTokens = workingTurns.length > 0 ? estimateTokensConservative(turnsBlock) : 0;
-  const hasCurrentUserMsg = candidates.currentUserMessage.trim().length > 0;
-  const userTokens = hasCurrentUserMsg ? estimateTokensConservative(candidates.currentUserMessage) : 0;
+  const turnsImgTokens = estimateImageTokensConservative(
+    workingTurns.reduce((sum, t) => sum + (t.imageUrls?.length ?? 0), 0),
+  );
+  const turnsTokens =
+    (workingTurns.length > 0 ? estimateTokensConservative(turnsBlock) : 0) + turnsImgTokens;
+  const hasCurrentUserMsg =
+    candidates.currentUserMessage.trim().length > 0 || currentUserImageUrls.length > 0;
+  const currentImgTokens = estimateImageTokensConservative(currentUserImageUrls.length);
+  const userTokens =
+    (candidates.currentUserMessage.trim().length > 0
+      ? estimateTokensConservative(candidates.currentUserMessage)
+      : 0) + currentImgTokens;
   const recentTotal = turnsTokens + userTokens;
   sections.push({
     segmentKey: 'recent',
@@ -878,18 +929,22 @@ export function assembleContext(
   });
   for (const t of workingTurns) {
     const formatted = formatTurnForTemplate(t);
+    const imgCount = t.imageUrls?.length ?? 0;
     includedItems.push({
       id: t.id,
       kind: 'conversation_turn',
-      label: `Turn (${t.role}): ${safeTruncateChars(formatted.content, 36)}`,
-      tokens: estimateTokensConservative(formatted.content),
+      label: `Turn (${t.role}): ${safeTruncateChars(formatted.content, 36)}${imgCount > 0 ? ` [+${imgCount} img]` : ''}`,
+      tokens: estimateTokensConservative(formatted.content) + estimateImageTokensConservative(imgCount),
     });
   }
   if (hasCurrentUserMsg) {
     includedItems.push({
       id: 'current_user_message',
       kind: 'current_user_message',
-      label: 'Current user message (unclipped)',
+      label:
+        currentUserImageUrls.length > 0
+          ? `Current user message + ${currentUserImageUrls.length} image(s) (unclipped)`
+          : 'Current user message (unclipped)',
       tokens: userTokens,
     });
   }

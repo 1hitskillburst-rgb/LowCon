@@ -291,9 +291,24 @@ interface SanitizedToolCall {
   };
 }
 
+interface SanitizedContentTextPart {
+  type: 'text';
+  text: string;
+}
+
+interface SanitizedContentImagePart {
+  type: 'image_url';
+  image_url: {
+    url: string;
+    detail?: 'auto' | 'low' | 'high';
+  };
+}
+
+type SanitizedMessageContent = string | Array<SanitizedContentTextPart | SanitizedContentImagePart> | null;
+
 interface SanitizedChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string | null;
+  content: SanitizedMessageContent;
   tool_calls?: SanitizedToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -398,6 +413,55 @@ function validateToolChoice(input: unknown): unknown {
   return undefined;
 }
 
+const SAFE_IMAGE_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+function sanitizeMultimodalContentParts(
+  input: unknown,
+): Array<SanitizedContentTextPart | SanitizedContentImagePart> | null {
+  if (!Array.isArray(input) || input.length === 0 || input.length > 16) {
+    return null;
+  }
+  const parts: Array<SanitizedContentTextPart | SanitizedContentImagePart> = [];
+  for (const part of input) {
+    if (!part || typeof part !== 'object') return null;
+    const p = part as {
+      type?: unknown;
+      text?: unknown;
+      image_url?: { url?: unknown; detail?: unknown };
+    };
+    if (p.type === 'text') {
+      if (typeof p.text !== 'string') return null;
+      parts.push({ type: 'text', text: p.text });
+    } else if (p.type === 'image_url') {
+      if (
+        !p.image_url ||
+        typeof p.image_url !== 'object' ||
+        typeof p.image_url.url !== 'string' ||
+        !SAFE_IMAGE_DATA_URL_RE.test(p.image_url.url)
+      ) {
+        return null;
+      }
+      const detail =
+        p.image_url.detail === 'auto' ||
+        p.image_url.detail === 'low' ||
+        p.image_url.detail === 'high'
+          ? p.image_url.detail
+          : undefined;
+      parts.push({
+        type: 'image_url',
+        image_url: {
+          url: p.image_url.url,
+          ...(detail ? { detail } : {}),
+        },
+      });
+    } else {
+      return null;
+    }
+  }
+  return parts;
+}
+
 export function validateChatMessages(input: unknown): SanitizedChatMessage[] | null {
   if (!Array.isArray(input) || input.length === 0 || input.length > 500) {
     return null;
@@ -437,6 +501,16 @@ export function validateChatMessages(input: unknown): SanitizedChatMessage[] | n
         role: 'assistant',
         content: typeof rec.content === 'string' ? rec.content : null,
         tool_calls: toolCalls,
+      });
+      continue;
+    }
+
+    if (rec.role === 'user' && Array.isArray(rec.content)) {
+      const parts = sanitizeMultimodalContentParts(rec.content);
+      if (!parts) return null;
+      sanitized.push({
+        role: 'user',
+        content: parts,
       });
       continue;
     }

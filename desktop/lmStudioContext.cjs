@@ -147,21 +147,38 @@ function assessVramFitForLoad({
   return { shouldDisableGpuKvOffload: false, availableVramBytes, estimatedGpuBytes: null };
 }
 
-function estimateMinRequiredContextTokens(messages, tools) {
+function measureMessagePayloadCost(messages) {
   let totalChars = 0;
+  let imageCount = 0;
   if (Array.isArray(messages)) {
     for (const m of messages) {
-      if (m && typeof m.content === 'string') totalChars += m.content.length;
-      if (m && Array.isArray(m.tool_calls)) {
+      if (!m) continue;
+      if (typeof m.content === 'string') {
+        totalChars += m.content.length;
+      } else if (Array.isArray(m.content)) {
+        for (const p of m.content) {
+          if (p && p.type === 'text' && typeof p.text === 'string') {
+            totalChars += p.text.length;
+          } else if (p && p.type === 'image_url') {
+            imageCount += 1;
+          }
+        }
+      }
+      if (Array.isArray(m.tool_calls)) {
         totalChars += JSON.stringify(m.tool_calls).length;
       }
     }
   }
+  return { totalChars, imageCount };
+}
+
+function estimateMinRequiredContextTokens(messages, tools) {
+  let { totalChars, imageCount } = measureMessagePayloadCost(messages);
   if (Array.isArray(tools) && tools.length > 0) {
     totalChars += JSON.stringify(tools).length;
   }
-  // Conservative chars-per-token + reply headroom so small/medium turns stay on GPU KV
-  return Math.max(1024, Math.ceil(totalChars / 2.8) + 768);
+  // Conservative chars-per-token + image patch tokens + reply headroom
+  return Math.max(1024, Math.ceil(totalChars / 2.8) + imageCount * 512 + 768);
 }
 
 const GPU_CONTEXT_STEPS = [131072, 98304, 65536, 49152, 32768, 24576, 16384, 12288, 8192, 6144, 4096, 2048];
@@ -240,20 +257,12 @@ function selectGpuSafeContextPlan({
 }
 
 function computeFirstChunkTimeoutMs(messages, tools) {
-  let totalChars = 0;
-  if (Array.isArray(messages)) {
-    for (const m of messages) {
-      if (m && typeof m.content === 'string') totalChars += m.content.length;
-      if (m && Array.isArray(m.tool_calls)) {
-        totalChars += JSON.stringify(m.tool_calls).length;
-      }
-    }
-  }
+  let { totalChars, imageCount } = measureMessagePayloadCost(messages);
   if (Array.isArray(tools) && tools.length > 0) {
     totalChars += JSON.stringify(tools).length;
   }
-  // 45s baseline for normal prompts, scaling up to 180s for massive 64K-128K prompts
-  return Math.max(45000, Math.min(180000, 45000 + Math.floor(totalChars / 4)));
+  // 45s baseline for normal prompts, scaling up to 180s for massive 64K-128K prompts or images
+  return Math.max(45000, Math.min(180000, 45000 + Math.floor(totalChars / 4) + imageCount * 15000));
 }
 
 function findLmsExecutable() {
@@ -1057,6 +1066,20 @@ function sanitizeMessagesForUpstream(messages, options = {}) {
       continue;
     }
 
+    if (role === 'user' && Array.isArray(raw.content)) {
+      const parts = raw.content.filter(
+        (p) =>
+          p &&
+          typeof p === 'object' &&
+          ((p.type === 'text' && typeof p.text === 'string') ||
+            (p.type === 'image_url' && p.image_url && typeof p.image_url.url === 'string')),
+      );
+      if (parts.length > 0) {
+        converted.push({ role: 'user', content: parts });
+      }
+      continue;
+    }
+
     const text = typeof raw.content === 'string' ? raw.content : '';
     // Drop stray empty user messages when other turns already exist
     if (role === 'user' && !text.trim() && messages.length > 1) {
@@ -1070,16 +1093,22 @@ function sanitizeMessagesForUpstream(messages, options = {}) {
   const merged = [];
   for (const msg of converted) {
     const prev = merged[merged.length - 1];
-    if (
-      prev &&
-      msg.role === 'user' &&
-      prev.role === 'user' &&
-      typeof prev.content === 'string' &&
-      typeof msg.content === 'string'
-    ) {
-      prev.content = prev.content.trim()
-        ? `${prev.content}\n\n${msg.content}`
-        : msg.content;
+    if (prev && msg.role === 'user' && prev.role === 'user') {
+      if (typeof prev.content === 'string' && typeof msg.content === 'string') {
+        prev.content = prev.content.trim() ? `${prev.content}\n\n${msg.content}` : msg.content;
+      } else {
+        const prevParts = Array.isArray(prev.content)
+          ? prev.content
+          : String(prev.content || '').trim()
+            ? [{ type: 'text', text: String(prev.content) }]
+            : [];
+        const msgParts = Array.isArray(msg.content)
+          ? msg.content
+          : String(msg.content || '').trim()
+            ? [{ type: 'text', text: String(msg.content) }]
+            : [];
+        prev.content = [...prevParts, ...msgParts];
+      }
       continue;
     }
     if (
@@ -1105,7 +1134,16 @@ function sanitizeMessagesForUpstream(messages, options = {}) {
 function ensureUserQueryInMessages(messages) {
   if (!Array.isArray(messages) || messages.length === 0) return messages;
   const hasRealUserQuery = messages.some((m) => {
-    if (!m || m.role !== 'user' || typeof m.content !== 'string') return false;
+    if (!m || m.role !== 'user') return false;
+    if (Array.isArray(m.content)) {
+      return m.content.some(
+        (p) =>
+          p &&
+          ((p.type === 'image_url' && p.image_url?.url) ||
+            (p.type === 'text' && typeof p.text === 'string' && p.text.trim().length > 0)),
+      );
+    }
+    if (typeof m.content !== 'string') return false;
     const trimmed = m.content.trim();
     if (!trimmed) return false;
     return !(trimmed.startsWith('<tool_response') && trimmed.endsWith('</tool_response>'));
