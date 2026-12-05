@@ -94,8 +94,10 @@ import { addTokenUsage, createEmptyTokenUsage } from './core/tokenUsage';
 import {
   buildToolPolicyForTools,
   CALCULATE_TOOL_NAME,
+  DELETE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
   executeCalculateTool,
+  executeDeleteFileTool,
   executeEditFileTool,
   executeReadAttachedChunkTool,
   executeSaveMemoryNoteTool,
@@ -141,6 +143,8 @@ import {
   buildLocalToolsPolicySection,
   buildMcpToolRegistry,
   callMcpToolApi,
+  DELETE_PROJECT_FILE_TOOL_NAME,
+  deleteProjectFileApi,
   EDIT_PROJECT_FILE_TOOL_NAME,
   editProjectFileApi,
   executeUpdatePlanTool,
@@ -149,6 +153,7 @@ import {
   LIST_FILES_TOOL_NAME,
   listProjectFilesApi,
   outlineProjectFileApi,
+  parseDeleteProjectFileArgs,
   parseEditProjectFileArgs,
   parseFileOutlineArgs,
   parseListFilesArgs,
@@ -2543,6 +2548,123 @@ export const App: React.FC = () => {
             name: tc.function.name,
             content: exec.toolResultJson,
           });
+        } else if (tc.function.name === DELETE_FILE_TOOL_NAME) {
+          const liveWorkspaceFiles = workspaceRef.current.workspaceFiles;
+          const allowEditsOverall = workspaceRef.current.settings.allowAiFileEdits;
+          const preCheck = executeDeleteFileTool(tc.function.arguments, liveWorkspaceFiles, {
+            allowAiFileEdits: allowEditsOverall,
+          });
+          let toolJson = preCheck.toolResultJson;
+          if (!preCheck.ok) {
+            hadUnresolvedToolError = true;
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `delete_file: ${preCheck.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed delete_file: ${preCheck.error}`);
+            logger.warn('files', `Tool delete_file error: ${preCheck.error}`);
+          } else {
+            updateAssistantMessage((m) => ({
+              ...m,
+              toolActivity: [
+                ...toolActivityLabels,
+                `Waiting for Files-tab delete confirmation: ${preCheck.deleted.filename}`,
+              ],
+            }));
+            const decision = await requestToolApproval({
+              id: tc.id,
+              toolName: DELETE_FILE_TOOL_NAME,
+              kind: 'delete_file',
+              summary: 'Confirm deleting file from your persistent Files tab',
+              targetLabel: `${preCheck.deleted.filename} (Files tab only — does not touch OS disk)`,
+            });
+            if (decision === 'cancel') {
+              cancelledDuringApproval = true;
+              break;
+            }
+            if (decision === 'deny') {
+              hadDeniedApproval = true;
+              toolJson = JSON.stringify({
+                status: 'denied',
+                filename: preCheck.deleted.filename,
+                message: 'User declined deleting this file from the Files tab.',
+              });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'denied',
+                verb: 'Denied delete',
+                label: preCheck.deleted.filename,
+                path: preCheck.deleted.filename,
+                status: 'denied',
+              });
+              toolActivityLabels.push(`Denied delete: ${preCheck.deleted.filename}`);
+            } else {
+              // Re-run against latest state at commit time to honor any concurrent locks/edits
+              const commitRes = executeDeleteFileTool(
+                tc.function.arguments,
+                workspaceRef.current.workspaceFiles,
+                { allowAiFileEdits: workspaceRef.current.settings.allowAiFileEdits },
+              );
+              toolJson = commitRes.toolResultJson;
+              if (commitRes.ok) {
+                hadUnresolvedToolError = false;
+                executedReadSignatures.clear();
+                turnWorkspaceFiles = commitRes.files;
+                setWorkspace((prev) => ({
+                  ...prev,
+                  workspaceFiles: prev.workspaceFiles.filter((wf) => wf.id !== commitRes.deleted.id),
+                }));
+                setPreviewFile((curr) =>
+                  curr && curr.workspaceFileId === commitRes.deleted.id ? null : curr,
+                );
+                baseAssemblyCandidates.coreInstruction = buildEffectiveCoreInstruction(
+                  workspaceRef.current.settings,
+                  selectedTools,
+                  turnWorkspaceFiles,
+                  sessionKind,
+                  sessionKind === 'agent' ? agentProfile : undefined,
+                  usePromptToolFallback
+                    ? buildPromptBasedToolsInstruction(selectedTools, agentProfile.useCompactToolSchemas)
+                    : undefined,
+                );
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'write',
+                  verb: 'Deleted',
+                  label: commitRes.deleted.filename,
+                  path: commitRes.deleted.filename,
+                  ext: getFileExtMeta(commitRes.deleted.filename)?.tag,
+                  status: 'ok',
+                });
+                toolActivityLabels.push(`Deleted from Files: ${commitRes.deleted.filename}`);
+                logger.info(
+                  'files',
+                  `Tool delete_file deleted ${commitRes.deleted.filename} (${commitRes.deleted.id}) from Files tab`,
+                );
+              } else {
+                hadUnresolvedToolError = true;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `delete_file: ${commitRes.error}`,
+                  status: 'failed',
+                });
+                toolActivityLabels.push(`Failed delete_file: ${commitRes.error}`);
+              }
+            }
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: toolJson,
+          });
         } else if (tc.function.name === EDIT_FILE_TOOL_NAME) {
           const parsedEditArgs = parseToolArgumentsJson(tc.function.arguments);
           const requestedEditName = extractEditTargetFilename(parsedEditArgs);
@@ -4203,6 +4325,171 @@ export const App: React.FC = () => {
               }),
             },
           });
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: compactToolResultForPrompt(
+              tc.function.name,
+              toolJson,
+              agentProfile.maxToolResultChars,
+            ),
+          });
+        } else if (tc.function.name === DELETE_PROJECT_FILE_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
+          const parsedDelete = parseDeleteProjectFileArgs(tc.function.arguments);
+          let toolJson = '';
+          let deletedPath = '';
+          let toolFailed = false;
+          if (!folderToolsActive || !projectCfg) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'delete_project_file: no folder opened',
+              status: 'failed',
+            });
+            toolActivityLabels.push('Failed delete_project_file: no folder opened');
+          } else if (!parsedDelete.ok) {
+            toolFailed = true;
+            toolJson = JSON.stringify({ status: 'error', error: parsedDelete.error });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `delete_project_file: ${parsedDelete.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed delete_project_file: ${parsedDelete.error}`);
+          } else {
+            deletedPath = parsedDelete.path;
+            updateAssistantMessage((m) => ({
+              ...m,
+              toolActivity: [
+                ...toolActivityLabels,
+                `Waiting for delete confirmation: ${deletedPath}`,
+              ],
+              actionEntries: [
+                ...actionEntries,
+                {
+                  id: 'live_pending_action',
+                  kind: 'write',
+                  verb: 'Awaiting approval',
+                  label: getDisplayBasename(deletedPath),
+                  path: deletedPath,
+                  ext: getFileExtMeta(deletedPath)?.tag,
+                  status: 'running',
+                },
+              ],
+            }));
+            const decision = await requestToolApproval({
+              id: tc.id,
+              toolName: DELETE_PROJECT_FILE_TOOL_NAME,
+              kind: 'delete_project_file',
+              summary: 'Confirm deleting file inside your scoped local project folder',
+              targetLabel: deletedPath,
+              detailPreview: `Scoped root: ${projectCfg.rootDir}`,
+            });
+            if (decision === 'cancel') {
+              cancelledDuringApproval = true;
+              break;
+            }
+            if (decision === 'deny') {
+              hadDeniedApproval = true;
+              toolJson = JSON.stringify({
+                status: 'denied',
+                path: deletedPath,
+                message: 'User declined deleting this file from the local project folder.',
+              });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'denied',
+                verb: 'Denied delete',
+                label: deletedPath,
+                path: deletedPath,
+                status: 'denied',
+              });
+              toolActivityLabels.push(`Denied delete: ${deletedPath}`);
+            } else {
+              try {
+                const res = await deleteProjectFileApi({
+                  rootDir: projectCfg.rootDir,
+                  path: deletedPath,
+                  approved: true,
+                });
+                toolJson = JSON.stringify(res);
+                if (res.ok) {
+                  hadUnresolvedToolError = false;
+                  executedReadSignatures.clear();
+                  setAgentTreeRefreshSeq((n) => n + 1);
+                  const resPath = res.path || deletedPath;
+                  toolActivityLabels.push(`Deleted ${resPath}`);
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'write',
+                    verb: 'Deleted',
+                    label: getDisplayBasename(resPath),
+                    path: resPath,
+                    ext: getFileExtMeta(resPath)?.tag,
+                    status: 'ok',
+                  });
+                  setPreviewFile((curr) =>
+                    curr && curr.explorerPath === resPath ? null : curr,
+                  );
+                  const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                    toolName: DELETE_PROJECT_FILE_TOOL_NAME,
+                    targetPath: resPath,
+                    ok: true,
+                  });
+                  if (reconciled !== activePlanSteps) {
+                    applyPlanStepsUpdate(reconciled);
+                  }
+                  logger.info('files', `Tool delete_project_file deleted ${resPath}`);
+                } else {
+                  toolFailed = true;
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'error',
+                    verb: 'Failed',
+                    label: `delete_project_file: ${res.error ?? 'error'}`,
+                    path: deletedPath,
+                    status: 'failed',
+                  });
+                  toolActivityLabels.push(`Failed delete_project_file: ${res.error ?? 'error'}`);
+                }
+              } catch (err) {
+                toolFailed = true;
+                const msg = err instanceof Error ? err.message : String(err);
+                toolJson = JSON.stringify({ status: 'error', error: msg });
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `delete_project_file: ${msg}`,
+                  path: deletedPath,
+                  status: 'failed',
+                });
+                toolActivityLabels.push(`Failed delete_project_file: ${msg}`);
+              }
+            }
+          }
+          if (toolFailed) {
+            hadUnresolvedToolError = true;
+            const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
+            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
+            failedCallCounts.set(sig, repeatCount);
+            if (repeatCount >= 2) forceFinalTextRound = true;
+          }
+          compactCallsForBudget.push(tc);
           inTurnToolTurns.push({
             id: `tool_res_${tc.id}`,
             role: 'tool',

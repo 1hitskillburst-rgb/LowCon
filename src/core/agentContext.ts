@@ -526,13 +526,14 @@ export function stripVerboseSchemaFields(schema: unknown): unknown {
 }
 
 const COMPACT_TIER1_DESCRIPTIONS: Record<string, string> = {
-  calculate: 'Math (log/log10/log2/ln/sqrt), stats, unit/base convert, json, regex, date_diff.',
-  edit_file: 'Patch or rename a session/workspace file.',
-  read_attached_chunk: 'Read lines from attached/session file.',
-  search_memory: 'Search local memory notes.',
-  save_memory_note: 'Save a durable memory note.',
-  save_workspace_file: 'Save file to persistent Files tab (explicit request only).',
-  create_file: 'Create standalone previewable file.',
+  calculate: 'Math (log/log10/log2/ln), stats, convert, json, regex, date_diff.',
+  edit_file: 'Patch/rename file.',
+  delete_file: 'Delete Files-tab file.',
+  read_attached_chunk: 'Read file lines.',
+  search_memory: 'Search memory.',
+  save_memory_note: 'Save memory note.',
+  save_workspace_file: 'Save to Files tab.',
+  create_file: 'Create file.',
 };
 
 /**

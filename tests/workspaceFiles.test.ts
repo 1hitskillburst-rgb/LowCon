@@ -17,7 +17,9 @@ import {
 import {
   ALL_WORKSPACE_TOOLS,
   buildToolPolicyForTools,
+  DELETE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
+  executeDeleteFileTool,
   executeEditFileTool,
   executeReadAttachedChunkTool,
   executeSaveWorkspaceFileTool,
@@ -27,6 +29,7 @@ import {
 } from '../src/core/tier1Tools';
 import type { ToolCallRecord, WorkspaceFile } from '../src/core/types';
 import {
+  deleteWorkspaceFile,
   filterAndSortWorkspaceFiles,
   formatWorkspaceFilesCatalogForPrompt,
   MAX_WORKSPACE_FILE_BYTES,
@@ -456,4 +459,72 @@ test('hasExplicitWorkspaceFileSaveIntent only triggers when user asks to save to
   assert.equal(hasExplicitWorkspaceFileSaveIntent('Remember this file in the Files tab: todo.md'), true);
   assert.equal(hasExplicitWorkspaceFileSaveIntent('keep notes.md in my files across chats'), true);
   assert.equal(hasExplicitWorkspaceFileSaveIntent('remember this file'), true);
+});
+
+test('deleteWorkspaceFile and executeDeleteFileTool delete strictly within Files tab and enforce locks/paths', () => {
+  const editable = makeWorkspaceFile({
+    id: 'wf_del_1',
+    filename: 'temp_notes.md',
+    lockedByUser: false,
+  });
+  const locked = makeWorkspaceFile({
+    id: 'wf_del_2',
+    filename: 'locked_spec.md',
+    lockedByUser: true,
+  });
+  const files = [editable, locked];
+
+  // 1. Rejects path traversal / OS disk paths even if basename matches an entry in Files tab
+  for (const badPath of ['../temp_notes.md', '/etc/temp_notes.md', 'C:\\temp\\temp_notes.md', 'sub/temp_notes.md']) {
+    const pathReject = deleteWorkspaceFile(files, badPath, { allowAiEdit: true });
+    assert.equal(pathReject.ok, false, `Expected path rejection for '${badPath}'`);
+    if (!pathReject.ok) {
+      assert.match(pathReject.error, /path|Files tab/i);
+    }
+  }
+
+  // 2. Rejects locked file and global allowAiFileEdits=false
+  const lockedRes = executeDeleteFileTool(JSON.stringify({ filename: 'locked_spec.md' }), files, {
+    allowAiFileEdits: true,
+  });
+  assert.equal(lockedRes.ok, false);
+
+  const disabledRes = executeDeleteFileTool(JSON.stringify({ filename: 'temp_notes.md' }), files, {
+    allowAiFileEdits: false,
+  });
+  assert.equal(disabledRes.ok, false);
+
+  // 3. Rejects files not in Files tab
+  const missingRes = executeDeleteFileTool(JSON.stringify({ filename: 'not_in_tab.txt' }), files, {
+    allowAiFileEdits: true,
+  });
+  assert.equal(missingRes.ok, false);
+
+  // 4. Deletes matching unlocked Files-tab file cleanly
+  const okRes = executeDeleteFileTool(JSON.stringify({ filename: 'temp_notes.md' }), files, {
+    allowAiFileEdits: true,
+  });
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.deleted.id, 'wf_del_1');
+    assert.equal(okRes.files.length, 1);
+    assert.equal(okRes.files[0].id, 'wf_del_2');
+  }
+
+  // 5. selectToolsForPromptBudget exposes delete_file only when workspaceFiles exist and edits are allowed
+  const withFiles = selectToolsForPromptBudget(8192, {
+    hasAttachments: false,
+    hasGeneratedFiles: false,
+    hasWorkspaceFiles: true,
+    allowAiFileEdits: true,
+  });
+  assert.equal(withFiles.some((t) => t.function.name === DELETE_FILE_TOOL_NAME), true);
+
+  const withoutFiles = selectToolsForPromptBudget(8192, {
+    hasAttachments: false,
+    hasGeneratedFiles: false,
+    hasWorkspaceFiles: false,
+    allowAiFileEdits: true,
+  });
+  assert.equal(withoutFiles.some((t) => t.function.name === DELETE_FILE_TOOL_NAME), false);
 });

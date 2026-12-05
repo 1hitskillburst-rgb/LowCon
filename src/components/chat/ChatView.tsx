@@ -28,6 +28,7 @@ import {
   Square,
   Table2,
   Terminal,
+  Trash2,
   X,
   Play,
 } from 'lucide-react';
@@ -1224,6 +1225,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <Terminal className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
                 ) : pendingToolApproval.kind === 'mcp_tool' ? (
                   <Plug className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
+                ) : pendingToolApproval.kind === 'delete_project_file' ||
+                  pendingToolApproval.kind === 'delete_file' ? (
+                  <Trash2 className="h-4 w-4 shrink-0 text-[var(--lc-danger)]" />
                 ) : (
                   <FilePenLine className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
                 )}

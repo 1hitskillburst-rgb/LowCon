@@ -516,7 +516,14 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
       });
     }
 
-    if (tool === 'write_project_file' || tool === 'edit_project_file' || tool === 'edit_file' || tool === 'create_file') {
+    if (
+      tool === 'write_project_file' ||
+      tool === 'edit_project_file' ||
+      tool === 'delete_project_file' ||
+      tool === 'edit_file' ||
+      tool === 'create_file' ||
+      tool === 'delete_file'
+    ) {
       return JSON.stringify({
         status,
         path: parsed.path ?? parsed.filename,

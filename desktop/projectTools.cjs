@@ -1075,6 +1075,130 @@ function writeProjectFile({ rootDir, filePath, content, approved }) {
   };
 }
 
+function isProtectedGitPath(relPath) {
+  const parts = normalizeSlashes(relPath).split('/').filter(Boolean);
+  return parts.includes('.git');
+}
+
+function deleteProjectFile({ rootDir, filePath, approved }) {
+  if (approved !== true) {
+    return {
+      ok: false,
+      error: 'Explicit per-delete user confirmation is required before deleting local project files.',
+    };
+  }
+
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const input = typeof filePath === 'string' ? filePath.trim() : '';
+  if (!input || input === '.' || input === './' || input === '/' || input === '\\') {
+    return {
+      ok: false,
+      error: 'Access denied: cannot delete the project root directory or an empty path.',
+    };
+  }
+  if (input.includes('\0')) {
+    return { ok: false, error: 'File path contains invalid null byte.' };
+  }
+  if (input.split(/[\\/]/).includes('..')) {
+    return {
+      ok: false,
+      error: `Access denied: '${input}' escapes the configured project folder boundary.`,
+    };
+  }
+
+  const targetCheck = resolveScopedPath(rootCheck.root, input, { forWrite: false });
+  if (!targetCheck.ok) return targetCheck;
+
+  if (targetCheck.targetPath === rootCheck.root || targetCheck.relPath === '.') {
+    return { ok: false, error: 'Access denied: refusing to delete the project root directory.' };
+  }
+  if (isProtectedGitPath(targetCheck.relPath)) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to delete protected '.git' file '${targetCheck.relPath}'.`,
+    };
+  }
+
+  // Re-verify using the unresolved path under realRoot so symlinks are never followed out of root
+  const candidate = path.isAbsolute(input)
+    ? isInsideRoot(rootCheck.root, path.resolve(input))
+      ? path.resolve(input)
+      : path.resolve(rootCheck.root, input.replace(/^[/\\]+/, ''))
+    : path.resolve(rootCheck.root, input);
+
+  if (!isInsideRoot(rootCheck.root, candidate) || candidate === rootCheck.root) {
+    return {
+      ok: false,
+      error: `Access denied: '${input}' escapes the configured project folder boundary.`,
+    };
+  }
+
+  let lstat;
+  try {
+    lstat = fs.lstatSync(candidate);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Cannot inspect '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (lstat.isSymbolicLink()) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to delete symbolic link '${targetCheck.relPath}'. Only regular files inside the project folder can be deleted.`,
+    };
+  }
+  if (lstat.isDirectory()) {
+    return {
+      ok: false,
+      error: `Cannot delete directory '${targetCheck.relPath}'. delete_project_file only deletes regular files inside the project folder.`,
+    };
+  }
+  if (!lstat.isFile()) {
+    return {
+      ok: false,
+      error: `Cannot delete '${targetCheck.relPath}': only regular files inside the project folder can be deleted.`,
+    };
+  }
+
+  let realParent;
+  let realTarget;
+  try {
+    realParent = fs.realpathSync(path.dirname(candidate));
+    realTarget = fs.realpathSync(candidate);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Access denied: unable to verify path '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (!isInsideRoot(rootCheck.root, realParent) || !isInsideRoot(rootCheck.root, realTarget) || realTarget === rootCheck.root) {
+    return {
+      ok: false,
+      error: `Access denied: '${input}' resolves outside the configured project folder.`,
+    };
+  }
+
+  try {
+    fs.unlinkSync(realTarget);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Failed to delete '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  return {
+    ok: true,
+    path: targetCheck.relPath,
+    action: 'deleted',
+    sizeBytes: lstat.size,
+  };
+}
+
 function truncateCheckOutput(rawText, maxChars = MAX_CHECK_RETURN_CHARS) {
   const normalized = String(rawText || '').replace(/\r\n/g, '\n').trim();
   if (!normalized) return { text: '', truncated: false };
@@ -1774,6 +1898,7 @@ module.exports = {
   searchInProjectFiles,
   writeProjectFile,
   editProjectFile,
+  deleteProjectFile,
   previewProjectFileDiff,
   computeSimpleUnifiedDiff,
   classifyCheckCommand,

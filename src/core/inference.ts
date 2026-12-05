@@ -1,5 +1,6 @@
 import { estimateTokensConservative } from './context';
 import {
+  DELETE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
   LIST_FILES_TOOL_NAME,
   READ_FILE_LINES_TOOL_NAME,
@@ -11,6 +12,7 @@ import {
 import { isLocalEndpoint, normalizeApiEndpoint, type DiagnosticLogger } from './privacy';
 import {
   CALCULATE_TOOL_NAME,
+  DELETE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
   hasExplicitWorkspaceFileSaveIntent,
   READ_ATTACHED_CHUNK_TOOL_NAME,
@@ -365,6 +367,7 @@ class TagBlockSplitter {
 const KNOWN_WORKSPACE_TOOL_NAMES = new Set<string>([
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
+  DELETE_FILE_TOOL_NAME,
   CALCULATE_TOOL_NAME,
   READ_ATTACHED_CHUNK_TOOL_NAME,
   SEARCH_MEMORY_TOOL_NAME,
@@ -375,6 +378,7 @@ const KNOWN_WORKSPACE_TOOL_NAMES = new Set<string>([
   SEARCH_IN_FILES_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
+  DELETE_PROJECT_FILE_TOOL_NAME,
   RUN_CHECK_TOOL_NAME,
   UPDATE_PLAN_TOOL_NAME,
   'list_workspace_files',
@@ -1158,6 +1162,19 @@ export function generateDeterministicMockReply(
       const action = parsed?.action === 'updated' ? 'Updated' : 'Saved';
       const lines = typeof parsed?.lines === 'number' ? parsed.lines : undefined;
       return `${action} \`${filename}\`${lines ? ` (${lines} lines)` : ''} in the persistent **Files** tab so you can reference it in any chat without re-uploading.`;
+    }
+
+    if (lastMsg.name === DELETE_FILE_TOOL_NAME) {
+      const filename = typeof parsed?.filename === 'string' ? parsed.filename : 'file';
+      return `Deleted \`${filename}\` from the persistent **Files** tab.`;
+    }
+
+    if (lastMsg.name === DELETE_PROJECT_FILE_TOOL_NAME) {
+      if (parsed?.status === 'denied') {
+        return `Deletion of \`${typeof parsed.path === 'string' ? parsed.path : 'project file'}\` was declined. No disk files were deleted.`;
+      }
+      const filePath = typeof parsed?.path === 'string' ? parsed.path : 'project file';
+      return `Deleted \`${filePath}\` from the scoped project folder.`;
     }
 
     if (lastMsg.name === LIST_FILES_TOOL_NAME) {

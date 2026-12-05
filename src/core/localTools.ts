@@ -18,6 +18,7 @@ export const READ_FILE_LINES_TOOL_NAME = 'read_file_lines';
 export const SEARCH_IN_FILES_TOOL_NAME = 'search_in_files';
 export const WRITE_PROJECT_FILE_TOOL_NAME = 'write_project_file';
 export const EDIT_PROJECT_FILE_TOOL_NAME = 'edit_project_file';
+export const DELETE_PROJECT_FILE_TOOL_NAME = 'delete_project_file';
 export const RUN_CHECK_TOOL_NAME = 'run_check';
 export const UPDATE_PLAN_TOOL_NAME = 'update_plan';
 
@@ -28,6 +29,7 @@ export const SCOPED_FOLDER_TOOL_NAMES = new Set([
   SEARCH_IN_FILES_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
+  DELETE_PROJECT_FILE_TOOL_NAME,
 ]);
 
 export const LIST_FILES_TOOL_DEFINITION: ToolDefinition = {
@@ -152,6 +154,23 @@ export const EDIT_PROJECT_FILE_TOOL_DEFINITION: ToolDefinition = {
         start_line: { type: 'integer', minimum: 1 },
         end_line: { type: 'integer', minimum: 1 },
         replacement: { type: 'string' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export const DELETE_PROJECT_FILE_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: DELETE_PROJECT_FILE_TOOL_NAME,
+    description:
+      'Delete a single regular file strictly inside the user-selected local project folder. Never deletes directories or paths outside the project root. Always requires explicit user Allow confirmation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
       },
       required: ['path'],
       additionalProperties: false,
@@ -309,15 +328,16 @@ function stripSchemaDescriptions(schema: unknown): unknown {
 function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefinition {
   const shortDescriptions: Record<string, string> = {
     [LIST_FILES_TOOL_NAME]: 'List files.',
-    [FILE_OUTLINE_TOOL_NAME]: 'File symbol outline with line numbers.',
+    [FILE_OUTLINE_TOOL_NAME]: 'File outline.',
     [READ_FILE_LINES_TOOL_NAME]: 'Read lines.',
     [SEARCH_IN_FILES_TOOL_NAME]: 'Search files.',
     [WRITE_PROJECT_FILE_TOOL_NAME]: 'Write file.',
     [EDIT_PROJECT_FILE_TOOL_NAME]: micro
       ? 'Edit file.'
-      : 'Edit file via old_text/new_text or start_line/end_line.',
-    [RUN_CHECK_TOOL_NAME]: 'Run finite check/test.',
-    [UPDATE_PLAN_TOOL_NAME]: 'Update plan steps.',
+      : 'Edit file (old_text/new_text or lines).',
+    [DELETE_PROJECT_FILE_TOOL_NAME]: 'Delete file.',
+    [RUN_CHECK_TOOL_NAME]: 'Run check/test.',
+    [UPDATE_PLAN_TOOL_NAME]: 'Update plan.',
   };
   const compactDesc =
     shortDescriptions[def.function.name] ??
@@ -435,6 +455,7 @@ export function selectOptInLocalAndMcpTools(
   const ctxLimit = profile?.effectiveContextLimit ?? options?.modelContextLimit;
   const isMicro = profile ? profile.contextTier === 'micro' : ctxLimit !== undefined && ctxLimit < 2048;
   const includeWriteProjectFile = ctxLimit === undefined || ctxLimit >= 1536;
+  const includeDeleteProjectFile = ctxLimit === undefined || ctxLimit >= 4096;
   const includeOutline = ctxLimit === undefined || ctxLimit >= 2048;
   const includeSearch = profile ? profile.includeSearchTool : ctxLimit === undefined || ctxLimit >= 1536;
   const includeUpdatePlan = profile ? profile.includeUpdatePlan : ctxLimit === undefined || ctxLimit >= 3072;
@@ -464,6 +485,9 @@ export function selectOptInLocalAndMcpTools(
     if (includeWriteProjectFile) {
       definitions.push(WRITE_PROJECT_FILE_TOOL_DEFINITION);
     }
+    if (includeDeleteProjectFile) {
+      definitions.push(DELETE_PROJECT_FILE_TOOL_DEFINITION);
+    }
   }
   if (sessionKind === 'agent' && includeUpdatePlan) {
     definitions.push(UPDATE_PLAN_TOOL_DEFINITION);
@@ -487,7 +511,15 @@ const DESTRUCTIVE_OR_RISKY_CMD_PATTERN =
 export function shouldAutoApproveToolAction(
   mode: LocalPermissionMode | undefined,
   action: {
-    kind: 'write_project_file' | 'edit_project_file' | 'run_check' | 'mcp_tool';
+    kind:
+      | 'write_project_file'
+      | 'edit_project_file'
+      | 'delete_project_file'
+      | 'delete_file'
+      | 'create_directory'
+      | 'move_project_file'
+      | 'run_check'
+      | 'mcp_tool';
     command?: string;
     mcpRequireApproval?: boolean;
   },
@@ -499,11 +531,21 @@ export function shouldAutoApproveToolAction(
   if (effectiveMode === 'request_review') {
     return false;
   }
+  if (action.kind === 'delete_project_file' || action.kind === 'delete_file') {
+    // Destructive deletes always ask explicit user confirmation unless in turbo mode
+    return false;
+  }
   if (effectiveMode === 'default') {
     return action.kind === 'mcp_tool' && action.mcpRequireApproval === false;
   }
-  // 'auto': auto-approve scoped folder writes/edits and non-destructive check/test commands
-  if (action.kind === 'write_project_file' || action.kind === 'edit_project_file' || action.kind === 'mcp_tool') {
+  // 'auto': auto-approve scoped folder writes/edits/dirs/moves and non-destructive check/test commands
+  if (
+    action.kind === 'write_project_file' ||
+    action.kind === 'edit_project_file' ||
+    action.kind === 'create_directory' ||
+    action.kind === 'move_project_file' ||
+    action.kind === 'mcp_tool'
+  ) {
     return true;
   }
   const cmd = action.command?.trim() ?? '';
@@ -537,7 +579,8 @@ export function buildLocalToolsPolicySection(
 Root folder: ${projectTools.rootDir.trim()}
 - \`list_files\`, \`file_outline\`, \`read_file_lines\`, \`search_in_files\`: Inspect files strictly inside this project folder (call \`file_outline\` first on large files to locate exact line numbers).
 - \`edit_project_file\`: Make targeted surgical edits to existing files (preferred over full rewrites; asks user confirmation with diff preview).
-- \`write_project_file\`: Create a new file or overwrite an entire file in this folder (always asks the user for per-write confirmation).`,
+- \`write_project_file\`: Create a new file or overwrite an entire file in this folder (always asks the user for per-write confirmation).
+- \`delete_project_file\`: Delete a single regular file strictly inside this project folder (always asks confirmation).`,
     );
   }
 
@@ -1086,6 +1129,27 @@ export function parseEditProjectFileArgs(rawArgs: string):
   };
 }
 
+export function parseDeleteProjectFileArgs(rawArgs: string):
+  | { ok: true; path: string }
+  | { ok: false; error: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid JSON arguments for delete_project_file.' };
+  }
+  const rawPath = pickFirstString(parsed, [
+    'path',
+    'file_path',
+    'filepath',
+    'filename',
+    'file',
+    'target',
+  ]);
+  if (!rawPath) {
+    return { ok: false, error: 'delete_project_file requires a non-empty "path" string.' };
+  }
+  return { ok: true, path: rawPath };
+}
+
 export function parseRunCheckArgs(rawArgs: string):
   | { ok: true; command: string; timeoutMs?: number }
   | { ok: false; error: string } {
@@ -1230,6 +1294,20 @@ export async function writeProjectFileApi(params: {
     sizeBytes?: number;
     error?: string;
   }>('/api/project/write-file', params);
+}
+
+export async function deleteProjectFileApi(params: {
+  rootDir: string;
+  path: string;
+  approved: boolean;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    path?: string;
+    action?: 'deleted';
+    sizeBytes?: number;
+    error?: string;
+  }>('/api/project/delete-file', params);
 }
 
 export async function editProjectFileApi(params: {

@@ -39,6 +39,11 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     content: string;
     approved: boolean;
   }) => Record<string, unknown>;
+  deleteProjectFile: (params: {
+    rootDir: string;
+    filePath: string;
+    approved: boolean;
+  }) => Record<string, unknown>;
   editProjectFile: (params: {
     rootDir: string;
     filePath: string;
@@ -256,6 +261,24 @@ export function createProjectToolsRouter(): Router {
       rootDir: body.rootDir,
       filePath: body.path,
       content: body.content,
+      approved: body.approved === true,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/delete-file', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.path !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and path strings are required.' });
+      return;
+    }
+    const result = projectTools.deleteProjectFile({
+      rootDir: body.rootDir,
+      filePath: body.path,
       approved: body.approved === true,
     });
     if (!result.ok) {

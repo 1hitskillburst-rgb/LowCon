@@ -19,10 +19,11 @@ import type {
   ToolDefinition,
   WorkspaceFile,
 } from './types';
-import { upsertWorkspaceFile } from './workspaceFiles';
+import { deleteWorkspaceFile, upsertWorkspaceFile } from './workspaceFiles';
 
 export const CALCULATE_TOOL_NAME = 'calculate';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
+export const DELETE_FILE_TOOL_NAME = 'delete_file';
 export const READ_ATTACHED_CHUNK_TOOL_NAME = 'read_attached_chunk';
 export const SEARCH_MEMORY_TOOL_NAME = 'search_memory';
 export const SAVE_MEMORY_TOOL_NAME = 'save_memory_note';
@@ -149,6 +150,19 @@ export interface SaveWorkspaceFileOptions {
   allowAiFileEdits?: boolean;
   nowMs?: number;
 }
+
+export type DeleteFileToolResult =
+  | {
+      ok: true;
+      deleted: WorkspaceFile;
+      files: WorkspaceFile[];
+      toolResultJson: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      toolResultJson: string;
+    };
 
 export type SaveWorkspaceFileToolResult =
   | {
@@ -310,6 +324,23 @@ export const SAVE_WORKSPACE_FILE_TOOL_DEFINITION: ToolDefinition = {
   },
 };
 
+export const DELETE_FILE_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: DELETE_FILE_TOOL_NAME,
+    description:
+      'Delete a file strictly from the persistent Files tab (never touches OS disk files or chat attachments). Respects file locks and AI-edit settings, and requires user confirmation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        filename: { type: 'string' },
+      },
+      required: ['filename'],
+      additionalProperties: false,
+    },
+  },
+};
+
 export const TIER1_TOOL_DEFINITIONS: ToolDefinition[] = [
   CALCULATE_TOOL_DEFINITION,
   EDIT_FILE_TOOL_DEFINITION,
@@ -326,6 +357,7 @@ export const ALL_FILE_AND_TIER1_TOOLS: ToolDefinition[] = [
 export const ALL_WORKSPACE_TOOLS: ToolDefinition[] = [
   ...ALL_FILE_AND_TIER1_TOOLS,
   SAVE_WORKSPACE_FILE_TOOL_DEFINITION,
+  DELETE_FILE_TOOL_DEFINITION,
 ];
 
 export const TIER1_TOOL_POLICY_INSTRUCTION = `[Tier 1 Tools]
@@ -345,6 +377,7 @@ const TIER1_POLICY_BULLETS: Record<string, string> = {
   [SEARCH_MEMORY_TOOL_NAME]: `- \`${SEARCH_MEMORY_TOOL_NAME}\`: Search saved local memory notes.`,
   [SAVE_MEMORY_TOOL_NAME]: `- \`${SAVE_MEMORY_TOOL_NAME}\`: Save durable facts, preferences, or rules.`,
   [SAVE_WORKSPACE_FILE_TOOL_NAME]: `- \`${SAVE_WORKSPACE_FILE_TOOL_NAME}\`: ONLY use when the user explicitly asks to save/remember a file in the persistent Files tab—never call automatically.`,
+  [DELETE_FILE_TOOL_NAME]: `- \`${DELETE_FILE_TOOL_NAME}\`: Delete a file strictly from the persistent Files tab (never disk files; asks confirmation and respects file locks).`,
 };
 
 /**
@@ -404,7 +437,9 @@ export function selectToolsForPromptBudget(
   const finalize = (list: ToolDefinition[]) => {
     const filtered = allowEdits
       ? list
-      : list.filter((t) => t.function.name !== EDIT_FILE_TOOL_NAME);
+      : list.filter(
+          (t) => t.function.name !== EDIT_FILE_TOOL_NAME && t.function.name !== DELETE_FILE_TOOL_NAME,
+        );
     return shouldCompact ? filtered.map(compactTier1ToolDefinition) : filtered;
   };
 
@@ -425,7 +460,13 @@ export function selectToolsForPromptBudget(
   }
 
   if (modelContextLimit >= 4096) {
-    const base = options.includeWorkspaceFileTool ? ALL_WORKSPACE_TOOLS : ALL_FILE_AND_TIER1_TOOLS;
+    const base = [...ALL_FILE_AND_TIER1_TOOLS];
+    if (options.includeWorkspaceFileTool) {
+      base.push(SAVE_WORKSPACE_FILE_TOOL_DEFINITION);
+    }
+    if (options.hasWorkspaceFiles && allowEdits) {
+      base.push(DELETE_FILE_TOOL_DEFINITION);
+    }
     return finalize(base);
   }
   if (modelContextLimit < 1536) {
@@ -469,6 +510,8 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Writing file...';
     case EDIT_FILE_TOOL_NAME:
       return 'Editing file...';
+    case DELETE_FILE_TOOL_NAME:
+      return 'Waiting for Files-tab delete confirmation...';
     case CALCULATE_TOOL_NAME:
       return 'Calculating...';
     case READ_ATTACHED_CHUNK_TOOL_NAME:
@@ -491,6 +534,8 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Waiting for write confirmation...';
     case 'edit_project_file':
       return 'Preparing surgical file edit...';
+    case 'delete_project_file':
+      return 'Waiting for delete confirmation...';
     case 'run_check':
       return 'Waiting for check approval...';
     case 'update_plan':
@@ -4050,6 +4095,52 @@ export function executeSaveWorkspaceFileTool(
       lines,
       sizeBytes: res.file.sizeBytes,
       message: `${res.action === 'created' ? 'Saved' : 'Updated'} '${res.file.filename}' (${lines} lines) in the persistent Files tab. Future chats can inspect it via read_attached_chunk.`,
+    }),
+  };
+}
+
+function makeDeleteFileError(error: string): DeleteFileToolResult {
+  return {
+    ok: false,
+    error,
+    toolResultJson: JSON.stringify({ status: 'error', error }),
+  };
+}
+
+export function executeDeleteFileTool(
+  rawArguments: string,
+  existingFiles: WorkspaceFile[],
+  options: { allowAiFileEdits?: boolean } = {},
+): DeleteFileToolResult {
+  const args = parseToolArgumentsJson(rawArguments);
+  if (!args) {
+    return makeDeleteFileError(
+      'Invalid JSON arguments for delete_file. Provide an object with "filename".',
+    );
+  }
+
+  const rawFilename = extractEditTargetFilename(args);
+  if (!rawFilename) {
+    return makeDeleteFileError('delete_file requires a non-empty string "filename" in the Files tab.');
+  }
+
+  const res = deleteWorkspaceFile(existingFiles, rawFilename, {
+    allowAiEdit: options.allowAiFileEdits,
+  });
+  if (!res.ok) {
+    return makeDeleteFileError(res.error);
+  }
+
+  return {
+    ok: true,
+    deleted: res.deleted,
+    files: res.files,
+    toolResultJson: JSON.stringify({
+      status: 'ok',
+      action: 'deleted',
+      id: res.deleted.id,
+      filename: res.deleted.filename,
+      message: `Deleted '${res.deleted.filename}' from the persistent Files tab.`,
     }),
   };
 }

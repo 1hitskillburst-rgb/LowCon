@@ -1258,6 +1258,13 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           approved: body.approved === true,
         });
         break;
+      case '/api/project/delete-file':
+        result = projectTools.deleteProjectFile({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          filePath: typeof body.path === 'string' ? body.path : '',
+          approved: body.approved === true,
+        });
+        break;
       case '/api/project/edit-file':
         result = projectTools.editProjectFile({
           rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',

@@ -196,6 +196,72 @@ export function upsertWorkspaceFile(
   };
 }
 
+export type DeleteWorkspaceFileResult =
+  | {
+      ok: true;
+      deleted: WorkspaceFile;
+      files: WorkspaceFile[];
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+/**
+ * Deletes a file strictly from the persistent workspace Files tab while enforcing
+ * flat-filename safety (rejects paths/traversals), global AI-edit toggle, and per-file locks.
+ */
+export function deleteWorkspaceFile(
+  files: WorkspaceFile[],
+  rawFilename: string,
+  options: { allowAiEdit?: boolean } = {},
+): DeleteWorkspaceFileResult {
+  const trimmed = typeof rawFilename === 'string' ? rawFilename.trim() : '';
+  if (!trimmed || trimmed.includes('\0')) {
+    return { ok: false, error: 'delete_file requires a non-empty filename in the Files tab.' };
+  }
+  if (
+    trimmed.includes('..') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    /^[a-zA-Z]:/.test(trimmed)
+  ) {
+    return {
+      ok: false,
+      error: `Access denied: '${trimmed}' is a path, not a Files-tab filename. delete_file can only delete files inside the Files tab.`,
+    };
+  }
+
+  const normalized = sanitizeGeneratedFilename(trimmed);
+  const existing = files.find((f) => f.filename.toLowerCase() === normalized.toLowerCase());
+  if (!existing) {
+    return {
+      ok: false,
+      error: `File '${normalized}' was not found in the persistent Files tab. delete_file can only delete files stored in the Files tab.`,
+    };
+  }
+
+  if (options.allowAiEdit === false) {
+    return {
+      ok: false,
+      error: `AI file edits are disabled in Settings. Cannot delete '${existing.filename}' from the Files tab.`,
+    };
+  }
+
+  if (existing.lockedByUser) {
+    return {
+      ok: false,
+      error: `File '${existing.filename}' is locked against LLM edits/deletions in the Files tab.`,
+    };
+  }
+
+  return {
+    ok: true,
+    deleted: existing,
+    files: files.filter((f) => f.id !== existing.id),
+  };
+}
+
 export function workspaceFileToArtifact(file: WorkspaceFile): GeneratedFileArtifact {
   return {
     id: file.id,

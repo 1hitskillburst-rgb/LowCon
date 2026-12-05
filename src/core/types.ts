@@ -321,7 +321,15 @@ export interface PendingToolApproval {
   id: string;
   sessionId?: string;
   toolName: string;
-  kind: 'write_project_file' | 'edit_project_file' | 'run_check' | 'mcp_tool';
+  kind:
+    | 'write_project_file'
+    | 'edit_project_file'
+    | 'delete_project_file'
+    | 'delete_file'
+    | 'create_directory'
+    | 'move_project_file'
+    | 'run_check'
+    | 'mcp_tool';
   summary: string;
   targetLabel: string;
   detailPreview?: string;

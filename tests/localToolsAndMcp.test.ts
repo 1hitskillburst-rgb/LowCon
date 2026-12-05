@@ -17,9 +17,12 @@ import { assembleContext, buildTurnContextBudget } from '../src/core/context.ts'
 import { buildProjectTree, filterProjectTree, getBasenameFromPath } from '../src/core/projectTree.ts';
 import {
   buildMcpToolRegistry,
+  DELETE_PROJECT_FILE_TOOL_NAME,
+  deleteProjectFileApi,
   executeUpdatePlanTool,
   finalizeCompletedPlanSteps,
   LIST_FILES_TOOL_NAME,
+  parseDeleteProjectFileArgs,
   parseRunCheckArgs,
   parseWriteProjectFileArgs,
   READ_FILE_LINES_TOOL_NAME,
@@ -65,6 +68,11 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     content: string;
     approved: boolean;
   }) => { ok: boolean; path?: string; action?: string; error?: string };
+  deleteProjectFile: (params: {
+    rootDir: string;
+    filePath: string;
+    approved: boolean;
+  }) => { ok: boolean; path?: string; action?: string; sizeBytes?: number; error?: string };
   classifyCheckCommand: (command: string) => 'normal' | 'server' | 'watch';
   runProjectCheck: (params: {
     command: string;
@@ -947,4 +955,94 @@ test('runProjectCheck prevents infinite hangs: classifies commands, closes stdin
   assert.equal(abortRes.passed, false);
   assert.equal(abortRes.cancelled, true);
   assert.ok(abortElapsed < 3000, `Expected abort to terminate quickly, took ${abortElapsed}ms`);
+});
+
+test('delete_project_file strictly deletes regular files inside scoped directory, blocks escapes/dirs/symlinks/.git, and enforces confirmation', async () => {
+  const tempParent = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-del-'));
+  const rootDir = path.join(tempParent, 'repo');
+  const outsideFile = path.join(tempParent, 'outside_secret.txt');
+  fs.mkdirSync(path.join(rootDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(rootDir, '.git'), { recursive: true });
+  fs.writeFileSync(outsideFile, 'DO_NOT_DELETE', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'src', 'obsolete.ts'), 'export const old = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
+
+  // Create symlink pointing outside rootDir if OS permits
+  const symlinkPath = path.join(rootDir, 'escape_link.txt');
+  let createdSymlink = false;
+  try {
+    fs.symlinkSync(outsideFile, symlinkPath);
+    createdSymlink = true;
+  } catch {
+    createdSymlink = false;
+  }
+
+  const apiApp = createApiApp();
+  const apiServer = apiApp.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => apiServer.once('listening', resolve));
+  const apiUrl = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. Parser and permission policy checks
+    const parsedDel = parseDeleteProjectFileArgs(JSON.stringify({ file_path: 'src/obsolete.ts' }));
+    assert.equal(parsedDel.ok, true);
+    if (parsedDel.ok) assert.equal(parsedDel.path, 'src/obsolete.ts');
+
+    assert.equal(shouldAutoApproveToolAction('default', { kind: 'delete_project_file' }), false);
+    assert.equal(shouldAutoApproveToolAction('auto', { kind: 'delete_project_file' }), false);
+    assert.equal(shouldAutoApproveToolAction('turbo', { kind: 'delete_project_file' }), true);
+    assert.equal(shouldAutoApproveToolAction('auto', { kind: 'delete_file' }), false);
+    assert.equal(shouldAutoApproveToolAction('turbo', { kind: 'delete_file' }), true);
+    assert.equal(typeof deleteProjectFileApi, 'function');
+    assert.ok(DELETE_PROJECT_FILE_TOOL_NAME === 'delete_project_file');
+
+    // 2. Unapproved delete fails (HTTP 403)
+    const unapprovedResp = await fetch(`${apiUrl}/api/project/delete-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, path: 'src/obsolete.ts', approved: false }),
+    });
+    assert.equal(unapprovedResp.status, 403);
+    assert.equal(fs.existsSync(path.join(rootDir, 'src', 'obsolete.ts')), true);
+
+    // 3. Traversal, outside path, project root, directory, .git, and symlink escapes are blocked
+    for (const unsafePath of ['../outside_secret.txt', outsideFile, '.', '', 'src', '.git/HEAD']) {
+      const blocked = projectTools.deleteProjectFile({
+        rootDir,
+        filePath: unsafePath,
+        approved: true,
+      });
+      assert.equal(blocked.ok, false, `Expected deletion of '${unsafePath}' to be blocked`);
+    }
+    assert.equal(fs.existsSync(outsideFile), true);
+    assert.equal(fs.existsSync(path.join(rootDir, '.git', 'HEAD')), true);
+    assert.equal(fs.existsSync(path.join(rootDir, 'src')), true);
+
+    if (createdSymlink) {
+      const linkBlocked = projectTools.deleteProjectFile({
+        rootDir,
+        filePath: 'escape_link.txt',
+        approved: true,
+      });
+      assert.equal(linkBlocked.ok, false);
+      assert.equal(fs.existsSync(outsideFile), true);
+    }
+
+    // 4. Approved delete of regular file inside scoped directory succeeds via Express API
+    const okResp = await fetch(`${apiUrl}/api/project/delete-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, path: 'src/obsolete.ts', approved: true }),
+    });
+    assert.equal(okResp.status, 200);
+    const okJson = (await okResp.json()) as { ok: boolean; path?: string; action?: string };
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.path, 'src/obsolete.ts');
+    assert.equal(okJson.action, 'deleted');
+    assert.equal(fs.existsSync(path.join(rootDir, 'src', 'obsolete.ts')), false);
+    assert.equal(fs.existsSync(outsideFile), true);
+  } finally {
+    await closeHttp(apiServer);
+    fs.rmSync(tempParent, { recursive: true, force: true });
+  }
 });
