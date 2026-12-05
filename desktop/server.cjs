@@ -1283,6 +1283,23 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           approved: body.approved === true,
         });
         break;
+      case '/api/project/delete-directory':
+        result = projectTools.deleteProjectDirectory({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          dirPath: typeof body.path === 'string' ? body.path : '',
+          recursive: body.recursive === true,
+          approved: body.approved === true,
+        });
+        break;
+      case '/api/project/copy-file':
+        result = projectTools.copyProjectFile({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          sourcePath: typeof body.source === 'string' ? body.source : '',
+          destinationPath: typeof body.destination === 'string' ? body.destination : '',
+          overwrite: body.overwrite === true,
+          approved: body.approved === true,
+        });
+        break;
       case '/api/project/edit-file':
         result = projectTools.editProjectFile({
           rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',

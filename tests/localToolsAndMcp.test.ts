@@ -17,16 +17,22 @@ import { assembleContext, buildTurnContextBudget } from '../src/core/context.ts'
 import { buildProjectTree, filterProjectTree, getBasenameFromPath } from '../src/core/projectTree.ts';
 import {
   buildMcpToolRegistry,
+  COPY_PROJECT_FILE_TOOL_NAME,
+  copyProjectFileApi,
   CREATE_DIRECTORY_TOOL_NAME,
   createProjectDirectoryApi,
+  DELETE_DIRECTORY_TOOL_NAME,
   DELETE_PROJECT_FILE_TOOL_NAME,
+  deleteProjectDirectoryApi,
   deleteProjectFileApi,
   executeUpdatePlanTool,
   finalizeCompletedPlanSteps,
   LIST_FILES_TOOL_NAME,
   MOVE_PROJECT_FILE_TOOL_NAME,
   moveProjectFileApi,
+  parseCopyProjectFileArgs,
   parseCreateDirectoryArgs,
+  parseDeleteDirectoryArgs,
   parseDeleteProjectFileArgs,
   parseMoveProjectFileArgs,
   parseRunCheckArgs,
@@ -104,6 +110,34 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     source?: string;
     destination?: string;
     action?: string;
+    error?: string;
+  };
+  deleteProjectDirectory: (params: {
+    rootDir: string;
+    dirPath: string;
+    recursive?: boolean;
+    approved: boolean;
+  }) => {
+    ok: boolean;
+    path?: string;
+    action?: string;
+    recursive?: boolean;
+    removedFiles?: number;
+    removedDirs?: number;
+    error?: string;
+  };
+  copyProjectFile: (params: {
+    rootDir: string;
+    sourcePath: string;
+    destinationPath: string;
+    overwrite?: boolean;
+    approved: boolean;
+  }) => {
+    ok: boolean;
+    source?: string;
+    destination?: string;
+    action?: string;
+    sizeBytes?: number;
     error?: string;
   };
   classifyCheckCommand: (command: string) => 'normal' | 'server' | 'watch';
@@ -1260,6 +1294,182 @@ test('create_directory and move_project_file stay strictly scoped inside project
       approved: true,
     });
     assert.equal(selfMove.ok, false);
+  } finally {
+    await closeHttp(apiServer);
+    fs.rmSync(tempParent, { recursive: true, force: true });
+  }
+});
+
+test('delete_directory and copy_project_file enforce strict root confinement, symlink/git safety, and approval', async () => {
+  assert.equal(DELETE_DIRECTORY_TOOL_NAME, 'delete_directory');
+  assert.equal(COPY_PROJECT_FILE_TOOL_NAME, 'copy_project_file');
+  assert.equal(typeof deleteProjectDirectoryApi, 'function');
+  assert.equal(typeof copyProjectFileApi, 'function');
+
+  const parsedDel = parseDeleteDirectoryArgs(JSON.stringify({ folder: 'src/old', recursive: true }));
+  assert.equal(parsedDel.ok, true);
+  if (parsedDel.ok) {
+    assert.equal(parsedDel.path, 'src/old');
+    assert.equal(parsedDel.recursive, true);
+  }
+
+  const parsedCopy = parseCopyProjectFileArgs(
+    JSON.stringify({ from: 'src/a.ts', to: 'backup/a.ts', overwrite: true }),
+  );
+  assert.equal(parsedCopy.ok, true);
+  if (parsedCopy.ok) {
+    assert.equal(parsedCopy.source, 'src/a.ts');
+    assert.equal(parsedCopy.destination, 'backup/a.ts');
+    assert.equal(parsedCopy.overwrite, true);
+  }
+
+  // Permission rules: delete_directory requires approval except turbo; copy_project_file auto-approves in auto & turbo
+  assert.equal(shouldAutoApproveToolAction('default', { kind: 'delete_directory' }), false);
+  assert.equal(shouldAutoApproveToolAction('auto', { kind: 'delete_directory' }), false);
+  assert.equal(shouldAutoApproveToolAction('turbo', { kind: 'delete_directory' }), true);
+  assert.equal(shouldAutoApproveToolAction('default', { kind: 'copy_project_file' }), false);
+  assert.equal(shouldAutoApproveToolAction('auto', { kind: 'copy_project_file' }), true);
+  assert.equal(shouldAutoApproveToolAction('turbo', { kind: 'copy_project_file' }), true);
+
+  // Budget gating: excluded at <= 8192 to preserve 8K Turn-1 budget, included at 16384+
+  const scopedSettings = {
+    projectTools: { enabled: true, rootDir: '/tmp/proj', runCheckEnabled: true },
+    mcpServers: [],
+  };
+  const tools8k = selectOptInLocalAndMcpTools(scopedSettings, 'agent', { modelContextLimit: 8192 }).definitions;
+  assert.equal(tools8k.some((t) => t.function.name === DELETE_DIRECTORY_TOOL_NAME), false);
+  assert.equal(tools8k.some((t) => t.function.name === COPY_PROJECT_FILE_TOOL_NAME), false);
+  const tools16k = selectOptInLocalAndMcpTools(scopedSettings, 'agent', { modelContextLimit: 16384 }).definitions;
+  assert.equal(tools16k.some((t) => t.function.name === DELETE_DIRECTORY_TOOL_NAME), true);
+  assert.equal(tools16k.some((t) => t.function.name === COPY_PROJECT_FILE_TOOL_NAME), true);
+
+  const tempParent = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-deldir-copy-'));
+  const rootDir = path.join(tempParent, 'project');
+  const outsideDir = path.join(tempParent, 'outside');
+  fs.mkdirSync(path.join(rootDir, 'src', 'empty_dir'), { recursive: true });
+  fs.mkdirSync(path.join(rootDir, 'src', 'nested', 'deep'), { recursive: true });
+  fs.mkdirSync(path.join(rootDir, '.git'), { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(rootDir, 'src', 'template.ts'), 'export const tpl = 42;\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'src', 'nested', 'deep', 'item.ts'), 'export const x = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
+  const outsideFile = path.join(outsideDir, 'outside.txt');
+  fs.writeFileSync(outsideFile, 'outside', 'utf8');
+
+  const apiApp = createApiApp();
+  const apiServer = apiApp.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => apiServer.once('listening', resolve));
+  const apiUrl = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. Unapproved calls rejected with 403
+    const unapprovedDelDir = await fetch(`${apiUrl}/api/project/delete-directory`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, path: 'src/empty_dir', approved: false }),
+    });
+    assert.equal(unapprovedDelDir.status, 403);
+
+    const unapprovedCopy = await fetch(`${apiUrl}/api/project/copy-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rootDir,
+        source: 'src/template.ts',
+        destination: 'src/copy.ts',
+        approved: false,
+      }),
+    });
+    assert.equal(unapprovedCopy.status, 403);
+
+    // 2. Root, .git, escapes, and file-as-dir must fail
+    assert.equal(
+      projectTools.deleteProjectDirectory({ rootDir, dirPath: '.', approved: true }).ok,
+      false,
+    );
+    assert.equal(
+      projectTools.deleteProjectDirectory({ rootDir, dirPath: '.git', recursive: true, approved: true }).ok,
+      false,
+    );
+    assert.equal(
+      projectTools.deleteProjectDirectory({ rootDir, dirPath: '../outside', recursive: true, approved: true }).ok,
+      false,
+    );
+    assert.equal(
+      projectTools.deleteProjectDirectory({ rootDir, dirPath: 'src/template.ts', approved: true }).ok,
+      false,
+    );
+    assert.equal(fs.existsSync(outsideFile), true);
+
+    // 3. Copy file into new nested folder & into existing folder via API; reject collision unless overwrite
+    const copyResp = await fetch(`${apiUrl}/api/project/copy-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rootDir,
+        source: 'src/template.ts',
+        destination: 'copies/sub/template_copy.ts',
+        approved: true,
+      }),
+    });
+    assert.equal(copyResp.status, 200);
+    const copyJson = (await copyResp.json()) as { ok: boolean; destination?: string; action?: string };
+    assert.equal(copyJson.ok, true);
+    assert.equal(copyJson.destination, 'copies/sub/template_copy.ts');
+    assert.equal(copyJson.action, 'copied');
+    assert.equal(fs.existsSync(path.join(rootDir, 'src', 'template.ts')), true);
+    assert.equal(
+      fs.readFileSync(path.join(rootDir, 'copies', 'sub', 'template_copy.ts'), 'utf8'),
+      'export const tpl = 42;\n',
+    );
+
+    const collision = projectTools.copyProjectFile({
+      rootDir,
+      sourcePath: 'src/nested/deep/item.ts',
+      destinationPath: 'copies/sub/template_copy.ts',
+      overwrite: false,
+      approved: true,
+    });
+    assert.equal(collision.ok, false);
+
+    // 4. Empty directory deletes cleanly without recursive; non-empty requires recursive: true
+    const delEmpty = projectTools.deleteProjectDirectory({
+      rootDir,
+      dirPath: 'src/empty_dir',
+      recursive: false,
+      approved: true,
+    });
+    assert.equal(delEmpty.ok, true);
+    assert.equal(fs.existsSync(path.join(rootDir, 'src', 'empty_dir')), false);
+
+    const delNonEmptyBlocked = projectTools.deleteProjectDirectory({
+      rootDir,
+      dirPath: 'src/nested',
+      recursive: false,
+      approved: true,
+    });
+    assert.equal(delNonEmptyBlocked.ok, false);
+
+    const delRecResp = await fetch(`${apiUrl}/api/project/delete-directory`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rootDir,
+        path: 'src/nested',
+        recursive: true,
+        approved: true,
+      }),
+    });
+    assert.equal(delRecResp.status, 200);
+    const delRecJson = (await delRecResp.json()) as {
+      ok: boolean;
+      removedFiles?: number;
+      removedDirs?: number;
+    };
+    assert.equal(delRecJson.ok, true);
+    assert.equal(delRecJson.removedFiles, 1);
+    assert.equal(delRecJson.removedDirs, 1);
+    assert.equal(fs.existsSync(path.join(rootDir, 'src', 'nested')), false);
   } finally {
     await closeHttp(apiServer);
     fs.rmSync(tempParent, { recursive: true, force: true });

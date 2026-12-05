@@ -1,6 +1,8 @@
 import { estimateTokensConservative } from './context';
 import {
+  COPY_PROJECT_FILE_TOOL_NAME,
   CREATE_DIRECTORY_TOOL_NAME,
+  DELETE_DIRECTORY_TOOL_NAME,
   DELETE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
   LIST_FILES_TOOL_NAME,
@@ -381,8 +383,10 @@ const KNOWN_WORKSPACE_TOOL_NAMES = new Set<string>([
   WRITE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
   DELETE_PROJECT_FILE_TOOL_NAME,
+  DELETE_DIRECTORY_TOOL_NAME,
   CREATE_DIRECTORY_TOOL_NAME,
   MOVE_PROJECT_FILE_TOOL_NAME,
+  COPY_PROJECT_FILE_TOOL_NAME,
   RUN_CHECK_TOOL_NAME,
   UPDATE_PLAN_TOOL_NAME,
   'list_workspace_files',
@@ -1198,6 +1202,23 @@ export function generateDeterministicMockReply(
       const src = typeof parsed?.source === 'string' ? parsed.source : 'source';
       const dest = typeof parsed?.destination === 'string' ? parsed.destination : 'destination';
       return `Moved \`${src}\` to \`${dest}\` inside the scoped project folder.`;
+    }
+
+    if (lastMsg.name === DELETE_DIRECTORY_TOOL_NAME) {
+      if (parsed?.status === 'denied') {
+        return `Directory deletion (\`${typeof parsed.path === 'string' ? parsed.path : 'directory'}\`) was declined. No disk directories were deleted.`;
+      }
+      const dirPath = typeof parsed?.path === 'string' ? parsed.path : 'directory';
+      return `Deleted directory \`${dirPath}\` inside the scoped project folder.`;
+    }
+
+    if (lastMsg.name === COPY_PROJECT_FILE_TOOL_NAME) {
+      if (parsed?.status === 'denied') {
+        return `Copy operation (\`${typeof parsed.source === 'string' ? parsed.source : 'file'}\`) was declined. No disk files were copied.`;
+      }
+      const src = typeof parsed?.source === 'string' ? parsed.source : 'source';
+      const dest = typeof parsed?.destination === 'string' ? parsed.destination : 'destination';
+      return `Copied \`${src}\` to \`${dest}\` inside the scoped project folder.`;
     }
 
     if (lastMsg.name === LIST_FILES_TOOL_NAME) {

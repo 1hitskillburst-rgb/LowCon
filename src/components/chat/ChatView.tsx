@@ -1227,10 +1227,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ) : pendingToolApproval.kind === 'mcp_tool' ? (
                   <Plug className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
                 ) : pendingToolApproval.kind === 'delete_project_file' ||
+                  pendingToolApproval.kind === 'delete_directory' ||
                   pendingToolApproval.kind === 'delete_file' ? (
                   <Trash2 className="h-4 w-4 shrink-0 text-[var(--lc-danger)]" />
                 ) : pendingToolApproval.kind === 'create_directory' ||
-                  pendingToolApproval.kind === 'move_project_file' ? (
+                  pendingToolApproval.kind === 'move_project_file' ||
+                  pendingToolApproval.kind === 'copy_project_file' ? (
                   <FolderPlus className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
                 ) : (
                   <FilePenLine className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />

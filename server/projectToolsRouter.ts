@@ -58,6 +58,19 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     overwrite?: boolean;
     approved: boolean;
   }) => Record<string, unknown>;
+  deleteProjectDirectory: (params: {
+    rootDir: string;
+    dirPath: string;
+    recursive?: boolean;
+    approved: boolean;
+  }) => Record<string, unknown>;
+  copyProjectFile: (params: {
+    rootDir: string;
+    sourcePath: string;
+    destinationPath: string;
+    overwrite?: boolean;
+    approved: boolean;
+  }) => Record<string, unknown>;
   editProjectFile: (params: {
     rootDir: string;
     filePath: string;
@@ -337,6 +350,53 @@ export function createProjectToolsRouter(): Router {
       return;
     }
     const result = projectTools.moveProjectFile({
+      rootDir: body.rootDir,
+      sourcePath: body.source,
+      destinationPath: body.destination,
+      overwrite: body.overwrite === true,
+      approved: body.approved === true,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/delete-directory', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.path !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and path strings are required.' });
+      return;
+    }
+    const result = projectTools.deleteProjectDirectory({
+      rootDir: body.rootDir,
+      dirPath: body.path,
+      recursive: body.recursive === true,
+      approved: body.approved === true,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/copy-file', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (
+      !body ||
+      typeof body.rootDir !== 'string' ||
+      typeof body.source !== 'string' ||
+      typeof body.destination !== 'string'
+    ) {
+      res.status(400).json({
+        ok: false,
+        error: 'rootDir, source, and destination strings are required.',
+      });
+      return;
+    }
+    const result = projectTools.copyProjectFile({
       rootDir: body.rootDir,
       sourcePath: body.source,
       destinationPath: body.destination,

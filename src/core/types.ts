@@ -325,9 +325,11 @@ export interface PendingToolApproval {
     | 'write_project_file'
     | 'edit_project_file'
     | 'delete_project_file'
+    | 'delete_directory'
     | 'delete_file'
     | 'create_directory'
     | 'move_project_file'
+    | 'copy_project_file'
     | 'run_check'
     | 'mcp_tool';
   summary: string;

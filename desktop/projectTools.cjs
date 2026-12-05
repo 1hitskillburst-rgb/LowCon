@@ -1598,6 +1598,300 @@ function moveProjectFile({ rootDir, sourcePath, destinationPath, overwrite = fal
   };
 }
 
+function scanDirectoryTreeForSafeDelete(dirAbs, realRoot) {
+  const entries = fs.readdirSync(dirAbs, { withFileTypes: true });
+  let fileCount = 0;
+  let dirCount = 0;
+  for (const entry of entries) {
+    const entryAbs = path.join(dirAbs, entry.name);
+    const entryRel = normalizeSlashes(path.relative(realRoot, entryAbs));
+    if (isProtectedGitPath(entryRel)) {
+      return {
+        ok: false,
+        error: `Access denied: refusing to delete protected '.git' path '${entryRel}'.`,
+      };
+    }
+    const stat = fs.lstatSync(entryAbs);
+    if (stat.isSymbolicLink()) {
+      return {
+        ok: false,
+        error: `Access denied: directory contains symbolic link '${entryRel}'.`,
+      };
+    }
+    const realEntry = fs.realpathSync(entryAbs);
+    if (!isInsideRoot(realRoot, realEntry)) {
+      return {
+        ok: false,
+        error: `Access denied: '${entryRel}' resolves outside the project folder.`,
+      };
+    }
+    if (stat.isDirectory()) {
+      dirCount += 1;
+      const nested = scanDirectoryTreeForSafeDelete(entryAbs, realRoot);
+      if (!nested.ok) return nested;
+      fileCount += nested.fileCount;
+      dirCount += nested.dirCount;
+    } else {
+      fileCount += 1;
+    }
+  }
+  return {
+    ok: true,
+    immediateCount: entries.length,
+    fileCount,
+    dirCount,
+  };
+}
+
+function deleteProjectDirectory({ rootDir, dirPath, recursive = false, approved }) {
+  if (approved !== true) {
+    return {
+      ok: false,
+      error: 'Explicit user Allow confirmation is required before deleting local project directories.',
+    };
+  }
+
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const input = typeof dirPath === 'string' ? dirPath.trim() : '';
+  if (!input || input === '.' || input === './' || input === '/' || input === '\\') {
+    return { ok: false, error: 'Access denied: refusing to delete the project root directory.' };
+  }
+  if (input.includes('\0')) {
+    return { ok: false, error: 'Directory path contains invalid null byte.' };
+  }
+  if (input.split(/[\\/]/).includes('..')) {
+    return {
+      ok: false,
+      error: `Access denied: '${input}' escapes the configured project folder boundary.`,
+    };
+  }
+
+  const targetCheck = resolveScopedPath(rootCheck.root, input, { forWrite: false });
+  if (!targetCheck.ok) return targetCheck;
+  if (targetCheck.targetPath === rootCheck.root || targetCheck.relPath === '.') {
+    return { ok: false, error: 'Access denied: refusing to delete the project root directory.' };
+  }
+  if (isProtectedGitPath(targetCheck.relPath)) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to delete protected '.git' directory '${targetCheck.relPath}'.`,
+    };
+  }
+
+  const candidate = path.isAbsolute(input)
+    ? isInsideRoot(rootCheck.root, path.resolve(input))
+      ? path.resolve(input)
+      : path.resolve(rootCheck.root, input.replace(/^[/\\]+/, ''))
+    : path.resolve(rootCheck.root, input);
+
+  if (!isInsideRoot(rootCheck.root, candidate) || candidate === rootCheck.root) {
+    return {
+      ok: false,
+      error: `Access denied: '${input}' escapes the configured project folder boundary.`,
+    };
+  }
+
+  let lstat;
+  try {
+    lstat = fs.lstatSync(candidate);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Cannot inspect '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (lstat.isSymbolicLink()) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to delete symbolic link '${targetCheck.relPath}'.`,
+    };
+  }
+  if (!lstat.isDirectory()) {
+    return {
+      ok: false,
+      error: `Cannot delete '${targetCheck.relPath}' with delete_directory: it is a file, not a directory. Use delete_project_file instead.`,
+    };
+  }
+
+  let realTarget;
+  try {
+    const realParent = fs.realpathSync(path.dirname(candidate));
+    realTarget = fs.realpathSync(candidate);
+    if (!isInsideRoot(rootCheck.root, realParent) || !isInsideRoot(rootCheck.root, realTarget) || realTarget === rootCheck.root) {
+      return {
+        ok: false,
+        error: `Access denied: '${input}' resolves outside the configured project folder.`,
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Access denied: unable to verify directory '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const scan = scanDirectoryTreeForSafeDelete(realTarget, rootCheck.root);
+  if (!scan.ok) return scan;
+
+  if (!recursive && scan.immediateCount > 0) {
+    return {
+      ok: false,
+      error: `Directory '${targetCheck.relPath}' is not empty (${scan.immediateCount} item(s)). Pass recursive: true to delete it and all its contents.`,
+    };
+  }
+
+  try {
+    if (!recursive) {
+      fs.rmdirSync(realTarget);
+    } else {
+      fs.rmSync(realTarget, { recursive: true, force: false });
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Failed to delete directory '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  return {
+    ok: true,
+    path: targetCheck.relPath,
+    action: 'deleted',
+    recursive: Boolean(recursive),
+    removedFiles: scan.fileCount,
+    removedDirs: scan.dirCount,
+  };
+}
+
+function copyProjectFile({ rootDir, sourcePath, destinationPath, overwrite = false, approved }) {
+  if (approved !== true) {
+    return {
+      ok: false,
+      error: 'Explicit user Allow confirmation is required before copying local project files.',
+    };
+  }
+
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const srcCheck = resolveScopedPath(rootCheck.root, sourcePath, { forWrite: false });
+  if (!srcCheck.ok) return srcCheck;
+  if (srcCheck.targetPath === rootCheck.root || srcCheck.relPath === '.') {
+    return { ok: false, error: 'Access denied: cannot copy the project root directory.' };
+  }
+  if (isProtectedGitPath(srcCheck.relPath)) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to copy protected '.git' file '${srcCheck.relPath}'.`,
+    };
+  }
+
+  const srcLstat = fs.lstatSync(srcCheck.targetPath);
+  if (srcLstat.isSymbolicLink() || !srcLstat.isFile()) {
+    return {
+      ok: false,
+      error: `Cannot copy '${srcCheck.relPath}': only regular files inside the project folder can be copied.`,
+    };
+  }
+
+  const rawDest = typeof destinationPath === 'string' ? destinationPath.trim() : '';
+  if (!rawDest || rawDest.includes('\0')) {
+    return { ok: false, error: 'copy_project_file requires a non-empty "destination" path.' };
+  }
+  if (rawDest.split(/[\\/]/).includes('..')) {
+    return {
+      ok: false,
+      error: `Access denied: '${rawDest}' escapes the configured project folder boundary.`,
+    };
+  }
+
+  const destIsRootFolder = rawDest === '.' || rawDest === './' || rawDest === '/' || rawDest === '\\';
+  let destAbs;
+  if (destIsRootFolder) {
+    destAbs = path.join(rootCheck.root, path.basename(srcCheck.targetPath));
+  } else {
+    const destEndsWithSlash = /[\\/]$/.test(rawDest);
+    const destCheck = resolveScopedPath(rootCheck.root, rawDest, { forWrite: false });
+    if (destCheck.ok && fs.existsSync(destCheck.targetPath) && fs.statSync(destCheck.targetPath).isDirectory()) {
+      destAbs = path.join(destCheck.targetPath, path.basename(srcCheck.targetPath));
+    } else {
+      const writeDest = validateScopedCandidateUnderRoot(rootCheck.root, rawDest);
+      if (!writeDest.ok) return writeDest;
+      destAbs = destEndsWithSlash
+        ? path.join(writeDest.targetPath, path.basename(srcCheck.targetPath))
+        : writeDest.targetPath;
+    }
+  }
+
+  if (!isInsideRoot(rootCheck.root, destAbs) || destAbs === rootCheck.root) {
+    return {
+      ok: false,
+      error: `Access denied: destination '${rawDest}' escapes the configured project folder boundary.`,
+    };
+  }
+  const destRel = normalizeSlashes(path.relative(rootCheck.root, destAbs));
+  if (isProtectedGitPath(destRel)) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to copy into protected '.git' path '${destRel}'.`,
+    };
+  }
+
+  if (path.resolve(srcCheck.targetPath) === path.resolve(destAbs)) {
+    return {
+      ok: true,
+      source: srcCheck.relPath,
+      destination: destRel,
+      action: 'unchanged',
+      sizeBytes: srcLstat.size,
+    };
+  }
+
+  const existed = fs.existsSync(destAbs);
+  if (existed) {
+    if (overwrite !== true) {
+      return {
+        ok: false,
+        error: `Cannot copy '${srcCheck.relPath}' to '${destRel}': destination already exists.`,
+      };
+    }
+    const destStat = fs.lstatSync(destAbs);
+    if (destStat.isDirectory() || destStat.isSymbolicLink()) {
+      return {
+        ok: false,
+        error: `Cannot overwrite directory or symlink at '${destRel}'.`,
+      };
+    }
+  }
+
+  try {
+    fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+    const realDestParent = fs.realpathSync(path.dirname(destAbs));
+    if (!isInsideRoot(rootCheck.root, realDestParent)) {
+      return {
+        ok: false,
+        error: `Access denied: destination parent for '${destRel}' resolves outside the project folder.`,
+      };
+    }
+    fs.copyFileSync(srcCheck.targetPath, destAbs);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Failed to copy '${srcCheck.relPath}' to '${destRel}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  return {
+    ok: true,
+    source: srcCheck.relPath,
+    destination: destRel,
+    action: existed ? 'overwritten' : 'copied',
+    sizeBytes: srcLstat.size,
+  };
+}
+
 function truncateCheckOutput(rawText, maxChars = MAX_CHECK_RETURN_CHARS) {
   const normalized = String(rawText || '').replace(/\r\n/g, '\n').trim();
   if (!normalized) return { text: '', truncated: false };
@@ -2298,8 +2592,10 @@ module.exports = {
   writeProjectFile,
   editProjectFile,
   deleteProjectFile,
+  deleteProjectDirectory,
   createProjectDirectory,
   moveProjectFile,
+  copyProjectFile,
   previewProjectFileDiff,
   computeSimpleUnifiedDiff,
   classifyCheckCommand,
