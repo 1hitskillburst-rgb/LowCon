@@ -95,23 +95,29 @@ import {
   buildToolPolicyForTools,
   CALCULATE_TOOL_NAME,
   DELETE_FILE_TOOL_NAME,
+  DELETE_MEMORY_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
   executeCalculateTool,
   executeDeleteFileTool,
+  executeDeleteMemoryNoteTool,
   executeEditFileTool,
+  executeListWorkspaceFilesTool,
   executeReadAttachedChunkTool,
   executeSaveMemoryNoteTool,
   executeSaveWorkspaceFileTool,
   executeSearchMemoryTool,
+  executeUpdateMemoryNoteTool,
   extractEditTargetFilename,
   formatAttachedFileForPrompt,
   getToolPendingActivityLabel,
   hasExplicitWorkspaceFileSaveIntent,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
   READ_ATTACHED_CHUNK_TOOL_NAME,
   SAVE_MEMORY_TOOL_NAME,
   SAVE_WORKSPACE_FILE_TOOL_NAME,
   SEARCH_MEMORY_TOOL_NAME,
   selectToolsForPromptBudget,
+  UPDATE_MEMORY_TOOL_NAME,
 } from './core/tier1Tools';
 import {
   computeUtf8Bytes,
@@ -3267,6 +3273,116 @@ export const App: React.FC = () => {
             });
             toolActivityLabels.push(`Failed save_memory_note: ${exec.error}`);
             logger.warn('memory', `Tool save_memory_note error: ${exec.error}`);
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: exec.toolResultJson,
+          });
+        } else if (tc.function.name === UPDATE_MEMORY_TOOL_NAME) {
+          const exec = executeUpdateMemoryNoteTool(tc.function.arguments, sessionMemoryNotes);
+          if (exec.ok) {
+            hadUnresolvedToolError = false;
+            executedReadSignatures.clear();
+            sessionMemoryNotes = sessionMemoryNotes.map((n) =>
+              n.id === exec.note.id ? exec.note : n,
+            );
+            setWorkspace((prev) => ({
+              ...prev,
+              memoryNotes: prev.memoryNotes.map((n) => (n.id === exec.note.id ? exec.note : n)),
+            }));
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'memory',
+              verb: 'Updated note',
+              label: safeTruncateChars(exec.note.title, 40),
+              status: 'ok',
+            });
+            toolActivityLabels.push(`Updated note: ${safeTruncateChars(exec.note.title, 40)}`);
+            logger.info('memory', `Tool update_memory_note updated ${exec.note.id}`);
+          } else {
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `update_memory_note: ${exec.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed update_memory_note: ${exec.error}`);
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: exec.toolResultJson,
+          });
+        } else if (tc.function.name === DELETE_MEMORY_TOOL_NAME) {
+          const exec = executeDeleteMemoryNoteTool(tc.function.arguments, sessionMemoryNotes);
+          if (exec.ok) {
+            hadUnresolvedToolError = false;
+            executedReadSignatures.clear();
+            sessionMemoryNotes = sessionMemoryNotes.filter((n) => n.id !== exec.deleted.id);
+            setWorkspace((prev) => ({
+              ...prev,
+              memoryNotes: prev.memoryNotes.filter((n) => n.id !== exec.deleted.id),
+            }));
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'memory',
+              verb: 'Deleted note',
+              label: safeTruncateChars(exec.deleted.title, 40),
+              status: 'ok',
+            });
+            toolActivityLabels.push(`Deleted note: ${safeTruncateChars(exec.deleted.title, 40)}`);
+            logger.info('memory', `Tool delete_memory_note deleted ${exec.deleted.id}`);
+          } else {
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `delete_memory_note: ${exec.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed delete_memory_note: ${exec.error}`);
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: exec.toolResultJson,
+          });
+        } else if (tc.function.name === LIST_WORKSPACE_FILES_TOOL_NAME) {
+          const exec = executeListWorkspaceFilesTool(
+            tc.function.arguments,
+            workspaceRef.current.workspaceFiles,
+          );
+          if (exec.ok) {
+            hadUnresolvedToolError = false;
+            if (readSig) executedReadSignatures.add(readSig);
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'search',
+              verb: 'Listed',
+              label: `Files tab (${exec.count})`,
+              status: 'ok',
+            });
+            toolActivityLabels.push(`Listed Files tab (${exec.count} file(s))`);
+          } else {
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `list_workspace_files: ${exec.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed list_workspace_files: ${exec.error}`);
           }
           compactCallsForBudget.push(tc);
           inTurnToolTurns.push({

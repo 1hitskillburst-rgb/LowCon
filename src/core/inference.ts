@@ -17,12 +17,15 @@ import { isLocalEndpoint, normalizeApiEndpoint, type DiagnosticLogger } from './
 import {
   CALCULATE_TOOL_NAME,
   DELETE_FILE_TOOL_NAME,
+  DELETE_MEMORY_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
   hasExplicitWorkspaceFileSaveIntent,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
   READ_ATTACHED_CHUNK_TOOL_NAME,
   SAVE_MEMORY_TOOL_NAME,
   SAVE_WORKSPACE_FILE_TOOL_NAME,
   SEARCH_MEMORY_TOOL_NAME,
+  UPDATE_MEMORY_TOOL_NAME,
 } from './tier1Tools';
 import {
   CREATE_FILE_TOOL_NAME,
@@ -376,6 +379,9 @@ const KNOWN_WORKSPACE_TOOL_NAMES = new Set<string>([
   READ_ATTACHED_CHUNK_TOOL_NAME,
   SEARCH_MEMORY_TOOL_NAME,
   SAVE_MEMORY_TOOL_NAME,
+  UPDATE_MEMORY_TOOL_NAME,
+  DELETE_MEMORY_TOOL_NAME,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
   SAVE_WORKSPACE_FILE_TOOL_NAME,
   LIST_FILES_TOOL_NAME,
   READ_FILE_LINES_TOOL_NAME,
@@ -1163,6 +1169,21 @@ export function generateDeterministicMockReply(
         return `Updated existing memory note **"${title}"**${isPinned ? ' (pinned to persistent context)' : ''} — ${sourceRef}.`;
       }
       return `Saved memory note **"${title}"**${isPinned ? ' (pinned to persistent context)' : ''} — ${sourceRef}.`;
+    }
+
+    if (lastMsg.name === UPDATE_MEMORY_TOOL_NAME) {
+      const title = typeof parsed?.title === 'string' ? parsed.title : 'memory note';
+      return `Updated memory note **"${title}"**.`;
+    }
+
+    if (lastMsg.name === DELETE_MEMORY_TOOL_NAME) {
+      const title = typeof parsed?.title === 'string' ? parsed.title : 'memory note';
+      return `Deleted memory note **"${title}"** from local memory.`;
+    }
+
+    if (lastMsg.name === LIST_WORKSPACE_FILES_TOOL_NAME) {
+      const count = typeof parsed?.count === 'number' ? parsed.count : 0;
+      return `Found ${count} file${count === 1 ? '' : 's'} in the persistent **Files** tab.`;
     }
 
     if (lastMsg.name === SAVE_WORKSPACE_FILE_TOOL_NAME) {

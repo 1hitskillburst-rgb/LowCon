@@ -6,14 +6,19 @@ import {
   buildAttachedFileIndex,
   CALCULATE_TOOL_DEFINITION,
   CALCULATE_TOOL_NAME,
+  DELETE_MEMORY_TOOL_NAME,
   EDIT_FILE_TOOL_DEFINITION,
   EDIT_FILE_TOOL_NAME,
   evaluateSafeMathExpression,
   executeCalculateTool,
+  executeDeleteMemoryNoteTool,
   executeEditFileTool,
+  executeListWorkspaceFilesTool,
   executeReadAttachedChunkTool,
   executeSaveMemoryNoteTool,
   executeSearchMemoryTool,
+  executeUpdateMemoryNoteTool,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
   MAX_ATTACHED_CHUNK_LINES,
   READ_ATTACHED_CHUNK_TOOL_DEFINITION,
   READ_ATTACHED_CHUNK_TOOL_NAME,
@@ -21,11 +26,13 @@ import {
   SAVE_MEMORY_TOOL_NAME,
   SEARCH_MEMORY_TOOL_DEFINITION,
   SEARCH_MEMORY_TOOL_NAME,
+  selectToolsForPromptBudget,
   TIER1_TOOL_DEFINITIONS,
   TIER1_TOOL_POLICY_INSTRUCTION,
+  UPDATE_MEMORY_TOOL_NAME,
 } from '../src/core/tier1Tools';
 import { CREATE_FILE_TOOL_NAME } from '../src/core/tools';
-import type { GeneratedFileArtifact, MemoryNote } from '../src/core/types';
+import type { GeneratedFileArtifact, MemoryNote, WorkspaceFile } from '../src/core/types';
 
 function makeFileArtifact(overrides: Partial<GeneratedFileArtifact> = {}): GeneratedFileArtifact {
   return {
@@ -1412,4 +1419,142 @@ test('calculate supports stats, unit_convert, and base_convert modes', () => {
     assert.equal(r.hex, '0xFF');
     assert.equal(r.binary, '0b11111111');
   }
+});
+
+test('update_memory_note, delete_memory_note, and list_workspace_files execute cleanly and respect budget gates', () => {
+  const notes: MemoryNote[] = [
+    {
+      id: 'note_1',
+      title: 'Indent style',
+      content: 'Use 2 spaces in TypeScript.',
+      sourceReference: 'user',
+      sourceMessageIds: [],
+      isPinned: false,
+      isSummary: false,
+      isDisabled: false,
+      userApproved: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+    {
+      id: 'note_dup_a',
+      title: 'Deploy target',
+      content: 'Use staging cluster A',
+      sourceReference: 'user',
+      sourceMessageIds: [],
+      isPinned: false,
+      isSummary: false,
+      isDisabled: false,
+      userApproved: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+    {
+      id: 'note_dup_b',
+      title: 'Deploy target',
+      content: 'Use staging cluster B',
+      sourceReference: 'user',
+      sourceMessageIds: [],
+      isPinned: false,
+      isSummary: false,
+      isDisabled: false,
+      userApproved: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+  ];
+
+  // Update by match_title and pin
+  const updRes = executeUpdateMemoryNoteTool(
+    JSON.stringify({ match_title: 'indent style', content: 'Use 4 spaces in Python.', is_pinned: true }),
+    notes,
+    { nowMs: 2500 },
+  );
+  assert.equal(updRes.ok, true);
+  if (updRes.ok) {
+    assert.equal(updRes.note.id, 'note_1');
+    assert.equal(updRes.note.content, 'Use 4 spaces in Python.');
+    assert.equal(updRes.note.isPinned, true);
+    assert.equal(updRes.note.updatedAt, 2500);
+  }
+
+  // Ambiguous title rejects cleanly with IDs
+  const ambigRes = executeDeleteMemoryNoteTool(
+    JSON.stringify({ match_title: 'Deploy target' }),
+    notes,
+  );
+  assert.equal(ambigRes.ok, false);
+  if (!ambigRes.ok) {
+    assert.match(ambigRes.error, /note_dup_a/);
+    assert.match(ambigRes.error, /note_dup_b/);
+  }
+
+  // Explicit id delete succeeds
+  const delRes = executeDeleteMemoryNoteTool(JSON.stringify({ id: 'note_dup_a' }), notes);
+  assert.equal(delRes.ok, true);
+  if (delRes.ok) {
+    assert.equal(delRes.deleted.id, 'note_dup_a');
+  }
+
+  // list_workspace_files filters and returns Files-tab metadata
+  const wsFiles: WorkspaceFile[] = [
+    {
+      id: 'wf_1',
+      filename: 'rules.md',
+      title: 'Team Rules',
+      language: 'markdown',
+      content: '# Rules\n1. Test everything\n',
+      sizeBytes: 30,
+      createdAt: 1000,
+      updatedAt: 2000,
+      lockedByUser: true,
+      source: 'user',
+    },
+    {
+      id: 'wf_2',
+      filename: 'schema.sql',
+      title: 'DB Schema',
+      language: 'sql',
+      content: 'CREATE TABLE users (id INT);\n',
+      sizeBytes: 29,
+      createdAt: 1000,
+      updatedAt: 1500,
+      lockedByUser: false,
+      source: 'ai',
+    },
+  ];
+  const allList = executeListWorkspaceFilesTool('{}', wsFiles);
+  assert.equal(allList.ok, true);
+  if (allList.ok) {
+    assert.equal(allList.count, 2);
+    assert.equal(allList.files[0].filename, 'rules.md');
+    assert.equal(allList.files[0].lockedByUser, true);
+  }
+  const filteredList = executeListWorkspaceFilesTool(JSON.stringify({ query: 'sql' }), wsFiles);
+  assert.equal(filteredList.ok, true);
+  if (filteredList.ok) {
+    assert.equal(filteredList.count, 1);
+    assert.equal(filteredList.files[0].filename, 'schema.sql');
+  }
+
+  // Budget gates: kept out of 8K scoped Agent & 4K workspace baseline, enabled at 8K+ Chat / 16K+ Agent
+  const tools8kChat = selectToolsForPromptBudget(8192, {
+    hasAttachments: false,
+    hasGeneratedFiles: false,
+    hasWorkspaceFiles: true,
+    memoryRetrievalEnabled: true,
+  });
+  assert.equal(tools8kChat.some((t) => t.function.name === UPDATE_MEMORY_TOOL_NAME), true);
+  assert.equal(tools8kChat.some((t) => t.function.name === DELETE_MEMORY_TOOL_NAME), true);
+  assert.equal(tools8kChat.some((t) => t.function.name === LIST_WORKSPACE_FILES_TOOL_NAME), true);
+
+  const tools16kScoped = selectToolsForPromptBudget(16384, {
+    hasAttachments: false,
+    hasGeneratedFiles: false,
+    hasScopedProjectFolder: true,
+    sessionKind: 'agent',
+    memoryRetrievalEnabled: true,
+  });
+  assert.equal(tools16kScoped.some((t) => t.function.name === UPDATE_MEMORY_TOOL_NAME), true);
+  assert.equal(tools16kScoped.some((t) => t.function.name === DELETE_MEMORY_TOOL_NAME), true);
 });

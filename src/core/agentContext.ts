@@ -530,8 +530,11 @@ const COMPACT_TIER1_DESCRIPTIONS: Record<string, string> = {
   edit_file: 'Patch/rename file.',
   delete_file: 'Delete Files-tab file.',
   read_attached_chunk: 'Read lines.',
+  list_workspace_files: 'List Files tab.',
   search_memory: 'Search memory.',
   save_memory_note: 'Save memory.',
+  update_memory_note: 'Update memory.',
+  delete_memory_note: 'Delete memory.',
   save_workspace_file: 'Save Files tab.',
   create_file: 'Create file.',
 };

@@ -19,14 +19,21 @@ import type {
   ToolDefinition,
   WorkspaceFile,
 } from './types';
-import { deleteWorkspaceFile, upsertWorkspaceFile } from './workspaceFiles';
+import {
+  deleteWorkspaceFile,
+  filterAndSortWorkspaceFiles,
+  upsertWorkspaceFile,
+} from './workspaceFiles';
 
 export const CALCULATE_TOOL_NAME = 'calculate';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
 export const DELETE_FILE_TOOL_NAME = 'delete_file';
 export const READ_ATTACHED_CHUNK_TOOL_NAME = 'read_attached_chunk';
+export const LIST_WORKSPACE_FILES_TOOL_NAME = 'list_workspace_files';
 export const SEARCH_MEMORY_TOOL_NAME = 'search_memory';
 export const SAVE_MEMORY_TOOL_NAME = 'save_memory_note';
+export const UPDATE_MEMORY_TOOL_NAME = 'update_memory_note';
+export const DELETE_MEMORY_TOOL_NAME = 'delete_memory_note';
 export const SAVE_WORKSPACE_FILE_TOOL_NAME = 'save_workspace_file';
 
 export const MAX_ATTACHED_CHUNK_LINES = 120;
@@ -156,6 +163,52 @@ export type DeleteFileToolResult =
       ok: true;
       deleted: WorkspaceFile;
       files: WorkspaceFile[];
+      toolResultJson: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      toolResultJson: string;
+    };
+
+export type UpdateMemoryNoteToolResult =
+  | {
+      ok: true;
+      note: MemoryNote;
+      toolResultJson: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      toolResultJson: string;
+    };
+
+export type DeleteMemoryNoteToolResult =
+  | {
+      ok: true;
+      deleted: MemoryNote;
+      toolResultJson: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      toolResultJson: string;
+    };
+
+export type ListWorkspaceFilesToolResult =
+  | {
+      ok: true;
+      count: number;
+      files: Array<{
+        id: string;
+        filename: string;
+        title: string;
+        language: string;
+        lines: number;
+        sizeBytes: number;
+        lockedByUser: boolean;
+        updatedAt: number;
+      }>;
       toolResultJson: string;
     }
   | {
@@ -304,6 +357,59 @@ export const SAVE_MEMORY_TOOL_DEFINITION: ToolDefinition = {
   },
 };
 
+export const UPDATE_MEMORY_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: UPDATE_MEMORY_TOOL_NAME,
+    description:
+      'Update or pin/unpin an existing local memory note by id (from search_memory) or exact match_title.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        match_title: { type: 'string' },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        is_pinned: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+};
+
+export const DELETE_MEMORY_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: DELETE_MEMORY_TOOL_NAME,
+    description:
+      'Delete an obsolete or incorrect local memory note by id (from search_memory) or exact match_title.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        match_title: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+};
+
+export const LIST_WORKSPACE_FILES_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: LIST_WORKSPACE_FILES_TOOL_NAME,
+    description:
+      'List files stored in the persistent Files tab (with language, line count, size, and lock status).',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+};
+
 export const SAVE_WORKSPACE_FILE_TOOL_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
@@ -376,6 +482,9 @@ const TIER1_POLICY_BULLETS: Record<string, string> = {
   [READ_ATTACHED_CHUNK_TOOL_NAME]: `- \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`: Read attached, Files-tab, or generated session files in <=${MAX_ATTACHED_CHUNK_LINES}-line chunks.`,
   [SEARCH_MEMORY_TOOL_NAME]: `- \`${SEARCH_MEMORY_TOOL_NAME}\`: Search saved local memory notes.`,
   [SAVE_MEMORY_TOOL_NAME]: `- \`${SAVE_MEMORY_TOOL_NAME}\`: Save durable facts, preferences, or rules.`,
+  [UPDATE_MEMORY_TOOL_NAME]: `- \`${UPDATE_MEMORY_TOOL_NAME}\`: Update or pin/unpin an existing memory note by id or match_title.`,
+  [DELETE_MEMORY_TOOL_NAME]: `- \`${DELETE_MEMORY_TOOL_NAME}\`: Remove an outdated memory note by id or match_title.`,
+  [LIST_WORKSPACE_FILES_TOOL_NAME]: `- \`${LIST_WORKSPACE_FILES_TOOL_NAME}\`: List files stored in the persistent Files tab.`,
   [SAVE_WORKSPACE_FILE_TOOL_NAME]: `- \`${SAVE_WORKSPACE_FILE_TOOL_NAME}\`: ONLY use when the user explicitly asks to save/remember a file in the persistent Files tab—never call automatically.`,
   [DELETE_FILE_TOOL_NAME]: `- \`${DELETE_FILE_TOOL_NAME}\`: Delete a file strictly from the persistent Files tab (never disk files; asks confirmation and respects file locks).`,
 };
@@ -454,8 +563,18 @@ export function selectToolsForPromptBudget(
       options.memoryRetrievalEnabled !== false && modelContextLimit > 8192;
     return finalize([
       ...(options.hasAttachments ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION] : []),
+      ...(options.hasWorkspaceFiles || options.includeWorkspaceFileTool
+        ? [LIST_WORKSPACE_FILES_TOOL_DEFINITION]
+        : []),
       CALCULATE_TOOL_DEFINITION,
-      ...(includeMemoryTools ? [SEARCH_MEMORY_TOOL_DEFINITION, SAVE_MEMORY_TOOL_DEFINITION] : []),
+      ...(includeMemoryTools
+        ? [
+            SEARCH_MEMORY_TOOL_DEFINITION,
+            SAVE_MEMORY_TOOL_DEFINITION,
+            UPDATE_MEMORY_TOOL_DEFINITION,
+            DELETE_MEMORY_TOOL_DEFINITION,
+          ]
+        : []),
     ]);
   }
 
@@ -466,6 +585,14 @@ export function selectToolsForPromptBudget(
     }
     if (options.hasWorkspaceFiles && allowEdits) {
       base.push(DELETE_FILE_TOOL_DEFINITION);
+    }
+    if (modelContextLimit > 4096) {
+      if (options.memoryRetrievalEnabled !== false) {
+        base.push(UPDATE_MEMORY_TOOL_DEFINITION, DELETE_MEMORY_TOOL_DEFINITION);
+      }
+      if (options.hasWorkspaceFiles || options.includeWorkspaceFileTool) {
+        base.push(LIST_WORKSPACE_FILES_TOOL_DEFINITION);
+      }
     }
     return finalize(base);
   }
@@ -516,10 +643,16 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Calculating...';
     case READ_ATTACHED_CHUNK_TOOL_NAME:
       return 'Reading file...';
+    case LIST_WORKSPACE_FILES_TOOL_NAME:
+      return 'Listing Files tab...';
     case SEARCH_MEMORY_TOOL_NAME:
       return 'Searching local memory...';
     case SAVE_MEMORY_TOOL_NAME:
       return 'Saving memory note...';
+    case UPDATE_MEMORY_TOOL_NAME:
+      return 'Updating memory note...';
+    case DELETE_MEMORY_TOOL_NAME:
+      return 'Deleting memory note...';
     case SAVE_WORKSPACE_FILE_TOOL_NAME:
       return 'Saving to Files tab...';
     case 'list_files':
@@ -4149,6 +4282,194 @@ export function executeDeleteFileTool(
       id: res.deleted.id,
       filename: res.deleted.filename,
       message: `Deleted '${res.deleted.filename}' from the persistent Files tab.`,
+    }),
+  };
+}
+
+function resolveMemoryNoteTarget(
+  notes: MemoryNote[],
+  args: Record<string, unknown>,
+  toolName: string,
+): { ok: true; note: MemoryNote } | { ok: false; error: string } {
+  const id = typeof args.id === 'string' ? args.id.trim() : '';
+  const rawMatchTitle =
+    typeof args.match_title === 'string'
+      ? args.match_title.trim()
+      : typeof args.target_title === 'string'
+        ? args.target_title.trim()
+        : !id && toolName === DELETE_MEMORY_TOOL_NAME && typeof args.title === 'string'
+          ? args.title.trim()
+          : '';
+
+  if (!id && !rawMatchTitle) {
+    return {
+      ok: false,
+      error: `${toolName} requires "id" (from search_memory) or "match_title" to identify the note.`,
+    };
+  }
+
+  const activeNotes = notes.filter((n) => !n.isDisabled);
+  if (id) {
+    const byId = activeNotes.find((n) => n.id === id);
+    if (!byId) {
+      return { ok: false, error: `No active memory note found with id '${id}'.` };
+    }
+    return { ok: true, note: byId };
+  }
+
+  const matches = activeNotes.filter(
+    (n) => n.title.trim().toLowerCase() === rawMatchTitle.toLowerCase(),
+  );
+  if (matches.length === 0) {
+    return { ok: false, error: `No active memory note found matching title '${rawMatchTitle}'.` };
+  }
+  if (matches.length > 1) {
+    const ids = matches.map((n) => n.id).join(', ');
+    return {
+      ok: false,
+      error: `Multiple memory notes match '${rawMatchTitle}' (${ids}). Re-call ${toolName} with an explicit "id".`,
+    };
+  }
+  return { ok: true, note: matches[0] };
+}
+
+export function executeUpdateMemoryNoteTool(
+  rawArguments: string,
+  notes: MemoryNote[],
+  options: { nowMs?: number } = {},
+): UpdateMemoryNoteToolResult {
+  const args = parseToolArgumentsJson(rawArguments);
+  if (!args) {
+    return {
+      ok: false,
+      error: 'Invalid JSON arguments for update_memory_note.',
+      toolResultJson: JSON.stringify({
+        status: 'error',
+        error: 'Invalid JSON arguments for update_memory_note.',
+      }),
+    };
+  }
+
+  const target = resolveMemoryNoteTarget(notes, args, UPDATE_MEMORY_TOOL_NAME);
+  if (!target.ok) {
+    return {
+      ok: false,
+      error: target.error,
+      toolResultJson: JSON.stringify({ status: 'error', error: target.error }),
+    };
+  }
+
+  const hasNewTitle = typeof args.title === 'string' && args.title.trim().length > 0;
+  const hasNewContent = typeof args.content === 'string' && args.content.trim().length > 0;
+  const hasNewPin = typeof args.is_pinned === 'boolean';
+  if (!hasNewTitle && !hasNewContent && !hasNewPin) {
+    const err = 'update_memory_note requires at least one updated field: "title", "content", or "is_pinned".';
+    return {
+      ok: false,
+      error: err,
+      toolResultJson: JSON.stringify({ status: 'error', error: err }),
+    };
+  }
+
+  const updated: MemoryNote = {
+    ...target.note,
+    title: hasNewTitle ? safeTruncateChars(String(args.title).trim(), 120) : target.note.title,
+    content: hasNewContent
+      ? safeTruncateChars(String(args.content).trim(), MAX_SAVED_NOTE_CONTENT_CHARS)
+      : target.note.content,
+    isPinned: hasNewPin ? Boolean(args.is_pinned) : target.note.isPinned,
+    updatedAt: options.nowMs ?? Date.now(),
+  };
+
+  return {
+    ok: true,
+    note: updated,
+    toolResultJson: JSON.stringify({
+      status: 'ok',
+      action: 'updated',
+      id: updated.id,
+      title: updated.title,
+      isPinned: updated.isPinned,
+      message: `Updated memory note '${updated.title}' (${updated.id}).`,
+    }),
+  };
+}
+
+export function executeDeleteMemoryNoteTool(
+  rawArguments: string,
+  notes: MemoryNote[],
+): DeleteMemoryNoteToolResult {
+  const args = parseToolArgumentsJson(rawArguments);
+  if (!args) {
+    return {
+      ok: false,
+      error: 'Invalid JSON arguments for delete_memory_note.',
+      toolResultJson: JSON.stringify({
+        status: 'error',
+        error: 'Invalid JSON arguments for delete_memory_note.',
+      }),
+    };
+  }
+
+  const target = resolveMemoryNoteTarget(notes, args, DELETE_MEMORY_TOOL_NAME);
+  if (!target.ok) {
+    return {
+      ok: false,
+      error: target.error,
+      toolResultJson: JSON.stringify({ status: 'error', error: target.error }),
+    };
+  }
+
+  return {
+    ok: true,
+    deleted: target.note,
+    toolResultJson: JSON.stringify({
+      status: 'ok',
+      action: 'deleted',
+      id: target.note.id,
+      title: target.note.title,
+      message: `Deleted memory note '${target.note.title}' (${target.note.id}).`,
+    }),
+  };
+}
+
+export function executeListWorkspaceFilesTool(
+  rawArguments: string,
+  workspaceFiles: WorkspaceFile[],
+): ListWorkspaceFilesToolResult {
+  const parsed = rawArguments.trim() ? parseToolArgumentsJson(rawArguments) : {};
+  if (rawArguments.trim() && !parsed) {
+    return {
+      ok: false,
+      error: 'Invalid JSON arguments for list_workspace_files.',
+      toolResultJson: JSON.stringify({
+        status: 'error',
+        error: 'Invalid JSON arguments for list_workspace_files.',
+      }),
+    };
+  }
+  const query = typeof parsed?.query === 'string' ? parsed.query.trim() : '';
+  const sorted = filterAndSortWorkspaceFiles(workspaceFiles, query, 'updatedAt', 'desc');
+  const files = sorted.map((f) => ({
+    id: f.id,
+    filename: f.filename,
+    title: f.title,
+    language: f.language,
+    lines: countLines(f.content),
+    sizeBytes: f.sizeBytes,
+    lockedByUser: f.lockedByUser,
+    updatedAt: f.updatedAt,
+  }));
+
+  return {
+    ok: true,
+    count: files.length,
+    files,
+    toolResultJson: JSON.stringify({
+      status: 'ok',
+      query: query || undefined,
+      count: files.length,
+      files,
     }),
   };
 }
