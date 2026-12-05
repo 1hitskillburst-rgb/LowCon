@@ -143,6 +143,8 @@ import {
   buildLocalToolsPolicySection,
   buildMcpToolRegistry,
   callMcpToolApi,
+  CREATE_DIRECTORY_TOOL_NAME,
+  createProjectDirectoryApi,
   DELETE_PROJECT_FILE_TOOL_NAME,
   deleteProjectFileApi,
   EDIT_PROJECT_FILE_TOOL_NAME,
@@ -152,11 +154,15 @@ import {
   finalizeCompletedPlanSteps,
   LIST_FILES_TOOL_NAME,
   listProjectFilesApi,
+  MOVE_PROJECT_FILE_TOOL_NAME,
+  moveProjectFileApi,
   outlineProjectFileApi,
+  parseCreateDirectoryArgs,
   parseDeleteProjectFileArgs,
   parseEditProjectFileArgs,
   parseFileOutlineArgs,
   parseListFilesArgs,
+  parseMoveProjectFileArgs,
   parseReadFileLinesArgs,
   parseRunCheckArgs,
   parseSearchInFilesArgs,
@@ -4479,6 +4485,371 @@ export const App: React.FC = () => {
                   status: 'failed',
                 });
                 toolActivityLabels.push(`Failed delete_project_file: ${msg}`);
+              }
+            }
+          }
+          if (toolFailed) {
+            hadUnresolvedToolError = true;
+            const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
+            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
+            failedCallCounts.set(sig, repeatCount);
+            if (repeatCount >= 2) forceFinalTextRound = true;
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: compactToolResultForPrompt(
+              tc.function.name,
+              toolJson,
+              agentProfile.maxToolResultChars,
+            ),
+          });
+        } else if (tc.function.name === CREATE_DIRECTORY_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
+          const parsedDir = parseCreateDirectoryArgs(tc.function.arguments);
+          let toolJson = '';
+          let dirPath = '';
+          let toolFailed = false;
+          if (!folderToolsActive || !projectCfg) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'create_directory: no folder opened',
+              status: 'failed',
+            });
+            toolActivityLabels.push('Failed create_directory: no folder opened');
+          } else if (!parsedDir.ok) {
+            toolFailed = true;
+            toolJson = JSON.stringify({ status: 'error', error: parsedDir.error });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `create_directory: ${parsedDir.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed create_directory: ${parsedDir.error}`);
+          } else {
+            dirPath = parsedDir.path;
+            const moveCount = parsedDir.moveFiles.length;
+            const movePreview =
+              moveCount > 0
+                ? `Files to move into ${dirPath}:\n${parsedDir.moveFiles
+                    .map((m) => (typeof m === 'string' ? `- ${m}` : `- ${m.source} -> ${m.destination ?? ''}`))
+                    .join('\n')}`
+                : `Scoped root: ${projectCfg.rootDir}`;
+            updateAssistantMessage((m) => ({
+              ...m,
+              toolActivity: [
+                ...toolActivityLabels,
+                `Waiting for directory confirmation: ${dirPath}`,
+              ],
+              actionEntries: [
+                ...actionEntries,
+                {
+                  id: 'live_pending_action',
+                  kind: 'write',
+                  verb: 'Awaiting approval',
+                  label: dirPath,
+                  path: dirPath,
+                  status: 'running',
+                },
+              ],
+            }));
+            const decision = await requestToolApproval({
+              id: tc.id,
+              toolName: CREATE_DIRECTORY_TOOL_NAME,
+              kind: 'create_directory',
+              summary:
+                moveCount > 0
+                  ? `Confirm creating directory and moving ${moveCount} file(s)`
+                  : 'Confirm creating directory in your scoped local project folder',
+              targetLabel: dirPath,
+              ...(moveCount > 0 ? { changeSummary: `Move ${moveCount} file(s)` } : {}),
+              detailPreview: movePreview,
+            });
+            if (decision === 'cancel') {
+              cancelledDuringApproval = true;
+              break;
+            }
+            if (decision === 'deny') {
+              hadDeniedApproval = true;
+              toolJson = JSON.stringify({
+                status: 'denied',
+                path: dirPath,
+                message: 'User declined creating this directory in the local project folder.',
+              });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'denied',
+                verb: 'Denied dir',
+                label: dirPath,
+                path: dirPath,
+                status: 'denied',
+              });
+              toolActivityLabels.push(`Denied directory: ${dirPath}`);
+            } else {
+              try {
+                const res = await createProjectDirectoryApi({
+                  rootDir: projectCfg.rootDir,
+                  path: parsedDir.path,
+                  moveFiles: parsedDir.moveFiles,
+                  overwrite: parsedDir.overwrite,
+                  approved: true,
+                });
+                toolJson = JSON.stringify(res);
+                if (res.ok) {
+                  hadUnresolvedToolError = false;
+                  executedReadSignatures.clear();
+                  setAgentTreeRefreshSeq((n) => n + 1);
+                  const resPath = res.path || dirPath;
+                  const movedList = res.moved ?? [];
+                  const movedSuffix =
+                    movedList.length > 0 ? ` (+moved ${movedList.length})` : '';
+                  toolActivityLabels.push(
+                    `${res.existed ? 'Verified dir' : 'Created dir'} ${resPath}${movedSuffix}`,
+                  );
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'write',
+                    verb: res.existed ? 'Directory ready' : 'Created dir',
+                    label: `${resPath}${movedSuffix}`,
+                    path: resPath,
+                    status: 'ok',
+                  });
+                  if (movedList.length > 0) {
+                    setPreviewFile((curr) => {
+                      if (!curr?.explorerPath) return curr;
+                      const hit = movedList.find((m) => m.from === curr.explorerPath);
+                      return hit
+                        ? {
+                            ...curr,
+                            explorerPath: hit.to,
+                            file: { ...curr.file, filename: hit.to },
+                          }
+                        : curr;
+                    });
+                  }
+                  const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                    toolName: CREATE_DIRECTORY_TOOL_NAME,
+                    targetPath: resPath,
+                    ok: true,
+                  });
+                  if (reconciled !== activePlanSteps) {
+                    applyPlanStepsUpdate(reconciled);
+                  }
+                  logger.info(
+                    'files',
+                    `Tool create_directory ${res.action} ${resPath}${movedSuffix}`,
+                  );
+                } else {
+                  toolFailed = true;
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'error',
+                    verb: 'Failed',
+                    label: `create_directory: ${res.error ?? 'error'}`,
+                    path: dirPath,
+                    status: 'failed',
+                  });
+                  toolActivityLabels.push(`Failed create_directory: ${res.error ?? 'error'}`);
+                }
+              } catch (err) {
+                toolFailed = true;
+                const msg = err instanceof Error ? err.message : String(err);
+                toolJson = JSON.stringify({ status: 'error', error: msg });
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `create_directory: ${msg}`,
+                  path: dirPath,
+                  status: 'failed',
+                });
+                toolActivityLabels.push(`Failed create_directory: ${msg}`);
+              }
+            }
+          }
+          if (toolFailed) {
+            hadUnresolvedToolError = true;
+            const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
+            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
+            failedCallCounts.set(sig, repeatCount);
+            if (repeatCount >= 2) forceFinalTextRound = true;
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: compactToolResultForPrompt(
+              tc.function.name,
+              toolJson,
+              agentProfile.maxToolResultChars,
+            ),
+          });
+        } else if (tc.function.name === MOVE_PROJECT_FILE_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
+          const parsedMove = parseMoveProjectFileArgs(tc.function.arguments);
+          let toolJson = '';
+          let moveLabel = '';
+          let toolFailed = false;
+          if (!folderToolsActive || !projectCfg) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'move_project_file: no folder opened',
+              status: 'failed',
+            });
+            toolActivityLabels.push('Failed move_project_file: no folder opened');
+          } else if (!parsedMove.ok) {
+            toolFailed = true;
+            toolJson = JSON.stringify({ status: 'error', error: parsedMove.error });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `move_project_file: ${parsedMove.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed move_project_file: ${parsedMove.error}`);
+          } else {
+            moveLabel = `${parsedMove.source} -> ${parsedMove.destination}`;
+            updateAssistantMessage((m) => ({
+              ...m,
+              toolActivity: [
+                ...toolActivityLabels,
+                `Waiting for move confirmation: ${moveLabel}`,
+              ],
+              actionEntries: [
+                ...actionEntries,
+                {
+                  id: 'live_pending_action',
+                  kind: 'edit',
+                  verb: 'Awaiting approval',
+                  label: moveLabel,
+                  path: parsedMove.destination,
+                  status: 'running',
+                },
+              ],
+            }));
+            const decision = await requestToolApproval({
+              id: tc.id,
+              toolName: MOVE_PROJECT_FILE_TOOL_NAME,
+              kind: 'move_project_file',
+              summary: 'Confirm moving file inside your scoped local project folder',
+              targetLabel: moveLabel,
+              detailPreview: `Scoped root: ${projectCfg.rootDir}`,
+            });
+            if (decision === 'cancel') {
+              cancelledDuringApproval = true;
+              break;
+            }
+            if (decision === 'deny') {
+              hadDeniedApproval = true;
+              toolJson = JSON.stringify({
+                status: 'denied',
+                source: parsedMove.source,
+                destination: parsedMove.destination,
+                message: 'User declined moving this file in the local project folder.',
+              });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'denied',
+                verb: 'Denied move',
+                label: moveLabel,
+                status: 'denied',
+              });
+              toolActivityLabels.push(`Denied move: ${moveLabel}`);
+            } else {
+              try {
+                const res = await moveProjectFileApi({
+                  rootDir: projectCfg.rootDir,
+                  source: parsedMove.source,
+                  destination: parsedMove.destination,
+                  overwrite: parsedMove.overwrite,
+                  approved: true,
+                });
+                toolJson = JSON.stringify(res);
+                if (res.ok) {
+                  hadUnresolvedToolError = false;
+                  executedReadSignatures.clear();
+                  setAgentTreeRefreshSeq((n) => n + 1);
+                  const finalSrc = res.source || parsedMove.source;
+                  const finalDest = res.destination || parsedMove.destination;
+                  toolActivityLabels.push(`Moved ${finalSrc} -> ${finalDest}`);
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'edit',
+                    verb: 'Moved',
+                    label: `${finalSrc} -> ${finalDest}`,
+                    path: finalDest,
+                    ext: getFileExtMeta(finalDest)?.tag,
+                    status: 'ok',
+                  });
+                  setPreviewFile((curr) =>
+                    curr && curr.explorerPath === finalSrc
+                      ? {
+                          ...curr,
+                          explorerPath: finalDest,
+                          file: { ...curr.file, filename: finalDest },
+                        }
+                      : curr,
+                  );
+                  const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                    toolName: MOVE_PROJECT_FILE_TOOL_NAME,
+                    targetPath: finalDest,
+                    ok: true,
+                  });
+                  if (reconciled !== activePlanSteps) {
+                    applyPlanStepsUpdate(reconciled);
+                  }
+                  logger.info('files', `Tool move_project_file moved ${finalSrc} -> ${finalDest}`);
+                } else {
+                  toolFailed = true;
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'error',
+                    verb: 'Failed',
+                    label: `move_project_file: ${res.error ?? 'error'}`,
+                    status: 'failed',
+                  });
+                  toolActivityLabels.push(`Failed move_project_file: ${res.error ?? 'error'}`);
+                }
+              } catch (err) {
+                toolFailed = true;
+                const msg = err instanceof Error ? err.message : String(err);
+                toolJson = JSON.stringify({ status: 'error', error: msg });
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `move_project_file: ${msg}`,
+                  status: 'failed',
+                });
+                toolActivityLabels.push(`Failed move_project_file: ${msg}`);
               }
             }
           }

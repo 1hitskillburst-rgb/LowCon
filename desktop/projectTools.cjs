@@ -1199,6 +1199,405 @@ function deleteProjectFile({ rootDir, filePath, approved }) {
   };
 }
 
+function validateScopedCandidateUnderRoot(realRoot, rawInput) {
+  const input = typeof rawInput === 'string' ? rawInput.trim() : '';
+  if (!input || input === '.' || input === './' || input === '/' || input === '\\') {
+    return {
+      ok: false,
+      error: 'A relative non-root path inside the project folder is required.',
+    };
+  }
+  if (input.includes('\0')) {
+    return { ok: false, error: 'Path contains invalid null byte.' };
+  }
+  if (input.split(/[\\/]/).includes('..')) {
+    return {
+      ok: false,
+      error: `Access denied: '${input}' escapes the configured project folder boundary.`,
+    };
+  }
+  const targetCheck = resolveScopedPath(realRoot, input, { forWrite: true });
+  if (!targetCheck.ok) return targetCheck;
+  if (targetCheck.targetPath === realRoot || targetCheck.relPath === '.') {
+    return { ok: false, error: 'Access denied: cannot target the project root directory.' };
+  }
+  if (isProtectedGitPath(targetCheck.relPath)) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to modify protected '.git' path '${targetCheck.relPath}'.`,
+    };
+  }
+  return targetCheck;
+}
+
+function moveSinglePathSafe(srcPath, destPath) {
+  try {
+    fs.renameSync(srcPath, destPath);
+  } catch (err) {
+    if (err && err.code === 'EXDEV') {
+      const stat = fs.lstatSync(srcPath);
+      if (stat.isFile()) {
+        fs.copyFileSync(srcPath, destPath);
+        fs.unlinkSync(srcPath);
+        return;
+      }
+    }
+    throw err;
+  }
+}
+
+function createProjectDirectory({ rootDir, dirPath, moveFiles = [], overwrite = false, approved }) {
+  if (approved !== true) {
+    return {
+      ok: false,
+      error: 'Explicit user Allow confirmation is required before creating directories or moving files.',
+    };
+  }
+
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const input = typeof dirPath === 'string' ? dirPath.trim() : '';
+  if (!input || input === '.' || input === './' || input === '/' || input === '\\') {
+    return { ok: false, error: 'create_directory requires a non-empty relative directory "path".' };
+  }
+  if (input.includes('\0')) {
+    return { ok: false, error: 'Directory path contains invalid null byte.' };
+  }
+  if (input.split(/[\\/]/).includes('..')) {
+    return {
+      ok: false,
+      error: `Access denied: '${input}' escapes the configured project folder boundary.`,
+    };
+  }
+
+  const isWindowsDrive = /^[a-zA-Z]:[\\/]/.test(input);
+  const sensitiveAbsPrefix =
+    /^\/(?:etc|proc|sys|dev|var|usr|bin|sbin|root|home|Users|tmp|Windows|Program Files)(?:\/|$)/i;
+  let candidate;
+  if (path.isAbsolute(input)) {
+    const directAbs = path.resolve(input);
+    if (isInsideRoot(rootCheck.root, directAbs)) {
+      candidate = directAbs;
+    } else if (!isWindowsDrive && !sensitiveAbsPrefix.test(normalizeSlashes(input))) {
+      candidate = path.resolve(rootCheck.root, input.replace(/^[/\\]+/, ''));
+    } else {
+      candidate = directAbs;
+    }
+  } else {
+    candidate = path.resolve(rootCheck.root, input);
+  }
+
+  if (!isInsideRoot(rootCheck.root, candidate) || candidate === rootCheck.root) {
+    return {
+      ok: false,
+      error: `Access denied: '${input}' escapes the configured project folder boundary.`,
+    };
+  }
+
+  const relDir = normalizeSlashes(path.relative(rootCheck.root, candidate));
+  if (isProtectedGitPath(relDir)) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to create or modify protected '.git' path '${relDir}'.`,
+    };
+  }
+
+  let existed = false;
+  if (fs.existsSync(candidate)) {
+    let lstat;
+    let realTarget;
+    try {
+      lstat = fs.lstatSync(candidate);
+      realTarget = fs.realpathSync(candidate);
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Cannot inspect '${relDir}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (!isInsideRoot(rootCheck.root, realTarget) || lstat.isSymbolicLink()) {
+      return {
+        ok: false,
+        error: `Access denied: '${relDir}' resolves outside the project folder.`,
+      };
+    }
+    if (!lstat.isDirectory()) {
+      return {
+        ok: false,
+        error: `Cannot create directory '${relDir}': a file already exists at that path.`,
+      };
+    }
+    existed = true;
+  } else {
+    let probe = path.dirname(candidate);
+    while (!fs.existsSync(probe)) {
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    if (!fs.existsSync(probe)) {
+      return { ok: false, error: `Parent directory cannot be resolved for '${relDir}'.` };
+    }
+    const realAncestor = fs.realpathSync(probe);
+    if (!isInsideRoot(rootCheck.root, realAncestor)) {
+      return {
+        ok: false,
+        error: `Access denied: ancestor directory for '${relDir}' resolves outside the project folder.`,
+      };
+    }
+  }
+
+  // Pre-validate all requested file moves BEFORE touching disk
+  const plannedMoves = [];
+  const seenDestLower = new Set();
+  if (Array.isArray(moveFiles) && moveFiles.length > 0) {
+    for (const rawItem of moveFiles) {
+      const srcInput =
+        typeof rawItem === 'string'
+          ? rawItem.trim()
+          : rawItem && typeof rawItem === 'object' && typeof rawItem.source === 'string'
+            ? rawItem.source.trim()
+            : '';
+      if (!srcInput) {
+        return { ok: false, error: 'Each item in move_files must be a non-empty file path.' };
+      }
+      const srcCheck = resolveScopedPath(rootCheck.root, srcInput, { forWrite: false });
+      if (!srcCheck.ok) return srcCheck;
+      if (isProtectedGitPath(srcCheck.relPath)) {
+        return {
+          ok: false,
+          error: `Access denied: refusing to move protected '.git' file '${srcCheck.relPath}'.`,
+        };
+      }
+      const srcStat = fs.lstatSync(srcCheck.targetPath);
+      if (!srcStat.isFile() || srcStat.isSymbolicLink()) {
+        return {
+          ok: false,
+          error: `Cannot move '${srcCheck.relPath}': only regular files inside the project folder can be moved into a directory.`,
+        };
+      }
+
+      const explicitDestName =
+        rawItem && typeof rawItem === 'object' && typeof rawItem.destination === 'string'
+          ? rawItem.destination.trim()
+          : '';
+      const destFilename = explicitDestName
+        ? path.basename(explicitDestName)
+        : path.basename(srcCheck.targetPath);
+      if (!destFilename || destFilename === '.' || destFilename === '..') {
+        return { ok: false, error: `Invalid destination filename for '${srcCheck.relPath}'.` };
+      }
+      const destAbs = path.resolve(candidate, destFilename);
+      if (!isInsideRoot(candidate, destAbs) || !isInsideRoot(rootCheck.root, destAbs)) {
+        return {
+          ok: false,
+          error: `Access denied: destination '${destFilename}' escapes target directory '${relDir}'.`,
+        };
+      }
+      const destRel = normalizeSlashes(path.relative(rootCheck.root, destAbs));
+      if (seenDestLower.has(destRel.toLowerCase())) {
+        return {
+          ok: false,
+          error: `Multiple files in move_files target the same destination '${destRel}'.`,
+        };
+      }
+      seenDestLower.add(destRel.toLowerCase());
+
+      if (
+        fs.existsSync(destAbs) &&
+        path.resolve(destAbs) !== path.resolve(srcCheck.targetPath) &&
+        overwrite !== true
+      ) {
+        return {
+          ok: false,
+          error: `Cannot move '${srcCheck.relPath}' to '${destRel}': destination already exists.`,
+        };
+      }
+      plannedMoves.push({
+        sourceAbs: srcCheck.targetPath,
+        sourceRel: srcCheck.relPath,
+        destAbs,
+        destRel,
+      });
+    }
+  }
+
+  try {
+    if (!existed) {
+      fs.mkdirSync(candidate, { recursive: true });
+    }
+    const realCreated = fs.realpathSync(candidate);
+    if (!isInsideRoot(rootCheck.root, realCreated)) {
+      return {
+        ok: false,
+        error: `Access denied: created directory '${relDir}' resolves outside the project folder.`,
+      };
+    }
+
+    const moved = [];
+    for (const item of plannedMoves) {
+      if (path.resolve(item.sourceAbs) !== path.resolve(item.destAbs)) {
+        moveSinglePathSafe(item.sourceAbs, item.destAbs);
+      }
+      moved.push({ from: item.sourceRel, to: item.destRel });
+    }
+
+    return {
+      ok: true,
+      path: relDir,
+      action: existed ? 'existed' : 'created',
+      existed,
+      moved,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Failed in create_directory '${relDir}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+function moveProjectFile({ rootDir, sourcePath, destinationPath, overwrite = false, approved }) {
+  if (approved !== true) {
+    return {
+      ok: false,
+      error: 'Explicit user Allow confirmation is required before moving local project files.',
+    };
+  }
+
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const srcCheck = resolveScopedPath(rootCheck.root, sourcePath, { forWrite: false });
+  if (!srcCheck.ok) return srcCheck;
+  if (srcCheck.targetPath === rootCheck.root || srcCheck.relPath === '.') {
+    return { ok: false, error: 'Access denied: cannot move the project root directory itself.' };
+  }
+  if (isProtectedGitPath(srcCheck.relPath)) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to move protected '.git' path '${srcCheck.relPath}'.`,
+    };
+  }
+
+  const srcLstat = fs.lstatSync(srcCheck.targetPath);
+  if (srcLstat.isSymbolicLink()) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to move symbolic link '${srcCheck.relPath}'.`,
+    };
+  }
+  if (!srcLstat.isFile() && !srcLstat.isDirectory()) {
+    return { ok: false, error: `Cannot move '${srcCheck.relPath}': unsupported file type.` };
+  }
+
+  const rawDest = typeof destinationPath === 'string' ? destinationPath.trim() : '';
+  if (!rawDest || rawDest.includes('\0')) {
+    return { ok: false, error: 'move_project_file requires a non-empty "destination" path.' };
+  }
+  if (rawDest.split(/[\\/]/).includes('..')) {
+    return {
+      ok: false,
+      error: `Access denied: '${rawDest}' escapes the configured project folder boundary.`,
+    };
+  }
+
+  // Allow "." or "/" as destination root folder when moving a nested file back to project root
+  const destIsRootFolder = rawDest === '.' || rawDest === './' || rawDest === '/' || rawDest === '\\';
+  let destAbs;
+  if (destIsRootFolder) {
+    destAbs = path.join(rootCheck.root, path.basename(srcCheck.targetPath));
+  } else {
+    const destEndsWithSlash = /[\\/]$/.test(rawDest);
+    const destCheck = resolveScopedPath(rootCheck.root, rawDest, { forWrite: false });
+    if (destCheck.ok && fs.existsSync(destCheck.targetPath) && fs.statSync(destCheck.targetPath).isDirectory()) {
+      destAbs = path.join(destCheck.targetPath, path.basename(srcCheck.targetPath));
+    } else {
+      const writeDest = validateScopedCandidateUnderRoot(rootCheck.root, rawDest);
+      if (!writeDest.ok) return writeDest;
+      destAbs = destEndsWithSlash
+        ? path.join(writeDest.targetPath, path.basename(srcCheck.targetPath))
+        : writeDest.targetPath;
+    }
+  }
+
+  if (!isInsideRoot(rootCheck.root, destAbs) || destAbs === rootCheck.root) {
+    return {
+      ok: false,
+      error: `Access denied: destination '${rawDest}' escapes the configured project folder boundary.`,
+    };
+  }
+  const destRel = normalizeSlashes(path.relative(rootCheck.root, destAbs));
+  if (isProtectedGitPath(destRel)) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to move into protected '.git' path '${destRel}'.`,
+    };
+  }
+
+  // Prevent moving a directory into itself or one of its own subdirectories
+  if (srcLstat.isDirectory()) {
+    const relFromSrc = path.relative(srcCheck.targetPath, destAbs);
+    if (relFromSrc === '' || (!relFromSrc.startsWith('..') && !path.isAbsolute(relFromSrc))) {
+      return {
+        ok: false,
+        error: `Cannot move directory '${srcCheck.relPath}' inside itself ('${destRel}').`,
+      };
+    }
+  }
+
+  const isCaseOnlyRename =
+    srcCheck.targetPath.toLowerCase() === destAbs.toLowerCase() && srcCheck.targetPath !== destAbs;
+  if (fs.existsSync(destAbs) && !isCaseOnlyRename) {
+    if (path.resolve(srcCheck.targetPath) === path.resolve(destAbs)) {
+      return {
+        ok: true,
+        source: srcCheck.relPath,
+        destination: destRel,
+        action: 'unchanged',
+      };
+    }
+    if (overwrite !== true) {
+      return {
+        ok: false,
+        error: `Cannot move '${srcCheck.relPath}' to '${destRel}': destination already exists.`,
+      };
+    }
+    const destStat = fs.lstatSync(destAbs);
+    if (destStat.isDirectory() || destStat.isSymbolicLink()) {
+      return {
+        ok: false,
+        error: `Cannot overwrite directory or symlink at '${destRel}'.`,
+      };
+    }
+  }
+
+  try {
+    fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+    const realDestParent = fs.realpathSync(path.dirname(destAbs));
+    if (!isInsideRoot(rootCheck.root, realDestParent)) {
+      return {
+        ok: false,
+        error: `Access denied: destination parent for '${destRel}' resolves outside the project folder.`,
+      };
+    }
+    moveSinglePathSafe(srcCheck.targetPath, destAbs);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Failed to move '${srcCheck.relPath}' to '${destRel}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  return {
+    ok: true,
+    source: srcCheck.relPath,
+    destination: destRel,
+    action: 'moved',
+  };
+}
+
 function truncateCheckOutput(rawText, maxChars = MAX_CHECK_RETURN_CHARS) {
   const normalized = String(rawText || '').replace(/\r\n/g, '\n').trim();
   if (!normalized) return { text: '', truncated: false };
@@ -1899,6 +2298,8 @@ module.exports = {
   writeProjectFile,
   editProjectFile,
   deleteProjectFile,
+  createProjectDirectory,
+  moveProjectFile,
   previewProjectFileDiff,
   computeSimpleUnifiedDiff,
   classifyCheckCommand,

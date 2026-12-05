@@ -44,6 +44,20 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     filePath: string;
     approved: boolean;
   }) => Record<string, unknown>;
+  createProjectDirectory: (params: {
+    rootDir: string;
+    dirPath: string;
+    moveFiles?: Array<string | { source: string; destination?: string }>;
+    overwrite?: boolean;
+    approved: boolean;
+  }) => Record<string, unknown>;
+  moveProjectFile: (params: {
+    rootDir: string;
+    sourcePath: string;
+    destinationPath: string;
+    overwrite?: boolean;
+    approved: boolean;
+  }) => Record<string, unknown>;
   editProjectFile: (params: {
     rootDir: string;
     filePath: string;
@@ -279,6 +293,54 @@ export function createProjectToolsRouter(): Router {
     const result = projectTools.deleteProjectFile({
       rootDir: body.rootDir,
       filePath: body.path,
+      approved: body.approved === true,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/create-directory', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.path !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and path strings are required.' });
+      return;
+    }
+    const result = projectTools.createProjectDirectory({
+      rootDir: body.rootDir,
+      dirPath: body.path,
+      moveFiles: Array.isArray(body.moveFiles) ? body.moveFiles : undefined,
+      overwrite: body.overwrite === true,
+      approved: body.approved === true,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/move-file', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (
+      !body ||
+      typeof body.rootDir !== 'string' ||
+      typeof body.source !== 'string' ||
+      typeof body.destination !== 'string'
+    ) {
+      res.status(400).json({
+        ok: false,
+        error: 'rootDir, source, and destination strings are required.',
+      });
+      return;
+    }
+    const result = projectTools.moveProjectFile({
+      rootDir: body.rootDir,
+      sourcePath: body.source,
+      destinationPath: body.destination,
+      overwrite: body.overwrite === true,
       approved: body.approved === true,
     });
     if (!result.ok) {

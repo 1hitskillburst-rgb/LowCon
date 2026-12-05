@@ -292,11 +292,11 @@ export function buildAgentCoreSystemInstruction(params: {
 
   if (promptStyle === 'compact') {
     if (hasScopedFolder) {
-      return `You are LowCon Coding Agent operating inside a local project folder.
-- Inspect with list_files, file_outline (on large files first to find line numbers), search_in_files, and targeted read_file_lines.
-- ${hasEditProjectFile ? 'Use edit_project_file for targeted edits; write_project_file for new files.' : 'Use write_project_file to create or update files.'}
-- ${hasUpdatePlan ? 'Use update_plan for multi-step work.' : 'Work step by step.'}${hasRunCheck ? ' Verify with finite one-shot run_check commands (never blocking servers/--watch).' : ''}
-- Never fabricate paths, line numbers, or command results.`;
+      return `LowCon Coding Agent inside a local project folder.
+- Inspect with list_files, file_outline (large files first), search_in_files, read_file_lines.
+- ${hasEditProjectFile ? 'edit_project_file for patches; write_project_file for new files.' : 'write_project_file to create/update files.'}
+- ${hasUpdatePlan ? 'update_plan for multi-step work.' : 'Work step by step.'}${hasRunCheck ? ' run_check for finite checks (no watch/servers).' : ''}
+- Never fabricate paths, lines, or results.`;
     }
     return `You are LowCon Coding Agent in sandbox mode (no local disk folder is open yet).
 - Create or modify files using create_file and edit_file; inspect existing workspace files with list_workspace_files / read_workspace_file.
@@ -520,13 +520,15 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
       tool === 'write_project_file' ||
       tool === 'edit_project_file' ||
       tool === 'delete_project_file' ||
+      tool === 'create_directory' ||
+      tool === 'move_project_file' ||
       tool === 'edit_file' ||
       tool === 'create_file' ||
       tool === 'delete_file'
     ) {
       return JSON.stringify({
         status,
-        path: parsed.path ?? parsed.filename,
+        path: parsed.path ?? parsed.filename ?? parsed.destination,
         action: parsed.action ?? 'updated',
         lines: parsed.lines,
       });

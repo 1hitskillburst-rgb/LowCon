@@ -536,6 +536,10 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Preparing surgical file edit...';
     case 'delete_project_file':
       return 'Waiting for delete confirmation...';
+    case 'create_directory':
+      return 'Waiting for directory confirmation...';
+    case 'move_project_file':
+      return 'Waiting for move confirmation...';
     case 'run_check':
       return 'Waiting for check approval...';
     case 'update_plan':
@@ -1771,7 +1775,7 @@ export function executeCalculateTool(rawArguments: string): CalculateToolResult 
   }
 
   if (rawModeStr === 'stats') {
-    let nums: number[] = [];
+    const nums: number[] = [];
     if (Array.isArray(args.values)) {
       for (const item of args.values) {
         if (typeof item === 'number' && Number.isFinite(item)) {

@@ -19,6 +19,8 @@ export const SEARCH_IN_FILES_TOOL_NAME = 'search_in_files';
 export const WRITE_PROJECT_FILE_TOOL_NAME = 'write_project_file';
 export const EDIT_PROJECT_FILE_TOOL_NAME = 'edit_project_file';
 export const DELETE_PROJECT_FILE_TOOL_NAME = 'delete_project_file';
+export const CREATE_DIRECTORY_TOOL_NAME = 'create_directory';
+export const MOVE_PROJECT_FILE_TOOL_NAME = 'move_project_file';
 export const RUN_CHECK_TOOL_NAME = 'run_check';
 export const UPDATE_PLAN_TOOL_NAME = 'update_plan';
 
@@ -30,6 +32,8 @@ export const SCOPED_FOLDER_TOOL_NAMES = new Set([
   WRITE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
   DELETE_PROJECT_FILE_TOOL_NAME,
+  CREATE_DIRECTORY_TOOL_NAME,
+  MOVE_PROJECT_FILE_TOOL_NAME,
 ]);
 
 export const LIST_FILES_TOOL_DEFINITION: ToolDefinition = {
@@ -173,6 +177,47 @@ export const DELETE_PROJECT_FILE_TOOL_DEFINITION: ToolDefinition = {
         path: { type: 'string' },
       },
       required: ['path'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export const CREATE_DIRECTORY_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: CREATE_DIRECTORY_TOOL_NAME,
+    description:
+      'Create a directory (including nested parents) strictly inside the scoped local project folder, and optionally move existing project files into it in one step (`move_files`). Requires user Allow confirmation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        move_files: {
+          type: 'array',
+          items: { type: 'string' },
+        },
+        overwrite: { type: 'boolean' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export const MOVE_PROJECT_FILE_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: MOVE_PROJECT_FILE_TOOL_NAME,
+    description:
+      'Move or rename a file or folder strictly inside the scoped local project folder (creates destination parent directories automatically if needed). Requires user Allow confirmation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        source: { type: 'string' },
+        destination: { type: 'string' },
+        overwrite: { type: 'boolean' },
+      },
+      required: ['source', 'destination'],
       additionalProperties: false,
     },
   },
@@ -327,17 +372,17 @@ function stripSchemaDescriptions(schema: unknown): unknown {
 
 function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefinition {
   const shortDescriptions: Record<string, string> = {
-    [LIST_FILES_TOOL_NAME]: 'List files.',
-    [FILE_OUTLINE_TOOL_NAME]: 'File outline.',
-    [READ_FILE_LINES_TOOL_NAME]: 'Read lines.',
-    [SEARCH_IN_FILES_TOOL_NAME]: 'Search files.',
-    [WRITE_PROJECT_FILE_TOOL_NAME]: 'Write file.',
-    [EDIT_PROJECT_FILE_TOOL_NAME]: micro
-      ? 'Edit file.'
-      : 'Edit file (old_text/new_text or lines).',
-    [DELETE_PROJECT_FILE_TOOL_NAME]: 'Delete file.',
-    [RUN_CHECK_TOOL_NAME]: 'Run check/test.',
-    [UPDATE_PLAN_TOOL_NAME]: 'Update plan.',
+    [LIST_FILES_TOOL_NAME]: 'Ls',
+    [FILE_OUTLINE_TOOL_NAME]: 'Outline',
+    [READ_FILE_LINES_TOOL_NAME]: 'Read',
+    [SEARCH_IN_FILES_TOOL_NAME]: 'Find',
+    [WRITE_PROJECT_FILE_TOOL_NAME]: 'Write',
+    [EDIT_PROJECT_FILE_TOOL_NAME]: micro ? 'Edit' : 'Edit',
+    [DELETE_PROJECT_FILE_TOOL_NAME]: 'Del',
+    [CREATE_DIRECTORY_TOOL_NAME]: 'Mkdir',
+    [MOVE_PROJECT_FILE_TOOL_NAME]: 'Move',
+    [RUN_CHECK_TOOL_NAME]: 'Check',
+    [UPDATE_PLAN_TOOL_NAME]: 'Plan',
   };
   const compactDesc =
     shortDescriptions[def.function.name] ??
@@ -358,6 +403,15 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
         new_text: { type: 'string' },
       },
       required: ['path', 'old_text', 'new_text'],
+    };
+  } else if (def.function.name === WRITE_PROJECT_FILE_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        content: { type: 'string' },
+      },
+      required: ['path', 'content'],
     };
   } else if (def.function.name === LIST_FILES_TOOL_NAME) {
     compactParams = {
@@ -393,6 +447,24 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
       },
       required: ['query'],
     };
+  } else if (def.function.name === CREATE_DIRECTORY_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        move_files: { type: 'array' },
+      },
+      required: ['path'],
+    };
+  } else if (def.function.name === MOVE_PROJECT_FILE_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        source: { type: 'string' },
+        destination: { type: 'string' },
+      },
+      required: ['source', 'destination'],
+    };
   } else if (def.function.name === RUN_CHECK_TOOL_NAME) {
     compactParams = {
       type: 'object',
@@ -411,10 +483,7 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
             type: 'object',
             properties: {
               title: { type: 'string' },
-              status: {
-                type: 'string',
-                enum: ['pending', 'in_progress', 'done', 'failed', 'skipped'],
-              },
+              status: { type: 'string' },
             },
             required: ['title', 'status'],
           },
@@ -456,6 +525,7 @@ export function selectOptInLocalAndMcpTools(
   const isMicro = profile ? profile.contextTier === 'micro' : ctxLimit !== undefined && ctxLimit < 2048;
   const includeWriteProjectFile = ctxLimit === undefined || ctxLimit >= 1536;
   const includeDeleteProjectFile = ctxLimit === undefined || ctxLimit >= 4096;
+  const includeDirectoryTools = ctxLimit === undefined || ctxLimit >= 4096;
   const includeOutline = ctxLimit === undefined || ctxLimit >= 2048;
   const includeSearch = profile ? profile.includeSearchTool : ctxLimit === undefined || ctxLimit >= 1536;
   const includeUpdatePlan = profile ? profile.includeUpdatePlan : ctxLimit === undefined || ctxLimit >= 3072;
@@ -484,6 +554,10 @@ export function selectOptInLocalAndMcpTools(
     definitions.push(EDIT_PROJECT_FILE_TOOL_DEFINITION);
     if (includeWriteProjectFile) {
       definitions.push(WRITE_PROJECT_FILE_TOOL_DEFINITION);
+    }
+    if (includeDirectoryTools) {
+      definitions.push(CREATE_DIRECTORY_TOOL_DEFINITION);
+      definitions.push(MOVE_PROJECT_FILE_TOOL_DEFINITION);
     }
     if (includeDeleteProjectFile) {
       definitions.push(DELETE_PROJECT_FILE_TOOL_DEFINITION);
@@ -565,7 +639,7 @@ export function buildLocalToolsPolicySection(
   if (hasUpdatePlan) {
     sections.push(
       compact
-        ? `[Plan] Use update_plan to track steps.`
+        ? `[Plan] update_plan tracks steps.`
         : `[Agent Execution Plan]
 - \`update_plan\`: Track your visible task checklist (\`pending\`, \`in_progress\`, \`done\`, \`failed\`, \`skipped\`). For multi-step work, set an initial 3-6 step plan first, keep the active step \`in_progress\`, and mark steps \`done\` as they finish so your current step remains anchored.`,
     );
@@ -580,6 +654,7 @@ Root folder: ${projectTools.rootDir.trim()}
 - \`list_files\`, \`file_outline\`, \`read_file_lines\`, \`search_in_files\`: Inspect files strictly inside this project folder (call \`file_outline\` first on large files to locate exact line numbers).
 - \`edit_project_file\`: Make targeted surgical edits to existing files (preferred over full rewrites; asks user confirmation with diff preview).
 - \`write_project_file\`: Create a new file or overwrite an entire file in this folder (always asks the user for per-write confirmation).
+- \`create_directory\` / \`move_project_file\`: Create directories (and optionally move files into them) or move/rename files strictly inside this project folder.
 - \`delete_project_file\`: Delete a single regular file strictly inside this project folder (always asks confirmation).`,
     );
   }
@@ -587,7 +662,7 @@ Root folder: ${projectTools.rootDir.trim()}
   if (hasRunCheck) {
     sections.push(
       compact
-        ? `[Checks] Use run_check for finite one-shot tests/builds only (never blocking servers or --watch).`
+        ? `[Checks] run_check: finite one-shot tests/builds only.`
         : `[Command / Test Runner]
 - \`run_check\`: Propose a finite, one-shot compiler, build, or test command (waits for user Allow confirmation unless auto-approved). Always prefer commands that exit automatically (e.g. \`pytest\`, \`python -c "from app import app; ..."\`, \`node --test\`, \`npm test\`, \`npm run build\`) instead of blocking dev servers or \`--watch\` modes.`,
     );
@@ -1150,6 +1225,106 @@ export function parseDeleteProjectFileArgs(rawArgs: string):
   return { ok: true, path: rawPath };
 }
 
+export function parseCreateDirectoryArgs(rawArgs: string):
+  | {
+      ok: true;
+      path: string;
+      moveFiles: Array<string | { source: string; destination?: string }>;
+      overwrite: boolean;
+    }
+  | { ok: false; error: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid JSON arguments for create_directory.' };
+  }
+  const rawPath = pickFirstString(parsed, [
+    'path',
+    'dir',
+    'directory',
+    'folder',
+    'dir_path',
+    'name',
+    'target',
+  ]);
+  if (!rawPath) {
+    return { ok: false, error: 'create_directory requires a non-empty "path" string.' };
+  }
+
+  let rawMove = parsed.move_files ?? parsed.moveFiles ?? parsed.files ?? parsed.move;
+  if (typeof rawMove === 'string' && rawMove.trim()) {
+    const rawMoveStr = rawMove.trim();
+    try {
+      const maybeArr = JSON.parse(rawMoveStr) as unknown;
+      rawMove = Array.isArray(maybeArr) ? maybeArr : [rawMoveStr];
+    } catch {
+      rawMove = [rawMoveStr];
+    }
+  }
+
+  const moveFiles: Array<string | { source: string; destination?: string }> = [];
+  if (Array.isArray(rawMove)) {
+    for (const item of rawMove.slice(0, 50)) {
+      if (typeof item === 'string' && item.trim()) {
+        moveFiles.push(item.trim());
+      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const obj = item as Record<string, unknown>;
+        const src = pickFirstString(obj, ['source', 'src', 'from', 'path', 'file']);
+        if (src) {
+          const dest = pickFirstString(obj, ['destination', 'dest', 'to', 'name']);
+          moveFiles.push(dest ? { source: src, destination: dest } : { source: src });
+        }
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    path: rawPath,
+    moveFiles,
+    overwrite: parsed.overwrite === true,
+  };
+}
+
+export function parseMoveProjectFileArgs(rawArgs: string):
+  | { ok: true; source: string; destination: string; overwrite: boolean }
+  | { ok: false; error: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid JSON arguments for move_project_file.' };
+  }
+  const source = pickFirstString(parsed, [
+    'source',
+    'src',
+    'from',
+    'old_path',
+    'oldPath',
+    'path',
+    'file',
+  ]);
+  const destination = pickFirstString(parsed, [
+    'destination',
+    'dest',
+    'to',
+    'target',
+    'new_path',
+    'newPath',
+    'dir',
+    'directory',
+  ]);
+  if (!source) {
+    return { ok: false, error: 'move_project_file requires a non-empty "source" string.' };
+  }
+  if (!destination) {
+    return { ok: false, error: 'move_project_file requires a non-empty "destination" string.' };
+  }
+  return {
+    ok: true,
+    source,
+    destination,
+    overwrite: parsed.overwrite === true,
+  };
+}
+
 export function parseRunCheckArgs(rawArgs: string):
   | { ok: true; command: string; timeoutMs?: number }
   | { ok: false; error: string } {
@@ -1308,6 +1483,39 @@ export async function deleteProjectFileApi(params: {
     sizeBytes?: number;
     error?: string;
   }>('/api/project/delete-file', params);
+}
+
+export async function createProjectDirectoryApi(params: {
+  rootDir: string;
+  path: string;
+  moveFiles?: Array<string | { source: string; destination?: string }>;
+  overwrite?: boolean;
+  approved: boolean;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    path?: string;
+    action?: 'created' | 'existed';
+    existed?: boolean;
+    moved?: Array<{ from: string; to: string }>;
+    error?: string;
+  }>('/api/project/create-directory', params);
+}
+
+export async function moveProjectFileApi(params: {
+  rootDir: string;
+  source: string;
+  destination: string;
+  overwrite?: boolean;
+  approved: boolean;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    source?: string;
+    destination?: string;
+    action?: 'moved' | 'unchanged';
+    error?: string;
+  }>('/api/project/move-file', params);
 }
 
 export async function editProjectFileApi(params: {

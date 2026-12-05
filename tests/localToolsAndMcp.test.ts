@@ -17,12 +17,18 @@ import { assembleContext, buildTurnContextBudget } from '../src/core/context.ts'
 import { buildProjectTree, filterProjectTree, getBasenameFromPath } from '../src/core/projectTree.ts';
 import {
   buildMcpToolRegistry,
+  CREATE_DIRECTORY_TOOL_NAME,
+  createProjectDirectoryApi,
   DELETE_PROJECT_FILE_TOOL_NAME,
   deleteProjectFileApi,
   executeUpdatePlanTool,
   finalizeCompletedPlanSteps,
   LIST_FILES_TOOL_NAME,
+  MOVE_PROJECT_FILE_TOOL_NAME,
+  moveProjectFileApi,
+  parseCreateDirectoryArgs,
   parseDeleteProjectFileArgs,
+  parseMoveProjectFileArgs,
   parseRunCheckArgs,
   parseWriteProjectFileArgs,
   READ_FILE_LINES_TOOL_NAME,
@@ -73,6 +79,33 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     filePath: string;
     approved: boolean;
   }) => { ok: boolean; path?: string; action?: string; sizeBytes?: number; error?: string };
+  createProjectDirectory: (params: {
+    rootDir: string;
+    dirPath: string;
+    moveFiles?: Array<string | { source: string; destination?: string }>;
+    overwrite?: boolean;
+    approved: boolean;
+  }) => {
+    ok: boolean;
+    path?: string;
+    action?: string;
+    existed?: boolean;
+    moved?: Array<{ from: string; to: string }>;
+    error?: string;
+  };
+  moveProjectFile: (params: {
+    rootDir: string;
+    sourcePath: string;
+    destinationPath: string;
+    overwrite?: boolean;
+    approved: boolean;
+  }) => {
+    ok: boolean;
+    source?: string;
+    destination?: string;
+    action?: string;
+    error?: string;
+  };
   classifyCheckCommand: (command: string) => 'normal' | 'server' | 'watch';
   runProjectCheck: (params: {
     command: string;
@@ -1041,6 +1074,192 @@ test('delete_project_file strictly deletes regular files inside scoped directory
     assert.equal(okJson.action, 'deleted');
     assert.equal(fs.existsSync(path.join(rootDir, 'src', 'obsolete.ts')), false);
     assert.equal(fs.existsSync(outsideFile), true);
+  } finally {
+    await closeHttp(apiServer);
+    fs.rmSync(tempParent, { recursive: true, force: true });
+  }
+});
+
+test('create_directory and move_project_file stay strictly scoped inside project root and honor approval', async () => {
+  assert.equal(CREATE_DIRECTORY_TOOL_NAME, 'create_directory');
+  assert.equal(MOVE_PROJECT_FILE_TOOL_NAME, 'move_project_file');
+  assert.equal(typeof createProjectDirectoryApi, 'function');
+  assert.equal(typeof moveProjectFileApi, 'function');
+
+  // Argument parsing & aliases
+  const parsedDir = parseCreateDirectoryArgs(
+    JSON.stringify({ dir_path: 'src/utils/', move_files: ['a.ts', { from: 'b.ts', to: 'b_renamed.ts' }] }),
+  );
+  assert.equal(parsedDir.ok, true);
+  if (parsedDir.ok) {
+    assert.equal(parsedDir.path, 'src/utils/');
+    assert.equal(parsedDir.moveFiles.length, 2);
+  }
+
+  const parsedMove = parseMoveProjectFileArgs(
+    JSON.stringify({ from: 'src/old.ts', to: 'src/nested/new.ts', overwrite: true }),
+  );
+  assert.equal(parsedMove.ok, true);
+  if (parsedMove.ok) {
+    assert.equal(parsedMove.source, 'src/old.ts');
+    assert.equal(parsedMove.destination, 'src/nested/new.ts');
+    assert.equal(parsedMove.overwrite, true);
+  }
+
+  // Approval gating: default asks, auto auto-approves dir/move, turbo auto-approves all
+  assert.equal(shouldAutoApproveToolAction('default', { kind: 'move_project_file' }), false);
+  assert.equal(shouldAutoApproveToolAction('request_review', { kind: 'move_project_file' }), false);
+  assert.equal(shouldAutoApproveToolAction('auto', { kind: 'move_project_file' }), true);
+  assert.equal(shouldAutoApproveToolAction('turbo', { kind: 'move_project_file' }), true);
+  assert.equal(shouldAutoApproveToolAction('default', { kind: 'create_directory' }), false);
+  assert.equal(shouldAutoApproveToolAction('auto', { kind: 'create_directory' }), true);
+
+  // Budget gating: excluded at 2048 context, included at >= 4096 context
+  const scopedSettings = {
+    projectTools: { enabled: true, rootDir: '/tmp/proj', runCheckEnabled: true },
+    mcpServers: [],
+  };
+  const microTools = selectOptInLocalAndMcpTools(scopedSettings, 'agent', { modelContextLimit: 2048 }).definitions;
+  assert.equal(microTools.some((t) => t.function.name === CREATE_DIRECTORY_TOOL_NAME), false);
+  assert.equal(microTools.some((t) => t.function.name === MOVE_PROJECT_FILE_TOOL_NAME), false);
+  const fullTools = selectOptInLocalAndMcpTools(scopedSettings, 'agent', { modelContextLimit: 8192 }).definitions;
+  assert.equal(fullTools.some((t) => t.function.name === CREATE_DIRECTORY_TOOL_NAME), true);
+  assert.equal(fullTools.some((t) => t.function.name === MOVE_PROJECT_FILE_TOOL_NAME), true);
+
+  const tempParent = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-dir-test-'));
+  const rootDir = path.join(tempParent, 'project');
+  const outsideDir = path.join(tempParent, 'outside');
+  fs.mkdirSync(path.join(rootDir, 'src'), { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const outsideFile = path.join(outsideDir, 'secret.txt');
+  fs.writeFileSync(outsideFile, 'do not touch', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'a.ts'), 'export const a = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'b.ts'), 'export const b = 2;\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'src', 'existing.ts'), 'export const e = 3;\n', 'utf8');
+
+  const apiApp = createApiApp();
+  const apiServer = apiApp.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => apiServer.once('listening', () => resolve()));
+  const address = apiServer.address();
+  assert.ok(address && typeof address === 'object');
+  const apiUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // Unapproved calls must fail with 403
+    const unapprovedDirResp = await fetch(`${apiUrl}/api/project/create-directory`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, path: 'src/helpers', approved: false }),
+    });
+    assert.equal(unapprovedDirResp.status, 403);
+
+    const unapprovedMoveResp = await fetch(`${apiUrl}/api/project/move-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, source: 'a.ts', destination: 'src/a.ts', approved: false }),
+    });
+    assert.equal(unapprovedMoveResp.status, 403);
+
+    // Escapes and protected .git must fail
+    const escapeDir = projectTools.createProjectDirectory({
+      rootDir,
+      dirPath: '../outside/evil',
+      approved: true,
+    });
+    assert.equal(escapeDir.ok, false);
+    assert.equal(fs.existsSync(path.join(outsideDir, 'evil')), false);
+
+    const gitDir = projectTools.createProjectDirectory({
+      rootDir,
+      dirPath: '.git/hooks',
+      approved: true,
+    });
+    assert.equal(gitDir.ok, false);
+
+    const fileCollisionDir = projectTools.createProjectDirectory({
+      rootDir,
+      dirPath: 'src/existing.ts',
+      approved: true,
+    });
+    assert.equal(fileCollisionDir.ok, false);
+
+    const escapeMove = projectTools.moveProjectFile({
+      rootDir,
+      sourcePath: '../outside/secret.txt',
+      destinationPath: 'stolen.txt',
+      approved: true,
+    });
+    assert.equal(escapeMove.ok, false);
+    assert.equal(fs.existsSync(outsideFile), true);
+
+    // Valid nested directory creation + move_files via Express API
+    const createResp = await fetch(`${apiUrl}/api/project/create-directory`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rootDir,
+        path: 'src/utils/deep',
+        moveFiles: ['a.ts', { source: 'b.ts', destination: 'b_mod.ts' }],
+        approved: true,
+      }),
+    });
+    assert.equal(createResp.status, 200);
+    const createJson = (await createResp.json()) as {
+      ok: boolean;
+      path?: string;
+      action?: string;
+      moved?: Array<{ from: string; to: string }>;
+    };
+    assert.equal(createJson.ok, true);
+    assert.equal(createJson.path, 'src/utils/deep');
+    assert.equal(createJson.action, 'created');
+    assert.equal(createJson.moved?.length, 2);
+    assert.equal(fs.existsSync(path.join(rootDir, 'a.ts')), false);
+    assert.equal(fs.existsSync(path.join(rootDir, 'b.ts')), false);
+    assert.equal(fs.existsSync(path.join(rootDir, 'src', 'utils', 'deep', 'a.ts')), true);
+    assert.equal(fs.existsSync(path.join(rootDir, 'src', 'utils', 'deep', 'b_mod.ts')), true);
+
+    // Move file into an existing directory (basename preserved when destination has trailing slash or is dir)
+    const moveIntoDirResp = await fetch(`${apiUrl}/api/project/move-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rootDir,
+        source: 'src/existing.ts',
+        destination: 'src/utils/deep',
+        approved: true,
+      }),
+    });
+    assert.equal(moveIntoDirResp.status, 200);
+    const moveIntoJson = (await moveIntoDirResp.json()) as {
+      ok: boolean;
+      source?: string;
+      destination?: string;
+      action?: string;
+    };
+    assert.equal(moveIntoJson.ok, true);
+    assert.equal(moveIntoJson.destination, 'src/utils/deep/existing.ts');
+    assert.equal(fs.existsSync(path.join(rootDir, 'src', 'existing.ts')), false);
+    assert.equal(fs.existsSync(path.join(rootDir, 'src', 'utils', 'deep', 'existing.ts')), true);
+
+    // Rename & auto-create destination parent folder; reject moving directory into itself
+    const renameResp = projectTools.moveProjectFile({
+      rootDir,
+      sourcePath: 'src/utils/deep/b_mod.ts',
+      destinationPath: 'lib/core/b_final.ts',
+      approved: true,
+    });
+    assert.equal(renameResp.ok, true);
+    assert.equal(renameResp.destination, 'lib/core/b_final.ts');
+    assert.equal(fs.existsSync(path.join(rootDir, 'lib', 'core', 'b_final.ts')), true);
+
+    const selfMove = projectTools.moveProjectFile({
+      rootDir,
+      sourcePath: 'src/utils',
+      destinationPath: 'src/utils/deep/sub',
+      approved: true,
+    });
+    assert.equal(selfMove.ok, false);
   } finally {
     await closeHttp(apiServer);
     fs.rmSync(tempParent, { recursive: true, force: true });

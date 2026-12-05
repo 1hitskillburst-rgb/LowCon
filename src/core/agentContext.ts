@@ -526,13 +526,13 @@ export function stripVerboseSchemaFields(schema: unknown): unknown {
 }
 
 const COMPACT_TIER1_DESCRIPTIONS: Record<string, string> = {
-  calculate: 'Math (log/log10/log2/ln), stats, convert, json, regex, date_diff.',
+  calculate: 'Math/log/stats/convert/regex/json/date.',
   edit_file: 'Patch/rename file.',
   delete_file: 'Delete Files-tab file.',
-  read_attached_chunk: 'Read file lines.',
+  read_attached_chunk: 'Read lines.',
   search_memory: 'Search memory.',
-  save_memory_note: 'Save memory note.',
-  save_workspace_file: 'Save to Files tab.',
+  save_memory_note: 'Save memory.',
+  save_workspace_file: 'Save Files tab.',
   create_file: 'Create file.',
 };
 
@@ -552,15 +552,9 @@ export function compactTier1ToolDefinition(def: ToolDefinition): ToolDefinition 
     parameters = {
       type: 'object',
       properties: {
-        mode: {
-          type: 'string',
-          enum: ['math', 'stats', 'unit_convert', 'base_convert', 'json_validate', 'regex_test', 'date_diff'],
-        },
         expression: { type: 'string' },
+        mode: { type: 'string' },
         input: { type: 'string' },
-        pattern: { type: 'string' },
-        start_date: { type: 'string' },
-        end_date: { type: 'string' },
       },
     };
   } else if (name === 'edit_file') {

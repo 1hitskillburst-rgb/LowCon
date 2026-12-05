@@ -1,8 +1,10 @@
 import { estimateTokensConservative } from './context';
 import {
+  CREATE_DIRECTORY_TOOL_NAME,
   DELETE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
   LIST_FILES_TOOL_NAME,
+  MOVE_PROJECT_FILE_TOOL_NAME,
   READ_FILE_LINES_TOOL_NAME,
   RUN_CHECK_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
@@ -379,6 +381,8 @@ const KNOWN_WORKSPACE_TOOL_NAMES = new Set<string>([
   WRITE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
   DELETE_PROJECT_FILE_TOOL_NAME,
+  CREATE_DIRECTORY_TOOL_NAME,
+  MOVE_PROJECT_FILE_TOOL_NAME,
   RUN_CHECK_TOOL_NAME,
   UPDATE_PLAN_TOOL_NAME,
   'list_workspace_files',
@@ -1175,6 +1179,25 @@ export function generateDeterministicMockReply(
       }
       const filePath = typeof parsed?.path === 'string' ? parsed.path : 'project file';
       return `Deleted \`${filePath}\` from the scoped project folder.`;
+    }
+
+    if (lastMsg.name === CREATE_DIRECTORY_TOOL_NAME) {
+      if (parsed?.status === 'denied') {
+        return `Directory creation (\`${typeof parsed.path === 'string' ? parsed.path : 'directory'}\`) was declined. No disk changes were made.`;
+      }
+      const dirPath = typeof parsed?.path === 'string' ? parsed.path : 'directory';
+      const moved = Array.isArray(parsed?.moved) ? parsed.moved : [];
+      const movedNote = moved.length > 0 ? ` and moved ${moved.length} file(s) into it` : '';
+      return `${parsed?.existed ? 'Verified existing' : 'Created'} directory \`${dirPath}\`${movedNote} inside the scoped project folder.`;
+    }
+
+    if (lastMsg.name === MOVE_PROJECT_FILE_TOOL_NAME) {
+      if (parsed?.status === 'denied') {
+        return `Move operation (\`${typeof parsed.source === 'string' ? parsed.source : 'file'}\`) was declined. No disk files were moved.`;
+      }
+      const src = typeof parsed?.source === 'string' ? parsed.source : 'source';
+      const dest = typeof parsed?.destination === 'string' ? parsed.destination : 'destination';
+      return `Moved \`${src}\` to \`${dest}\` inside the scoped project folder.`;
     }
 
     if (lastMsg.name === LIST_FILES_TOOL_NAME) {
