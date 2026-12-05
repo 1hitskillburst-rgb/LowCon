@@ -1309,3 +1309,107 @@ test('executeSaveMemoryNoteTool deduplicates repeated and near-duplicate saves a
   assert.equal(distinct.action, 'created');
   assert.equal(distinct.deduplicated, false);
 });
+
+test('calculate supports log variants, Math.* prefixes, scientific functions, implicit mult, and LLM argument aliases', () => {
+  // Log variants
+  assert.equal(evaluateSafeMathExpression('log10(1000)'), 3);
+  assert.equal(evaluateSafeMathExpression('log_10(100)'), 2);
+  assert.equal(evaluateSafeMathExpression('lg(10000)'), 4);
+  assert.equal(evaluateSafeMathExpression('log2(64)'), 6);
+  assert.equal(evaluateSafeMathExpression('log_2(32)'), 5);
+  assert.equal(evaluateSafeMathExpression('lb(16)'), 4);
+  assert.equal(evaluateSafeMathExpression('logb(27, 3)'), 3);
+  assert.ok(Math.abs(evaluateSafeMathExpression('Math.log(Math.E)') - 1) < 1e-12);
+  assert.equal(evaluateSafeMathExpression('Math.log10(1000)'), 3);
+  assert.equal(evaluateSafeMathExpression('math.log2(8)'), 3);
+  assert.equal(evaluateSafeMathExpression('np.log2(16)'), 4);
+  assert.equal(evaluateSafeMathExpression('log 1000'), 3);
+  assert.equal(evaluateSafeMathExpression('log2 8'), 3);
+
+  // Wider scientific math, factorial, implicit multiplication, unicode operators
+  assert.equal(evaluateSafeMathExpression('5!'), 120);
+  assert.equal(evaluateSafeMathExpression('0! + factorial(4)'), 25);
+  assert.equal(evaluateSafeMathExpression('2(3 + 4)'), 14);
+  assert.equal(evaluateSafeMathExpression('(2 + 3)(4 + 5)'), 45);
+  assert.equal(evaluateSafeMathExpression('3sqrt(16)'), 12);
+  assert.ok(Math.abs(evaluateSafeMathExpression('2pi') - 2 * Math.PI) < 1e-12);
+  assert.equal(evaluateSafeMathExpression('10 × 3 ÷ 2 − 5'), 10);
+  assert.equal(evaluateSafeMathExpression('√25 + cbrt(27) + root(16, 4)'), 10);
+  assert.equal(evaluateSafeMathExpression('hypot(3, 4)'), 5);
+  assert.ok(Math.abs(evaluateSafeMathExpression('exp(0) + deg(pi) - rad(180)') - (1 + 180 - Math.PI)) < 1e-12);
+  assert.equal(evaluateSafeMathExpression('sum(2, 4, 6) + avg(10, 20) + median(1, 9, 3)'), 30);
+  assert.equal(evaluateSafeMathExpression('comb(5, 2) + perm(4, 2)'), 22);
+  assert.equal(evaluateSafeMathExpression('gcd(24, 36) + lcm(4, 6)'), 24);
+  assert.equal(evaluateSafeMathExpression('clamp(15, 0, 10) + mod(-1, 5)'), 14);
+
+  // LLM parameter & mode aliases for log
+  const inputAlias = executeCalculateTool(JSON.stringify({ mode: 'math', input: 'log10(1000)' }));
+  assert.equal(inputAlias.ok, true);
+  if (inputAlias.ok) assert.equal(inputAlias.result, 3);
+
+  const formulaAlias = executeCalculateTool(JSON.stringify({ formula: 'log2(8) + 1' }));
+  assert.equal(formulaAlias.ok, true);
+  if (formulaAlias.ok) assert.equal(formulaAlias.result, 4);
+
+  const logModeDefault = executeCalculateTool(JSON.stringify({ mode: 'log', value: 100 }));
+  assert.equal(logModeDefault.ok, true);
+  if (logModeDefault.ok) assert.equal(logModeDefault.result, 2);
+
+  const logModeBase = executeCalculateTool(JSON.stringify({ mode: 'log', x: 8, base: 2 }));
+  assert.equal(logModeBase.ok, true);
+  if (logModeBase.ok) assert.equal(logModeBase.result, 3);
+
+  const log2Mode = executeCalculateTool(JSON.stringify({ mode: 'log2', input: '32' }));
+  assert.equal(log2Mode.ok, true);
+  if (log2Mode.ok) assert.equal(log2Mode.result, 5);
+
+  const opLog = executeCalculateTool(JSON.stringify({ operation: 'log', number: 1000 }));
+  assert.equal(opLog.ok, true);
+  if (opLog.ok) assert.equal(opLog.result, 3);
+});
+
+test('calculate supports stats, unit_convert, and base_convert modes', () => {
+  const stats = executeCalculateTool(
+    JSON.stringify({ mode: 'stats', values: [10, 20, 30, 40] }),
+  );
+  assert.equal(stats.ok, true);
+  if (stats.ok) {
+    const r = stats.result as { count: number; sum: number; mean: number; median: number; min: number; max: number };
+    assert.equal(r.count, 4);
+    assert.equal(r.sum, 100);
+    assert.equal(r.mean, 25);
+    assert.equal(r.median, 25);
+    assert.equal(r.min, 10);
+    assert.equal(r.max, 40);
+  }
+
+  const temp = executeCalculateTool(
+    JSON.stringify({ mode: 'unit_convert', value: 212, from: 'F', to: 'C' }),
+  );
+  assert.equal(temp.ok, true);
+  if (temp.ok) {
+    const r = temp.result as { value: number; to: string };
+    assert.equal(r.value, 100);
+    assert.equal(r.to, 'C');
+  }
+
+  const dataConv = executeCalculateTool(
+    JSON.stringify({ mode: 'unit_convert', expression: '2 GiB to MiB' }),
+  );
+  assert.equal(dataConv.ok, true);
+  if (dataConv.ok) {
+    const r = dataConv.result as { value: number };
+    assert.equal(r.value, 2048);
+  }
+
+  const baseConv = executeCalculateTool(
+    JSON.stringify({ mode: 'base_convert', value: '255', from_base: 10, to_base: 16 }),
+  );
+  assert.equal(baseConv.ok, true);
+  if (baseConv.ok) {
+    const r = baseConv.result as { decimal: number; hex: string; binary: string };
+    assert.equal(r.decimal, 255);
+    assert.equal(r.hex, '0xFF');
+    assert.equal(r.binary, '0b11111111');
+  }
+});

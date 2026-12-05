@@ -526,7 +526,7 @@ export function stripVerboseSchemaFields(schema: unknown): unknown {
 }
 
 const COMPACT_TIER1_DESCRIPTIONS: Record<string, string> = {
-  calculate: 'Math, json_validate, regex_test, or date_diff.',
+  calculate: 'Math (log/log10/log2/ln/sqrt), stats, unit/base convert, json, regex, date_diff.',
   edit_file: 'Patch or rename a session/workspace file.',
   read_attached_chunk: 'Read lines from attached/session file.',
   search_memory: 'Search local memory notes.',
@@ -551,7 +551,10 @@ export function compactTier1ToolDefinition(def: ToolDefinition): ToolDefinition 
     parameters = {
       type: 'object',
       properties: {
-        mode: { type: 'string', enum: ['math', 'json_validate', 'regex_test', 'date_diff'] },
+        mode: {
+          type: 'string',
+          enum: ['math', 'stats', 'unit_convert', 'base_convert', 'json_validate', 'regex_test', 'date_diff'],
+        },
         expression: { type: 'string' },
         input: { type: 'string' },
         pattern: { type: 'string' },

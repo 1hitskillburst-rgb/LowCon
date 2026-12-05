@@ -40,7 +40,14 @@ const MAX_DIFF_PREVIEW_LINES = 24;
 const MAX_DIFF_PREVIEW_CHARS = 1200;
 const MAX_SAVED_NOTE_CONTENT_CHARS = 800;
 
-export type CalculateMode = 'math' | 'json_validate' | 'regex_test' | 'date_diff';
+export type CalculateMode =
+  | 'math'
+  | 'stats'
+  | 'unit_convert'
+  | 'base_convert'
+  | 'json_validate'
+  | 'regex_test'
+  | 'date_diff';
 
 export type AttachedFileInput = AttachedFileAttachment;
 
@@ -161,22 +168,34 @@ export const CALCULATE_TOOL_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: CALCULATE_TOOL_NAME,
-    description: 'Run deterministic math, JSON validation, regex test, or date_diff.',
+    description:
+      'Deterministic calculator: scientific math (+ - * / % ^, !, pi, e, log, log10, log2, ln, exp, sqrt, cbrt, pow, sin/cos/tan, asin/acos/atan, sinh/cosh/tanh, abs, round, floor, ceil, min, max, sum, avg, factorial, comb, perm, gcd, lcm), stats, unit_convert, base_convert, json_validate, regex_test, or date_diff.',
     parameters: {
       type: 'object',
       properties: {
         mode: {
           type: 'string',
-          enum: ['math', 'json_validate', 'regex_test', 'date_diff'],
+          enum: [
+            'math',
+            'stats',
+            'unit_convert',
+            'base_convert',
+            'json_validate',
+            'regex_test',
+            'date_diff',
+          ],
         },
         expression: { type: 'string' },
         input: { type: 'string' },
+        values: { type: 'array', items: { type: 'number' } },
+        from: { type: 'string' },
+        to: { type: 'string' },
+        base: { type: 'number' },
         pattern: { type: 'string' },
         flags: { type: 'string' },
         start_date: { type: 'string' },
         end_date: { type: 'string' },
       },
-      additionalProperties: false,
     },
   },
 };
@@ -310,7 +329,7 @@ export const ALL_WORKSPACE_TOOLS: ToolDefinition[] = [
 ];
 
 export const TIER1_TOOL_POLICY_INSTRUCTION = `[Tier 1 Tools]
-- \`${CALCULATE_TOOL_NAME}\`: Exact math, json_validate, regex_test, or date_diff.
+- \`${CALCULATE_TOOL_NAME}\`: Exact scientific math (log/log10/log2/ln/trig/exp/roots/factorial), stats, unit_convert, base_convert, json_validate, regex_test, or date_diff.
 - \`${EDIT_FILE_TOOL_NAME}\`: Patch or rename existing session or Files-tab files (pass \`new_filename\` to rename; inspect lines with \`${READ_ATTACHED_CHUNK_TOOL_NAME}\` first if needed); never echo the full file.
 - \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`: Read attached, Files-tab, or generated session files in <=${MAX_ATTACHED_CHUNK_LINES}-line chunks.
 - \`${SEARCH_MEMORY_TOOL_NAME}\` / \`${SAVE_MEMORY_TOOL_NAME}\`: Recall prior facts or save durable rules/decisions.`;
@@ -320,7 +339,7 @@ export const FULL_TOOL_CALL_POLICY_INSTRUCTION = buildToolPolicyInstruction(
 );
 
 const TIER1_POLICY_BULLETS: Record<string, string> = {
-  [CALCULATE_TOOL_NAME]: `- \`${CALCULATE_TOOL_NAME}\`: Exact math, json_validate, regex_test, or date_diff.`,
+  [CALCULATE_TOOL_NAME]: `- \`${CALCULATE_TOOL_NAME}\`: Exact scientific math (log/log10/log2/ln/trig/exp/roots/factorial), stats, unit_convert, base_convert, json_validate, regex_test, or date_diff.`,
   [EDIT_FILE_TOOL_NAME]: `- \`${EDIT_FILE_TOOL_NAME}\`: Patch or rename existing session or Files-tab files (pass \`new_filename\` to rename; inspect with \`${READ_ATTACHED_CHUNK_TOOL_NAME}\` first if needed); never echo the full file.`,
   [READ_ATTACHED_CHUNK_TOOL_NAME]: `- \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`: Read attached, Files-tab, or generated session files in <=${MAX_ATTACHED_CHUNK_LINES}-line chunks.`,
   [SEARCH_MEMORY_TOOL_NAME]: `- \`${SEARCH_MEMORY_TOOL_NAME}\`: Search saved local memory notes.`,
@@ -510,13 +529,28 @@ export function formatAttachedFileForPrompt(file: AttachedFileInput): {
 
 type MathToken =
   | { type: 'number'; value: number }
-  | { type: 'ident'; value: string }
+  | { type: 'ident'; value: string; fromMathNs?: boolean }
   | { type: 'op'; value: '+' | '-' | '*' | '/' | '%' | '**' | '^' }
+  | { type: 'bang' }
   | { type: 'lparen' }
   | { type: 'rparen' }
   | { type: 'comma' };
 
-function tokenizeMathExpression(input: string): MathToken[] {
+const SAFE_MATH_NAMESPACES = new Set(['Math', 'math', 'np']);
+
+function normalizeUnicodeMathInput(raw: string): string {
+  return raw
+    .replace(/[×·]/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/[−–]/g, '-')
+    .replace(/π/g, ' pi ')
+    .replace(/τ/g, ' tau ')
+    .replace(/φ/g, ' phi ')
+    .replace(/√/g, ' sqrt ');
+}
+
+function tokenizeMathExpression(rawInput: string): MathToken[] {
+  const input = normalizeUnicodeMathInput(rawInput);
   const tokens: MathToken[] = [];
   let i = 0;
 
@@ -549,8 +583,21 @@ function tokenizeMathExpression(input: string): MathToken[] {
       if (!match) {
         throw new Error(`Invalid identifier near '${slice.slice(0, 12)}'.`);
       }
-      tokens.push({ type: 'ident', value: match[0] });
-      i += match[0].length;
+      const ident = match[0];
+      i += ident.length;
+
+      // Support safe Math.log / math.log10 / np.log2 prefixes without allowing arbitrary property access
+      if (SAFE_MATH_NAMESPACES.has(ident) && input[i] === '.') {
+        const memberSlice = input.slice(i + 1);
+        const memberMatch = /^[A-Za-z_][A-Za-z0-9_]*/.exec(memberSlice);
+        if (memberMatch) {
+          tokens.push({ type: 'ident', value: memberMatch[0], fromMathNs: true });
+          i += 1 + memberMatch[0].length;
+          continue;
+        }
+      }
+
+      tokens.push({ type: 'ident', value: ident });
       continue;
     }
 
@@ -562,6 +609,12 @@ function tokenizeMathExpression(input: string): MathToken[] {
 
     if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '%' || ch === '^') {
       tokens.push({ type: 'op', value: ch });
+      i += 1;
+      continue;
+    }
+
+    if (ch === '!') {
+      tokens.push({ type: 'bang' });
       i += 1;
       continue;
     }
@@ -597,7 +650,90 @@ function assertFiniteResult(value: number, context: string): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
-function evaluateMathFunction(name: string, args: number[]): number {
+function computeFactorial(n: number): number {
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error('Factorial requires a non-negative integer.');
+  }
+  if (n > 170) {
+    throw new Error('Factorial input exceeds maximum finite range (170).');
+  }
+  let acc = 1;
+  for (let i = 2; i <= n; i += 1) {
+    acc *= i;
+  }
+  return assertFiniteResult(acc, 'factorial');
+}
+
+function computeGcd(a: number, b: number): number {
+  if (!Number.isInteger(a) || !Number.isInteger(b)) {
+    throw new Error('gcd requires integer arguments.');
+  }
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x;
+}
+
+const UNARY_BARE_FUNCTIONS = new Set([
+  'sqrt',
+  'cbrt',
+  'abs',
+  'sign',
+  'round',
+  'floor',
+  'ceil',
+  'trunc',
+  'log',
+  'log10',
+  'log_10',
+  'lg',
+  'log2',
+  'log_2',
+  'lb',
+  'ln',
+  'log1p',
+  'exp',
+  'expm1',
+  'exp2',
+  'pow10',
+  'sin',
+  'cos',
+  'tan',
+  'asin',
+  'acos',
+  'atan',
+  'sinh',
+  'cosh',
+  'tanh',
+  'asinh',
+  'acosh',
+  'atanh',
+  'deg',
+  'degrees',
+  'rad',
+  'radians',
+  'factorial',
+  'fact',
+]);
+
+const MATH_CONSTANTS: Record<string, number> = {
+  pi: Math.PI,
+  e: Math.E,
+  tau: Math.PI * 2,
+  phi: (1 + Math.sqrt(5)) / 2,
+  ln2: Math.LN2,
+  ln10: Math.LN10,
+  log2e: Math.LOG2E,
+  log10e: Math.LOG10E,
+  sqrt2: Math.SQRT2,
+  sqrt1_2: Math.SQRT1_2,
+};
+
+function evaluateMathFunction(name: string, args: number[], fromMathNs = false): number {
   const fn = name.toLowerCase();
 
   const requireArity = (expected: number): void => {
@@ -614,9 +750,25 @@ function evaluateMathFunction(name: string, args: number[]): number {
       }
       return assertFiniteResult(Math.sqrt(args[0]), 'sqrt');
     }
+    case 'cbrt':
+      requireArity(1);
+      return assertFiniteResult(Math.cbrt(args[0]), 'cbrt');
+    case 'root': {
+      requireArity(2);
+      const [x, n] = args;
+      if (n === 0) throw new Error('root degree cannot be 0.');
+      if (x < 0 && (!Number.isInteger(n) || Math.abs(n % 2) !== 1)) {
+        throw new Error('Even root of a negative number is not real.');
+      }
+      const res = x < 0 ? -Math.pow(-x, 1 / n) : Math.pow(x, 1 / n);
+      return assertFiniteResult(res, 'root');
+    }
     case 'abs':
       requireArity(1);
       return assertFiniteResult(Math.abs(args[0]), 'abs');
+    case 'sign':
+      requireArity(1);
+      return assertFiniteResult(Math.sign(args[0]), 'sign');
     case 'round': {
       if (args.length < 1 || args.length > 2) {
         throw new Error(`Function 'round' expects 1 or 2 arguments, got ${args.length}.`);
@@ -637,6 +789,20 @@ function evaluateMathFunction(name: string, args: number[]): number {
     case 'ceil':
       requireArity(1);
       return assertFiniteResult(Math.ceil(args[0]), 'ceil');
+    case 'trunc':
+      requireArity(1);
+      return assertFiniteResult(Math.trunc(args[0]), 'trunc');
+    case 'mod': {
+      requireArity(2);
+      if (args[1] === 0) throw new Error('Modulo by zero.');
+      return assertFiniteResult(((args[0] % args[1]) + args[1]) % args[1], 'mod');
+    }
+    case 'clamp': {
+      requireArity(3);
+      const [x, lo, hi] = args;
+      if (lo > hi) throw new Error('clamp min cannot exceed max.');
+      return assertFiniteResult(Math.min(hi, Math.max(lo, x)), 'clamp');
+    }
     case 'min':
       if (args.length < 1) {
         throw new Error('Function "min" requires at least 1 argument.');
@@ -647,24 +813,82 @@ function evaluateMathFunction(name: string, args: number[]): number {
         throw new Error('Function "max" requires at least 1 argument.');
       }
       return assertFiniteResult(Math.max(...args), 'max');
+    case 'sum':
+      if (args.length < 1) throw new Error('Function "sum" requires at least 1 argument.');
+      return assertFiniteResult(
+        args.reduce((a, b) => a + b, 0),
+        'sum',
+      );
+    case 'avg':
+    case 'mean':
+      if (args.length < 1) throw new Error(`Function "${fn}" requires at least 1 argument.`);
+      return assertFiniteResult(args.reduce((a, b) => a + b, 0) / args.length, fn);
+    case 'median': {
+      if (args.length < 1) throw new Error('Function "median" requires at least 1 argument.');
+      const sorted = [...args].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      const med = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+      return assertFiniteResult(med, 'median');
+    }
     case 'pow':
       requireArity(2);
       return assertFiniteResult(Math.pow(args[0], args[1]), 'pow');
-    case 'log': {
+    case 'hypot':
+      if (args.length < 1) throw new Error('Function "hypot" requires at least 1 argument.');
+      return assertFiniteResult(Math.hypot(...args), 'hypot');
+    case 'exp':
+      requireArity(1);
+      return assertFiniteResult(Math.exp(args[0]), 'exp');
+    case 'expm1':
+      requireArity(1);
+      return assertFiniteResult(Math.expm1(args[0]), 'expm1');
+    case 'exp2':
+      requireArity(1);
+      return assertFiniteResult(Math.pow(2, args[0]), 'exp2');
+    case 'pow10':
+      requireArity(1);
+      return assertFiniteResult(Math.pow(10, args[0]), 'pow10');
+    case 'log':
+    case 'logb': {
       if (args.length < 1 || args.length > 2) {
-        throw new Error(`Function 'log' expects 1 or 2 arguments, got ${args.length}.`);
+        throw new Error(`Function '${fn}' expects 1 or 2 arguments, got ${args.length}.`);
       }
       if (args[0] <= 0) {
-        throw new Error('log requires a positive argument.');
+        throw new Error(`${fn} requires a positive argument.`);
       }
       if (args.length === 1) {
-        return assertFiniteResult(Math.log10(args[0]), 'log');
+        // Math.log(x) / math.log(x) in JS & Python is natural log; bare log(x) is base 10
+        return assertFiniteResult(fromMathNs ? Math.log(args[0]) : Math.log10(args[0]), fn);
       }
       const base = args[1];
       if (base <= 0 || base === 1) {
         throw new Error('log base must be positive and not equal to 1.');
       }
-      return assertFiniteResult(Math.log(args[0]) / Math.log(base), 'log');
+      const rawLog = Math.log(args[0]) / Math.log(base);
+      const nearestInt = Math.round(rawLog);
+      const snapped =
+        Math.abs(rawLog - nearestInt) <= 1e-13 * Math.max(1, Math.abs(nearestInt))
+          ? nearestInt
+          : rawLog;
+      return assertFiniteResult(snapped, fn);
+    }
+    case 'log10':
+    case 'log_10':
+    case 'lg': {
+      requireArity(1);
+      if (args[0] <= 0) {
+        throw new Error(`${fn} requires a positive argument.`);
+      }
+      return assertFiniteResult(Math.log10(args[0]), fn);
+    }
+    case 'log2':
+    case 'log_2':
+    case 'lb': {
+      requireArity(1);
+      if (args[0] <= 0) {
+        throw new Error(`${fn} requires a positive argument.`);
+      }
+      return assertFiniteResult(Math.log2(args[0]), fn);
     }
     case 'ln': {
       requireArity(1);
@@ -672,6 +896,13 @@ function evaluateMathFunction(name: string, args: number[]): number {
         throw new Error('ln requires a positive argument.');
       }
       return assertFiniteResult(Math.log(args[0]), 'ln');
+    }
+    case 'log1p': {
+      requireArity(1);
+      if (args[0] <= -1) {
+        throw new Error('log1p requires an argument > -1.');
+      }
+      return assertFiniteResult(Math.log1p(args[0]), 'log1p');
     }
     case 'sin':
       requireArity(1);
@@ -682,6 +913,97 @@ function evaluateMathFunction(name: string, args: number[]): number {
     case 'tan':
       requireArity(1);
       return assertFiniteResult(Math.tan(args[0]), 'tan');
+    case 'asin': {
+      requireArity(1);
+      if (args[0] < -1 || args[0] > 1) throw new Error('asin argument must be between -1 and 1.');
+      return assertFiniteResult(Math.asin(args[0]), 'asin');
+    }
+    case 'acos': {
+      requireArity(1);
+      if (args[0] < -1 || args[0] > 1) throw new Error('acos argument must be between -1 and 1.');
+      return assertFiniteResult(Math.acos(args[0]), 'acos');
+    }
+    case 'atan':
+      requireArity(1);
+      return assertFiniteResult(Math.atan(args[0]), 'atan');
+    case 'atan2':
+      requireArity(2);
+      return assertFiniteResult(Math.atan2(args[0], args[1]), 'atan2');
+    case 'sinh':
+      requireArity(1);
+      return assertFiniteResult(Math.sinh(args[0]), 'sinh');
+    case 'cosh':
+      requireArity(1);
+      return assertFiniteResult(Math.cosh(args[0]), 'cosh');
+    case 'tanh':
+      requireArity(1);
+      return assertFiniteResult(Math.tanh(args[0]), 'tanh');
+    case 'asinh':
+      requireArity(1);
+      return assertFiniteResult(Math.asinh(args[0]), 'asinh');
+    case 'acosh': {
+      requireArity(1);
+      if (args[0] < 1) throw new Error('acosh requires an argument >= 1.');
+      return assertFiniteResult(Math.acosh(args[0]), 'acosh');
+    }
+    case 'atanh': {
+      requireArity(1);
+      if (args[0] <= -1 || args[0] >= 1) throw new Error('atanh requires -1 < x < 1.');
+      return assertFiniteResult(Math.atanh(args[0]), 'atanh');
+    }
+    case 'deg':
+    case 'degrees':
+      requireArity(1);
+      return assertFiniteResult((args[0] * 180) / Math.PI, fn);
+    case 'rad':
+    case 'radians':
+      requireArity(1);
+      return assertFiniteResult((args[0] * Math.PI) / 180, fn);
+    case 'factorial':
+    case 'fact':
+      requireArity(1);
+      return computeFactorial(args[0]);
+    case 'comb':
+    case 'ncr': {
+      requireArity(2);
+      const [n, k] = args;
+      if (!Number.isInteger(n) || !Number.isInteger(k) || n < 0 || k < 0 || k > n) {
+        throw new Error(`${fn} requires integers 0 <= k <= n.`);
+      }
+      const kk = Math.min(k, n - k);
+      let num = 1;
+      for (let i = 1; i <= kk; i += 1) {
+        num = (num * (n - kk + i)) / i;
+      }
+      return assertFiniteResult(Math.round(num), fn);
+    }
+    case 'perm':
+    case 'npr': {
+      requireArity(2);
+      const [n, k] = args;
+      if (!Number.isInteger(n) || !Number.isInteger(k) || n < 0 || k < 0 || k > n) {
+        throw new Error(`${fn} requires integers 0 <= k <= n.`);
+      }
+      let num = 1;
+      for (let i = 0; i < k; i += 1) {
+        num *= n - i;
+      }
+      return assertFiniteResult(num, fn);
+    }
+    case 'gcd':
+      if (args.length < 2) throw new Error('gcd requires at least 2 integer arguments.');
+      return args.slice(1).reduce((acc, cur) => computeGcd(acc, cur), computeGcd(args[0], args[0]));
+    case 'lcm': {
+      if (args.length < 2) throw new Error('lcm requires at least 2 integer arguments.');
+      const lcmTwo = (a: number, b: number): number => {
+        if (!Number.isInteger(a) || !Number.isInteger(b)) {
+          throw new Error('lcm requires integer arguments.');
+        }
+        if (a === 0 || b === 0) return 0;
+        return assertFiniteResult(Math.abs((a / computeGcd(a, b)) * b), 'lcm');
+      };
+      return args.slice(1).reduce((acc, cur) => lcmTwo(acc, cur), lcmTwo(args[0], args[0]));
+    }
     default:
       throw new Error(`Unknown function '${name}'.`);
   }
@@ -737,6 +1059,8 @@ class MathParser {
         return tok.value;
       case 'op':
         return tok.value;
+      case 'bang':
+        return '!';
       case 'lparen':
         return '(';
       case 'rparen':
@@ -781,6 +1105,10 @@ class MathParser {
           }
           left = assertFiniteResult(left % right, 'Modulo');
         }
+      } else if (tok && (tok.type === 'lparen' || tok.type === 'ident' || tok.type === 'number')) {
+        // Implicit multiplication (e.g., 2pi, 3(4+5), (1+2)(3+4), 2sqrt(9))
+        const right = this.parseUnary();
+        left = assertFiniteResult(left * right, 'Multiplication');
       } else {
         break;
       }
@@ -804,7 +1132,7 @@ class MathParser {
   }
 
   private parsePower(): number {
-    const base = this.parsePrimary();
+    const base = this.parsePostfix();
     const tok = this.peek();
     if (tok?.type === 'op' && (tok.value === '**' || tok.value === '^')) {
       this.consume();
@@ -817,6 +1145,15 @@ class MathParser {
       }
     }
     return base;
+  }
+
+  private parsePostfix(): number {
+    let value = this.parsePrimary();
+    while (this.peek()?.type === 'bang') {
+      this.consume();
+      value = computeFactorial(value);
+    }
+    return value;
   }
 
   private parsePrimary(): number {
@@ -848,15 +1185,34 @@ class MathParser {
           if (closing?.type !== 'rparen') {
             throw new Error(`Expected ')' after arguments to '${tok.value}'.`);
           }
-          return evaluateMathFunction(tok.value, fnArgs);
+          return evaluateMathFunction(tok.value, fnArgs, Boolean(tok.fromMathNs));
         } finally {
           this.exitDepth();
         }
       }
 
       const lower = tok.value.toLowerCase();
-      if (lower === 'pi') return Math.PI;
-      if (lower === 'e') return Math.E;
+      if (lower in MATH_CONSTANTS) {
+        return MATH_CONSTANTS[lower];
+      }
+      // Support bare unary function calls without parens (e.g. "log 100", "ln 10", "sqrt 16")
+      const next = this.peek();
+      if (
+        UNARY_BARE_FUNCTIONS.has(lower) &&
+        next &&
+        (next.type === 'number' ||
+          next.type === 'ident' ||
+          next.type === 'lparen' ||
+          (next.type === 'op' && (next.value === '+' || next.value === '-')))
+      ) {
+        this.enterDepth();
+        try {
+          const arg = this.parseUnary();
+          return evaluateMathFunction(tok.value, [arg], Boolean(tok.fromMathNs));
+        } finally {
+          this.exitDepth();
+        }
+      }
       throw new Error(`Unknown identifier '${tok.value}'.`);
     }
 
@@ -1120,6 +1476,199 @@ export function detectUnsafeRegexPattern(pattern: string): string | null {
   return null;
 }
 
+const MATH_EXPR_ALIAS_KEYS = [
+  'expression',
+  'expr',
+  'input',
+  'formula',
+  'equation',
+  'query',
+  'calculation',
+  'math',
+] as const;
+
+const UNIT_CONVERSION_TABLE: Record<
+  string,
+  { group: 'length' | 'mass' | 'data' | 'time' | 'angle' | 'temp'; factor: number; label: string }
+> = {
+  // Length -> meters
+  mm: { group: 'length', factor: 0.001, label: 'mm' },
+  millimeter: { group: 'length', factor: 0.001, label: 'mm' },
+  millimeters: { group: 'length', factor: 0.001, label: 'mm' },
+  cm: { group: 'length', factor: 0.01, label: 'cm' },
+  centimeter: { group: 'length', factor: 0.01, label: 'cm' },
+  centimeters: { group: 'length', factor: 0.01, label: 'cm' },
+  m: { group: 'length', factor: 1, label: 'm' },
+  meter: { group: 'length', factor: 1, label: 'm' },
+  meters: { group: 'length', factor: 1, label: 'm' },
+  km: { group: 'length', factor: 1000, label: 'km' },
+  kilometer: { group: 'length', factor: 1000, label: 'km' },
+  kilometers: { group: 'length', factor: 1000, label: 'km' },
+  in: { group: 'length', factor: 0.0254, label: 'in' },
+  inch: { group: 'length', factor: 0.0254, label: 'in' },
+  inches: { group: 'length', factor: 0.0254, label: 'in' },
+  ft: { group: 'length', factor: 0.3048, label: 'ft' },
+  foot: { group: 'length', factor: 0.3048, label: 'ft' },
+  feet: { group: 'length', factor: 0.3048, label: 'ft' },
+  yd: { group: 'length', factor: 0.9144, label: 'yd' },
+  yard: { group: 'length', factor: 0.9144, label: 'yd' },
+  yards: { group: 'length', factor: 0.9144, label: 'yd' },
+  mi: { group: 'length', factor: 1609.344, label: 'mi' },
+  mile: { group: 'length', factor: 1609.344, label: 'mi' },
+  miles: { group: 'length', factor: 1609.344, label: 'mi' },
+  nmi: { group: 'length', factor: 1852, label: 'nmi' },
+  // Mass -> grams
+  mg: { group: 'mass', factor: 0.001, label: 'mg' },
+  g: { group: 'mass', factor: 1, label: 'g' },
+  gram: { group: 'mass', factor: 1, label: 'g' },
+  grams: { group: 'mass', factor: 1, label: 'g' },
+  kg: { group: 'mass', factor: 1000, label: 'kg' },
+  kilogram: { group: 'mass', factor: 1000, label: 'kg' },
+  kilograms: { group: 'mass', factor: 1000, label: 'kg' },
+  t: { group: 'mass', factor: 1_000_000, label: 't' },
+  tonne: { group: 'mass', factor: 1_000_000, label: 't' },
+  oz: { group: 'mass', factor: 28.349523125, label: 'oz' },
+  ounce: { group: 'mass', factor: 28.349523125, label: 'oz' },
+  ounces: { group: 'mass', factor: 28.349523125, label: 'oz' },
+  lb: { group: 'mass', factor: 453.59237, label: 'lb' },
+  lbs: { group: 'mass', factor: 453.59237, label: 'lb' },
+  pound: { group: 'mass', factor: 453.59237, label: 'lb' },
+  pounds: { group: 'mass', factor: 453.59237, label: 'lb' },
+  // Data -> bytes
+  bit: { group: 'data', factor: 0.125, label: 'bit' },
+  bits: { group: 'data', factor: 0.125, label: 'bit' },
+  b: { group: 'data', factor: 1, label: 'B' },
+  byte: { group: 'data', factor: 1, label: 'B' },
+  bytes: { group: 'data', factor: 1, label: 'B' },
+  kb: { group: 'data', factor: 1000, label: 'KB' },
+  mb: { group: 'data', factor: 1_000_000, label: 'MB' },
+  gb: { group: 'data', factor: 1_000_000_000, label: 'GB' },
+  tb: { group: 'data', factor: 1_000_000_000_000, label: 'TB' },
+  kib: { group: 'data', factor: 1024, label: 'KiB' },
+  mib: { group: 'data', factor: 1024 ** 2, label: 'MiB' },
+  gib: { group: 'data', factor: 1024 ** 3, label: 'GiB' },
+  tib: { group: 'data', factor: 1024 ** 4, label: 'TiB' },
+  // Time -> seconds
+  ms: { group: 'time', factor: 0.001, label: 'ms' },
+  s: { group: 'time', factor: 1, label: 's' },
+  sec: { group: 'time', factor: 1, label: 's' },
+  secs: { group: 'time', factor: 1, label: 's' },
+  second: { group: 'time', factor: 1, label: 's' },
+  seconds: { group: 'time', factor: 1, label: 's' },
+  min: { group: 'time', factor: 60, label: 'min' },
+  mins: { group: 'time', factor: 60, label: 'min' },
+  minute: { group: 'time', factor: 60, label: 'min' },
+  minutes: { group: 'time', factor: 60, label: 'min' },
+  h: { group: 'time', factor: 3600, label: 'h' },
+  hr: { group: 'time', factor: 3600, label: 'h' },
+  hrs: { group: 'time', factor: 3600, label: 'h' },
+  hour: { group: 'time', factor: 3600, label: 'h' },
+  hours: { group: 'time', factor: 3600, label: 'h' },
+  d: { group: 'time', factor: 86400, label: 'd' },
+  day: { group: 'time', factor: 86400, label: 'd' },
+  days: { group: 'time', factor: 86400, label: 'd' },
+  wk: { group: 'time', factor: 604800, label: 'wk' },
+  week: { group: 'time', factor: 604800, label: 'wk' },
+  weeks: { group: 'time', factor: 604800, label: 'wk' },
+  // Angle -> radians
+  rad: { group: 'angle', factor: 1, label: 'rad' },
+  radian: { group: 'angle', factor: 1, label: 'rad' },
+  radians: { group: 'angle', factor: 1, label: 'rad' },
+  deg: { group: 'angle', factor: Math.PI / 180, label: 'deg' },
+  degree: { group: 'angle', factor: Math.PI / 180, label: 'deg' },
+  degrees: { group: 'angle', factor: Math.PI / 180, label: 'deg' },
+  turn: { group: 'angle', factor: Math.PI * 2, label: 'turn' },
+  // Temperature (handled specially)
+  c: { group: 'temp', factor: 1, label: 'C' },
+  celsius: { group: 'temp', factor: 1, label: 'C' },
+  f: { group: 'temp', factor: 1, label: 'F' },
+  fahrenheit: { group: 'temp', factor: 1, label: 'F' },
+  k: { group: 'temp', factor: 1, label: 'K' },
+  kelvin: { group: 'temp', factor: 1, label: 'K' },
+};
+
+function parseBaseSpecifier(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 2 && raw <= 36) {
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    const clean = raw.trim().toLowerCase();
+    if (/^\d+$/.test(clean)) {
+      const n = Number(clean);
+      if (n >= 2 && n <= 36) return n;
+    }
+    if (clean === 'bin' || clean === 'binary') return 2;
+    if (clean === 'oct' || clean === 'octal') return 8;
+    if (clean === 'dec' || clean === 'decimal') return 10;
+    if (clean === 'hex' || clean === 'hexadecimal') return 16;
+  }
+  return null;
+}
+
+function buildMathExpressionFromArgs(
+  args: Record<string, unknown>,
+  modeOverrideFn?: string,
+): string {
+  for (const key of MATH_EXPR_ALIAS_KEYS) {
+    const val = args[key];
+    if (typeof val === 'string' && val.trim()) {
+      const trimmed = val.trim();
+      if (
+        modeOverrideFn &&
+        !/[()+\-*/%^!]/.test(trimmed) &&
+        !/^(?:log|log10|log2|ln|sqrt)\b/i.test(trimmed)
+      ) {
+        if (
+          (modeOverrideFn === 'log' || modeOverrideFn === 'logb') &&
+          (typeof args.base === 'number' || typeof args.base === 'string')
+        ) {
+          return `log(${trimmed}, ${String(args.base)})`;
+        }
+        return `${modeOverrideFn}(${trimmed})`;
+      }
+      return trimmed;
+    }
+  }
+
+  const numericOperand =
+    typeof args.value === 'number' && Number.isFinite(args.value)
+      ? String(args.value)
+      : typeof args.value === 'string' && args.value.trim()
+        ? args.value.trim()
+        : typeof args.x === 'number' && Number.isFinite(args.x)
+          ? String(args.x)
+          : typeof args.x === 'string' && args.x.trim()
+            ? args.x.trim()
+            : typeof args.number === 'number' && Number.isFinite(args.number)
+              ? String(args.number)
+              : typeof args.number === 'string' && args.number.trim()
+                ? args.number.trim()
+                : '';
+
+  const opName =
+    modeOverrideFn ??
+    (typeof args.operation === 'string'
+      ? args.operation.trim().toLowerCase()
+      : typeof args.fn === 'string'
+        ? args.fn.trim().toLowerCase()
+        : typeof args.func === 'string'
+          ? args.func.trim().toLowerCase()
+          : '');
+
+  if (numericOperand && opName) {
+    if (
+      (opName === 'log' || opName === 'logarithm' || opName === 'logb') &&
+      (typeof args.base === 'number' || typeof args.base === 'string')
+    ) {
+      return `log(${numericOperand}, ${String(args.base)})`;
+    }
+    const normalizedOp = opName === 'logarithm' ? 'log' : opName;
+    return `${normalizedOp}(${numericOperand})`;
+  }
+
+  return numericOperand;
+}
+
 export function executeCalculateTool(rawArguments: string): CalculateToolResult {
   const args = parseToolArgumentsJson(rawArguments);
   if (!args) {
@@ -1129,26 +1678,39 @@ export function executeCalculateTool(rawArguments: string): CalculateToolResult 
     );
   }
 
-  const rawMode = args.mode === undefined ? 'math' : args.mode;
+  const rawModeVal = args.mode === undefined ? 'math' : args.mode;
+  const rawModeStr = typeof rawModeVal === 'string' ? rawModeVal.trim().toLowerCase() : String(rawModeVal);
+
+  const mathModeAliases = new Set(['math', 'calc', 'calculate', 'eval', 'arithmetic', 'expression']);
+  const logFunctionModes: Record<string, string> = {
+    log: 'log',
+    logarithm: 'log',
+    log10: 'log10',
+    log_10: 'log10',
+    log2: 'log2',
+    log_2: 'log2',
+    ln: 'ln',
+    sqrt: 'sqrt',
+  };
+
   if (
-    rawMode !== 'math' &&
-    rawMode !== 'json_validate' &&
-    rawMode !== 'regex_test' &&
-    rawMode !== 'date_diff'
+    !mathModeAliases.has(rawModeStr) &&
+    !(rawModeStr in logFunctionModes) &&
+    rawModeStr !== 'stats' &&
+    rawModeStr !== 'unit_convert' &&
+    rawModeStr !== 'base_convert' &&
+    rawModeStr !== 'json_validate' &&
+    rawModeStr !== 'regex_test' &&
+    rawModeStr !== 'date_diff'
   ) {
     return makeCalculateError(
       'math',
-      `Unsupported calculate mode '${String(rawMode)}'. Expected 'math', 'json_validate', 'regex_test', or 'date_diff'.`,
+      `Unsupported calculate mode '${String(rawModeVal)}'. Expected 'math', 'stats', 'unit_convert', 'base_convert', 'json_validate', 'regex_test', or 'date_diff'.`,
     );
   }
 
-  if (rawMode === 'math') {
-    const expr =
-      typeof args.expression === 'string'
-        ? args.expression
-        : typeof args.expr === 'string'
-          ? args.expr
-          : '';
+  if (mathModeAliases.has(rawModeStr) || rawModeStr in logFunctionModes) {
+    const expr = buildMathExpressionFromArgs(args, logFunctionModes[rawModeStr]);
     if (!expr.trim()) {
       return makeCalculateError(
         'math',
@@ -1163,7 +1725,242 @@ export function executeCalculateTool(rawArguments: string): CalculateToolResult 
     }
   }
 
-  if (rawMode === 'json_validate') {
+  if (rawModeStr === 'stats') {
+    let nums: number[] = [];
+    if (Array.isArray(args.values)) {
+      for (const item of args.values) {
+        if (typeof item === 'number' && Number.isFinite(item)) {
+          nums.push(item);
+        } else if (typeof item === 'string' && item.trim() && Number.isFinite(Number(item.trim()))) {
+          nums.push(Number(item.trim()));
+        } else {
+          return makeCalculateError('stats', `Invalid numeric item in "values": ${String(item)}.`);
+        }
+      }
+    } else {
+      const rawText =
+        typeof args.input === 'string'
+          ? args.input
+          : typeof args.expression === 'string'
+            ? args.expression
+            : typeof args.values === 'string'
+              ? args.values
+              : '';
+      const parts = rawText
+        .replace(/^\[|\]$/g, '')
+        .split(/[\s,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const p of parts) {
+        const n = Number(p);
+        if (!Number.isFinite(n)) {
+          return makeCalculateError('stats', `Invalid number '${p}' in stats input.`);
+        }
+        nums.push(n);
+      }
+    }
+    if (nums.length === 0) {
+      return makeCalculateError(
+        'stats',
+        'calculate (mode="stats") requires a non-empty "values" array or comma-separated "input".',
+      );
+    }
+    if (nums.length > 10_000) {
+      return makeCalculateError('stats', 'stats input exceeds maximum of 10,000 numbers.');
+    }
+    const sorted = [...nums].sort((a, b) => a - b);
+    const count = nums.length;
+    const sum = nums.reduce((a, b) => a + b, 0);
+    const mean = sum / count;
+    const mid = Math.floor(count / 2);
+    const median = count % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    const min = sorted[0];
+    const max = sorted[count - 1];
+    const range = max - min;
+    const variance = nums.reduce((acc, x) => acc + (x - mean) ** 2, 0) / count;
+    const stdDev = Math.sqrt(variance);
+    const statsResult = {
+      count,
+      sum,
+      mean,
+      median,
+      min,
+      max,
+      range,
+      variance,
+      std_dev: stdDev,
+    };
+    const formatted = `count=${count}, mean=${formatCalculatedNumber(mean)}, median=${formatCalculatedNumber(median)}, min=${formatCalculatedNumber(min)}, max=${formatCalculatedNumber(max)}, std_dev=${formatCalculatedNumber(stdDev)}`;
+    return makeCalculateSuccess('stats', statsResult, formatted);
+  }
+
+  if (rawModeStr === 'unit_convert') {
+    let valNum: number | null =
+      typeof args.value === 'number' && Number.isFinite(args.value)
+        ? args.value
+        : typeof args.amount === 'number' && Number.isFinite(args.amount)
+          ? args.amount
+          : typeof args.value === 'string' && Number.isFinite(Number(args.value.trim()))
+            ? Number(args.value.trim())
+            : null;
+    let fromRaw =
+      typeof args.from === 'string'
+        ? args.from.trim()
+        : typeof args.from_unit === 'string'
+          ? args.from_unit.trim()
+          : '';
+    let toRaw =
+      typeof args.to === 'string'
+        ? args.to.trim()
+        : typeof args.to_unit === 'string'
+          ? args.to_unit.trim()
+          : '';
+
+    if (valNum === null || !fromRaw || !toRaw) {
+      const exprStr =
+        typeof args.expression === 'string'
+          ? args.expression
+          : typeof args.input === 'string'
+            ? args.input
+            : '';
+      const m = /^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z]+)\s+(?:to|in|as|->)\s+([a-zA-Z]+)\s*$/i.exec(
+        exprStr,
+      );
+      if (m) {
+        valNum = Number(m[1]);
+        fromRaw = m[2];
+        toRaw = m[3];
+      }
+    }
+
+    if (valNum === null || !Number.isFinite(valNum) || !fromRaw || !toRaw) {
+      return makeCalculateError(
+        'unit_convert',
+        'calculate (mode="unit_convert") requires value, from, and to units (or expression like "100 km to mi").',
+      );
+    }
+
+    const fromDef = UNIT_CONVERSION_TABLE[fromRaw.toLowerCase()];
+    const toDef = UNIT_CONVERSION_TABLE[toRaw.toLowerCase()];
+    if (!fromDef || !toDef) {
+      return makeCalculateError(
+        'unit_convert',
+        `Unsupported unit conversion '${fromRaw}' -> '${toRaw}'.`,
+      );
+    }
+    if (fromDef.group !== toDef.group) {
+      return makeCalculateError(
+        'unit_convert',
+        `Incompatible unit categories: '${fromDef.label}' (${fromDef.group}) vs '${toDef.label}' (${toDef.group}).`,
+      );
+    }
+
+    let converted: number;
+    if (fromDef.group === 'temp') {
+      let celsius: number;
+      if (fromDef.label === 'C') celsius = valNum;
+      else if (fromDef.label === 'F') celsius = ((valNum - 32) * 5) / 9;
+      else celsius = valNum - 273.15;
+
+      if (toDef.label === 'C') converted = celsius;
+      else if (toDef.label === 'F') converted = (celsius * 9) / 5 + 32;
+      else converted = celsius + 273.15;
+    } else {
+      converted = (valNum * fromDef.factor) / toDef.factor;
+    }
+    const cleanVal = assertFiniteResult(converted, 'unit_convert');
+    const formatted = `${formatCalculatedNumber(cleanVal)} ${toDef.label}`;
+    return makeCalculateSuccess(
+      'unit_convert',
+      {
+        value: cleanVal,
+        from: fromDef.label,
+        to: toDef.label,
+        input_value: valNum,
+      },
+      formatted,
+    );
+  }
+
+  if (rawModeStr === 'base_convert') {
+    const rawVal =
+      typeof args.value === 'string'
+        ? args.value.trim()
+        : typeof args.value === 'number' && Number.isInteger(args.value)
+          ? String(args.value)
+          : typeof args.input === 'string'
+            ? args.input.trim()
+            : typeof args.expression === 'string'
+              ? args.expression.trim()
+              : '';
+    if (!rawVal) {
+      return makeCalculateError(
+        'base_convert',
+        'calculate (mode="base_convert") requires a non-empty integer "value" or "input".',
+      );
+    }
+
+    let detectedBase: number | null = parseBaseSpecifier(args.from_base ?? args.from);
+    let digitsStr = rawVal;
+    let sign = 1;
+    if (digitsStr.startsWith('-')) {
+      sign = -1;
+      digitsStr = digitsStr.slice(1).trim();
+    } else if (digitsStr.startsWith('+')) {
+      digitsStr = digitsStr.slice(1).trim();
+    }
+    if (/^0x/i.test(digitsStr)) {
+      detectedBase ??= 16;
+      if (detectedBase === 16) digitsStr = digitsStr.slice(2);
+    } else if (/^0b/i.test(digitsStr)) {
+      detectedBase ??= 2;
+      if (detectedBase === 2) digitsStr = digitsStr.slice(2);
+    } else if (/^0o/i.test(digitsStr)) {
+      detectedBase ??= 8;
+      if (detectedBase === 8) digitsStr = digitsStr.slice(2);
+    }
+    const fromBase = detectedBase ?? 10;
+    const toBase = parseBaseSpecifier(args.to_base ?? args.to ?? args.base) ?? 16;
+
+    const validDigits = /^[0-9a-z]+$/i.test(digitsStr);
+    if (!validDigits) {
+      return makeCalculateError('base_convert', `Invalid integer digits '${rawVal}'.`);
+    }
+    const allowedChars = '0123456789abcdefghijklmnopqrstuvwxyz'.slice(0, fromBase);
+    for (const ch of digitsStr.toLowerCase()) {
+      if (!allowedChars.includes(ch)) {
+        return makeCalculateError(
+          'base_convert',
+          `Digit '${ch}' is invalid for base ${fromBase}.`,
+        );
+      }
+    }
+    const parsedInt = sign * parseInt(digitsStr, fromBase);
+    if (!Number.isSafeInteger(parsedInt)) {
+      return makeCalculateError('base_convert', 'Integer exceeds safe precision range.');
+    }
+    const targetStr = parsedInt.toString(toBase).toUpperCase();
+    const prefix = toBase === 16 ? '0x' : toBase === 2 ? '0b' : toBase === 8 ? '0o' : '';
+    const formatted =
+      parsedInt < 0 && prefix
+        ? `-${prefix}${Math.abs(parsedInt).toString(toBase).toUpperCase()}`
+        : `${prefix}${targetStr}`;
+    return makeCalculateSuccess(
+      'base_convert',
+      {
+        decimal: parsedInt,
+        binary: parsedInt < 0 ? `-0b${Math.abs(parsedInt).toString(2)}` : `0b${parsedInt.toString(2)}`,
+        octal: parsedInt < 0 ? `-0o${Math.abs(parsedInt).toString(8)}` : `0o${parsedInt.toString(8)}`,
+        hex: parsedInt < 0 ? `-0x${Math.abs(parsedInt).toString(16).toUpperCase()}` : `0x${parsedInt.toString(16).toUpperCase()}`,
+        from_base: fromBase,
+        to_base: toBase,
+        converted: formatted,
+      },
+      formatted,
+    );
+  }
+
+  if (rawModeStr === 'json_validate') {
     const rawJson =
       typeof args.input === 'string'
         ? args.input
@@ -1204,7 +2001,7 @@ export function executeCalculateTool(rawArguments: string): CalculateToolResult 
     }
   }
 
-  if (rawMode === 'regex_test') {
+  if (rawModeStr === 'regex_test') {
     const pattern = typeof args.pattern === 'string' ? args.pattern : '';
     const input =
       typeof args.input === 'string'

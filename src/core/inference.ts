@@ -1736,7 +1736,7 @@ function detectMockToolCallRequest(
       .replace(/\blines?\s*\d+(?:\s*[-–]\s*\d+)?/gi, ' ')
       .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
     const hasMathOperatorOrFunc =
-      /\d+\s*(?:\*\*|[+\-*/%^])\s*\d+|\b(?:sqrt|sin|cos|tan|log|ln|abs|round|floor|ceil|pow|min|max)\s*\(/i.test(
+      /\d+\s*(?:\*\*|[+\-*/%^])\s*\d+|\d+\s*!|\b(?:sqrt|cbrt|root|sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|log|log10|log_10|log2|log_2|ln|lg|lb|exp|exp2|abs|round|floor|ceil|trunc|pow|min|max|sum|avg|mean|median|factorial|fact|comb|perm|gcd|lcm|hypot)\s*\(/i.test(
         sanitizedForMathCheck,
       );
     const wantsMath =
