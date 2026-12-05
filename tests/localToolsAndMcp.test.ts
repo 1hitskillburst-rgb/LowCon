@@ -36,6 +36,8 @@ import {
   gitProjectDiffApi,
   gitProjectLogApi,
   gitProjectStatusApi,
+  INSPECT_MEDIA_TOOL_NAME,
+  inspectProjectMediaApi,
   LIST_FILES_TOOL_NAME,
   MOVE_PROJECT_FILE_TOOL_NAME,
   moveProjectFileApi,
@@ -47,14 +49,18 @@ import {
   parseGitDiffArgs,
   parseGitLogArgs,
   parseGitStatusArgs,
+  parseInspectMediaArgs,
   parseMoveProjectFileArgs,
   parseReadFilesBatchArgs,
+  parseRevertProjectChangesArgs,
   parseRunCheckArgs,
   parseWriteProjectFileArgs,
   READ_FILE_LINES_TOOL_NAME,
   READ_FILES_BATCH_TOOL_NAME,
   readProjectFilesBatchApi,
   reconcilePlanStepsAfterToolAction,
+  REVERT_PROJECT_CHANGES_TOOL_NAME,
+  revertProjectChangesApi,
   RUN_CHECK_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   selectOptInLocalAndMcpTools,
@@ -131,6 +137,32 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     ok: boolean;
     count?: number;
     commits?: Array<{ hash: string; date: string; author: string; subject: string }>;
+    error?: string;
+  };
+  inspectProjectMedia: (params: { rootDir: string; filePath: string }) => {
+    ok: boolean;
+    path?: string;
+    kind?: string;
+    width?: number | string;
+    height?: number | string;
+    pdfVersion?: string;
+    columns?: string[];
+    topLevelKeys?: string[];
+    sizeBytes?: number;
+    isBinary?: boolean;
+    error?: string;
+  };
+  revertProjectChanges: (params: {
+    rootDir: string;
+    steps?: number;
+    filePath?: string;
+    approved: boolean;
+  }) => {
+    ok: boolean;
+    revertedCount?: number;
+    restoredPaths?: string[];
+    deletedPaths?: string[];
+    remainingSnapshots?: number;
     error?: string;
   };
   searchInProjectFiles: (params: { rootDir: string; query: string }) => {
@@ -1723,6 +1755,119 @@ test('git_status, git_diff, and git_log enforce repo-root scoping, block parent 
     assert.equal(logJson.ok, true);
     assert.equal(logJson.count, 1);
     assert.equal(logJson.commits?.[0]?.subject, 'initial commit');
+  } finally {
+    await closeHttp(apiServer);
+    fs.rmSync(tempParent, { recursive: true, force: true });
+  }
+});
+
+test('inspect_media extracts image/structured metadata and revert_project_changes restores file snapshots', async () => {
+  assert.equal(INSPECT_MEDIA_TOOL_NAME, 'inspect_media');
+  assert.equal(REVERT_PROJECT_CHANGES_TOOL_NAME, 'revert_project_changes');
+  assert.equal(typeof inspectProjectMediaApi, 'function');
+  assert.equal(typeof revertProjectChangesApi, 'function');
+
+  assert.equal(parseInspectMediaArgs(JSON.stringify({ file: 'logo.png' })).ok, true);
+  assert.equal(parseRevertProjectChangesArgs(JSON.stringify({ steps: 2, file: 'a.ts' })).steps, 2);
+  assert.equal(shouldAutoApproveToolAction('default', { kind: 'revert_project_changes' }), false);
+  assert.equal(shouldAutoApproveToolAction('auto', { kind: 'revert_project_changes' }), true);
+
+  const tempParent = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-media-revert-'));
+  const rootDir = path.join(tempParent, 'repo');
+  fs.mkdirSync(path.join(rootDir, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(rootDir, 'app.ts'), 'export const step = 0;\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'data.csv'), 'id,name,role\n1,Alice,admin\n', 'utf8');
+  fs.writeFileSync(
+    path.join(rootDir, 'assets', 'icon.svg'),
+    '<svg width="64" height="32" viewBox="0 0 64 32"></svg>',
+    'utf8',
+  );
+  // Minimal PNG header (8-byte sig + IHDR chunk with 320x240 big-endian dimensions)
+  const pngBuf = Buffer.alloc(32);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngBuf, 0);
+  pngBuf.write('IHDR', 12, 'ascii');
+  pngBuf.writeUInt32BE(320, 16);
+  pngBuf.writeUInt32BE(240, 20);
+  fs.writeFileSync(path.join(rootDir, 'assets', 'banner.png'), pngBuf);
+
+  const apiApp = createApiApp();
+  const apiServer = apiApp.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => apiServer.once('listening', resolve));
+  const apiUrl = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. Inspect PNG, SVG, and CSV via API; block traversal
+    const escMedia = projectTools.inspectProjectMedia({ rootDir, filePath: '../secret.png' });
+    assert.equal(escMedia.ok, false);
+
+    const pngResp = await fetch(`${apiUrl}/api/project/inspect-media`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, path: 'assets/banner.png' }),
+    });
+    assert.equal(pngResp.status, 200);
+    const pngJson = (await pngResp.json()) as {
+      ok: boolean;
+      kind?: string;
+      width?: number;
+      height?: number;
+      isBinary?: boolean;
+    };
+    assert.equal(pngJson.ok, true);
+    assert.equal(pngJson.kind, 'image/png');
+    assert.equal(pngJson.width, 320);
+    assert.equal(pngJson.height, 240);
+    assert.equal(pngJson.isBinary, true);
+
+    const svgMeta = projectTools.inspectProjectMedia({ rootDir, filePath: 'assets/icon.svg' });
+    assert.equal(svgMeta.ok, true);
+    assert.equal(svgMeta.kind, 'image/svg+xml');
+    assert.equal(svgMeta.width, '64');
+    assert.equal(svgMeta.height, '32');
+
+    const csvMeta = projectTools.inspectProjectMedia({ rootDir, filePath: 'data.csv' });
+    assert.equal(csvMeta.ok, true);
+    assert.deepEqual(csvMeta.columns, ['id', 'name', 'role']);
+
+    // 2. Mutate, create, and delete files -> revert requires Allow (403 without approved) & restores cleanly
+    const writeNew = projectTools.writeProjectFile({
+      rootDir,
+      filePath: 'created_temp.ts',
+      content: 'export const tmp = 1;\n',
+      approved: true,
+    });
+    assert.equal(writeNew.ok, true);
+    const editApp = projectTools.writeProjectFile({
+      rootDir,
+      filePath: 'app.ts',
+      content: 'export const step = 99;\n',
+      approved: true,
+    });
+    assert.equal(editApp.ok, true);
+
+    const unapprovedRev = await fetch(`${apiUrl}/api/project/revert-changes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, steps: 1, approved: false }),
+    });
+    assert.equal(unapprovedRev.status, 403);
+
+    const rev1Resp = await fetch(`${apiUrl}/api/project/revert-changes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, steps: 2, approved: true }),
+    });
+    assert.equal(rev1Resp.status, 200);
+    const revJson = (await rev1Resp.json()) as {
+      ok: boolean;
+      revertedCount?: number;
+      restoredPaths?: string[];
+      deletedPaths?: string[];
+    };
+    assert.equal(revJson.ok, true);
+    assert.equal(revJson.revertedCount, 2);
+    assert.equal(fs.readFileSync(path.join(rootDir, 'app.ts'), 'utf8'), 'export const step = 0;\n');
+    assert.equal(fs.existsSync(path.join(rootDir, 'created_temp.ts')), false);
   } finally {
     await closeHttp(apiServer);
     fs.rmSync(tempParent, { recursive: true, force: true });

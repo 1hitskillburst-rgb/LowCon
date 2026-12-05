@@ -9,10 +9,12 @@ import {
   GIT_DIFF_TOOL_NAME,
   GIT_LOG_TOOL_NAME,
   GIT_STATUS_TOOL_NAME,
+  INSPECT_MEDIA_TOOL_NAME,
   LIST_FILES_TOOL_NAME,
   MOVE_PROJECT_FILE_TOOL_NAME,
   READ_FILE_LINES_TOOL_NAME,
   READ_FILES_BATCH_TOOL_NAME,
+  REVERT_PROJECT_CHANGES_TOOL_NAME,
   RUN_CHECK_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   UPDATE_PLAN_TOOL_NAME,
@@ -403,6 +405,8 @@ const KNOWN_WORKSPACE_TOOL_NAMES = new Set<string>([
   GIT_STATUS_TOOL_NAME,
   GIT_DIFF_TOOL_NAME,
   GIT_LOG_TOOL_NAME,
+  INSPECT_MEDIA_TOOL_NAME,
+  REVERT_PROJECT_CHANGES_TOOL_NAME,
   RUN_CHECK_TOOL_NAME,
   UPDATE_PLAN_TOOL_NAME,
   'list_workspace_files',
@@ -1265,6 +1269,19 @@ export function generateDeterministicMockReply(
     if (lastMsg.name === GIT_LOG_TOOL_NAME) {
       const count = typeof parsed?.count === 'number' ? parsed.count : 0;
       return `Retrieved ${count} recent Git commit${count === 1 ? '' : 's'}.`;
+    }
+
+    if (lastMsg.name === INSPECT_MEDIA_TOOL_NAME) {
+      const target = typeof parsed?.path === 'string' ? parsed.path : 'file';
+      return `Inspected metadata for \`${target}\`.`;
+    }
+
+    if (lastMsg.name === REVERT_PROJECT_CHANGES_TOOL_NAME) {
+      if (parsed?.status === 'denied') {
+        return 'Rollback operation was declined. No disk files were changed.';
+      }
+      const reverted = typeof parsed?.revertedCount === 'number' ? parsed.revertedCount : 0;
+      return `Reverted ${reverted} recent project change${reverted === 1 ? '' : 's'}.`;
     }
 
     if (lastMsg.name === LIST_FILES_TOOL_NAME || lastMsg.name === FIND_FILES_TOOL_NAME) {

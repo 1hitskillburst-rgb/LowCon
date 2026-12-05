@@ -1392,6 +1392,20 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           limit: typeof body.limit === 'number' ? body.limit : undefined,
         });
         break;
+      case '/api/project/inspect-media':
+        result = projectTools.inspectProjectMedia({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          filePath: typeof body.path === 'string' ? body.path : '',
+        });
+        break;
+      case '/api/project/revert-changes':
+        result = projectTools.revertProjectChanges({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          steps: typeof body.steps === 'number' ? body.steps : undefined,
+          filePath: typeof body.path === 'string' ? body.path : '',
+          approved: body.approved === true,
+        });
+        break;
       default:
         sendJson(res, 404, { error: `API route not found: POST ${urlPath}` });
         return;

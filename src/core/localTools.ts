@@ -28,6 +28,8 @@ export const COPY_PROJECT_FILE_TOOL_NAME = 'copy_project_file';
 export const GIT_STATUS_TOOL_NAME = 'git_status';
 export const GIT_DIFF_TOOL_NAME = 'git_diff';
 export const GIT_LOG_TOOL_NAME = 'git_log';
+export const INSPECT_MEDIA_TOOL_NAME = 'inspect_media';
+export const REVERT_PROJECT_CHANGES_TOOL_NAME = 'revert_project_changes';
 export const RUN_CHECK_TOOL_NAME = 'run_check';
 export const UPDATE_PLAN_TOOL_NAME = 'update_plan';
 
@@ -48,6 +50,8 @@ export const SCOPED_FOLDER_TOOL_NAMES = new Set([
   GIT_STATUS_TOOL_NAME,
   GIT_DIFF_TOOL_NAME,
   GIT_LOG_TOOL_NAME,
+  INSPECT_MEDIA_TOOL_NAME,
+  REVERT_PROJECT_CHANGES_TOOL_NAME,
 ]);
 
 export const LIST_FILES_TOOL_DEFINITION: ToolDefinition = {
@@ -373,6 +377,40 @@ export const GIT_LOG_TOOL_DEFINITION: ToolDefinition = {
   },
 };
 
+export const INSPECT_MEDIA_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: INSPECT_MEDIA_TOOL_NAME,
+    description:
+      'Inspect image/binary/data file metadata (dimensions, MIME type, PDF version/pages, CSV columns, JSON keys) strictly inside the scoped project folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export const REVERT_PROJECT_CHANGES_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: REVERT_PROJECT_CHANGES_TOOL_NAME,
+    description:
+      'Revert recent local project edits/writes/deletes/moves/copies using pre-mutation snapshots strictly inside the scoped project folder. Requires user Allow confirmation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: { type: 'integer', minimum: 1, maximum: 10 },
+        path: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+};
+
 export const RUN_CHECK_TOOL_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
@@ -538,6 +576,8 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
     [GIT_STATUS_TOOL_NAME]: 'GitStatus',
     [GIT_DIFF_TOOL_NAME]: 'GitDiff',
     [GIT_LOG_TOOL_NAME]: 'GitLog',
+    [INSPECT_MEDIA_TOOL_NAME]: 'InspectMedia',
+    [REVERT_PROJECT_CHANGES_TOOL_NAME]: 'Revert',
     [RUN_CHECK_TOOL_NAME]: 'Check',
     [UPDATE_PLAN_TOOL_NAME]: 'Plan',
   };
@@ -760,6 +800,8 @@ export function selectOptInLocalAndMcpTools(
     }
     if (includeExtraLifecycleTools) {
       definitions.push(DELETE_DIRECTORY_TOOL_DEFINITION);
+      definitions.push(REVERT_PROJECT_CHANGES_TOOL_DEFINITION);
+      definitions.push(INSPECT_MEDIA_TOOL_DEFINITION);
       definitions.push(GIT_STATUS_TOOL_DEFINITION);
       definitions.push(GIT_DIFF_TOOL_DEFINITION);
       definitions.push(GIT_LOG_TOOL_DEFINITION);
@@ -796,6 +838,7 @@ export function shouldAutoApproveToolAction(
       | 'create_directory'
       | 'move_project_file'
       | 'copy_project_file'
+      | 'revert_project_changes'
       | 'run_check'
       | 'mcp_tool';
     command?: string;
@@ -820,13 +863,14 @@ export function shouldAutoApproveToolAction(
   if (effectiveMode === 'default') {
     return action.kind === 'mcp_tool' && action.mcpRequireApproval === false;
   }
-  // 'auto': auto-approve scoped folder writes/edits/dirs/moves/copies and non-destructive check/test commands
+  // 'auto': auto-approve scoped folder writes/edits/dirs/moves/copies/reverts and non-destructive check/test commands
   if (
     action.kind === 'write_project_file' ||
     action.kind === 'edit_project_file' ||
     action.kind === 'create_directory' ||
     action.kind === 'move_project_file' ||
     action.kind === 'copy_project_file' ||
+    action.kind === 'revert_project_changes' ||
     action.kind === 'mcp_tool'
   ) {
     return true;
@@ -865,6 +909,7 @@ Root folder: ${projectTools.rootDir.trim()}
 - \`write_project_file\`: Create a new file or overwrite an entire file in this folder (always asks the user for per-write confirmation).
 - \`create_directory\` / \`move_project_file\` / \`copy_project_file\`: Create directories, move/rename, or copy files strictly inside this project folder.
 - \`delete_project_file\` / \`delete_directory\`: Delete a regular file or directory strictly inside this project folder (always asks confirmation).
+- \`revert_project_changes\` / \`inspect_media\`: Roll back recent project mutations from snapshots or inspect binary/image/PDF/structured metadata.
 - \`git_status\` / \`git_diff\` / \`git_log\`: Read-only Git status, diff, and commit history scoped to this project folder.`,
     );
   }
@@ -1712,6 +1757,48 @@ export function parseGitLogArgs(rawArgs: string): { path: string; limit?: number
   };
 }
 
+export function parseInspectMediaArgs(rawArgs: string):
+  | { ok: true; path: string }
+  | { ok: false; error: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid JSON arguments for inspect_media.' };
+  }
+  const filePath = pickFirstString(parsed, [
+    'path',
+    'file_path',
+    'filepath',
+    'filename',
+    'file',
+    'target',
+  ]);
+  if (!filePath) {
+    return { ok: false, error: 'inspect_media requires a non-empty "path" string.' };
+  }
+  return { ok: true, path: filePath };
+}
+
+export function parseRevertProjectChangesArgs(rawArgs: string): {
+  steps: number;
+  path: string;
+} {
+  const parsed = rawArgs.trim() ? parseToolArgumentsJson(rawArgs) : {};
+  if (!parsed) return { steps: 1, path: '' };
+  const steps = Math.max(
+    1,
+    Math.min(10, parseFiniteInt(parsed.steps ?? parsed.count ?? parsed.n) ?? 1),
+  );
+  const filePath = pickFirstString(parsed, [
+    'path',
+    'file_path',
+    'filepath',
+    'filename',
+    'file',
+    'target',
+  ]);
+  return { steps, path: filePath };
+}
+
 async function postJsonApi<T>(
   url: string,
   body: Record<string, unknown>,
@@ -1992,6 +2079,41 @@ export async function gitProjectLogApi(params: {
     commits?: Array<{ hash: string; date: string; author: string; subject: string }>;
     error?: string;
   }>('/api/project/git-log', params);
+}
+
+export async function inspectProjectMediaApi(params: { rootDir: string; path: string }) {
+  return postJsonApi<{
+    ok: boolean;
+    path?: string;
+    extension?: string;
+    sizeBytes?: number;
+    isBinary?: boolean;
+    mimeType?: string;
+    kind?: string;
+    width?: number | string;
+    height?: number | string;
+    pdfVersion?: string;
+    pageCountEstimate?: number;
+    columns?: string[];
+    topLevelKeys?: string[];
+    error?: string;
+  }>('/api/project/inspect-media', params);
+}
+
+export async function revertProjectChangesApi(params: {
+  rootDir: string;
+  steps?: number;
+  path?: string;
+  approved: boolean;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    revertedCount?: number;
+    restoredPaths?: string[];
+    deletedPaths?: string[];
+    remainingSnapshots?: number;
+    error?: string;
+  }>('/api/project/revert-changes', params);
 }
 
 export async function copyProjectFileApi(params: {

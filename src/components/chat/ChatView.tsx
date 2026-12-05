@@ -1232,7 +1232,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <Trash2 className="h-4 w-4 shrink-0 text-[var(--lc-danger)]" />
                 ) : pendingToolApproval.kind === 'create_directory' ||
                   pendingToolApproval.kind === 'move_project_file' ||
-                  pendingToolApproval.kind === 'copy_project_file' ? (
+                  pendingToolApproval.kind === 'copy_project_file' ||
+                  pendingToolApproval.kind === 'revert_project_changes' ? (
                   <FolderPlus className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
                 ) : (
                   <FilePenLine className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />

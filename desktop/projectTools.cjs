@@ -14,6 +14,62 @@ const MAX_CHECK_RETURN_CHARS = 3600;
 const HARD_MAX_CHECK_RETURN_CHARS = 12_000;
 const DEFAULT_CHECK_TIMEOUT_MS = 30_000;
 const MAX_CHECK_TIMEOUT_MS = 60_000;
+const MAX_SNAPSHOTS_PER_ROOT = 40;
+const MAX_SNAPSHOT_BYTES_PER_ROOT = 4 * 1024 * 1024;
+const projectMutationSnapshots = new Map();
+let projectSnapshotSeq = 0;
+
+function captureFileSnapshotEntry(absPath, relPath) {
+  try {
+    if (!fs.existsSync(absPath)) {
+      return { relPath, existed: false, contentBuffer: null, skippedLarge: false };
+    }
+    const stat = fs.lstatSync(absPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return null;
+    }
+    if (stat.size > MAX_WRITE_BYTES) {
+      return { relPath, existed: true, contentBuffer: null, skippedLarge: true };
+    }
+    return {
+      relPath,
+      existed: true,
+      contentBuffer: fs.readFileSync(absPath),
+      skippedLarge: false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function recordProjectMutationSnapshot(realRoot, tool, primaryPath, rawFiles) {
+  const previousFiles = (Array.isArray(rawFiles) ? rawFiles : []).filter(
+    (entry) => entry && !entry.skippedLarge,
+  );
+  if (previousFiles.length === 0) return;
+
+  const list = projectMutationSnapshots.get(realRoot) || [];
+  let entryBytes = 0;
+  for (const f of previousFiles) {
+    entryBytes += f.contentBuffer ? f.contentBuffer.length : 0;
+  }
+  list.push({
+    id: `snap_${++projectSnapshotSeq}`,
+    root: realRoot,
+    timestamp: Date.now(),
+    tool,
+    primaryPath,
+    bytes: entryBytes,
+    previousFiles,
+  });
+
+  let totalBytes = list.reduce((sum, item) => sum + (item.bytes || 0), 0);
+  while (list.length > MAX_SNAPSHOTS_PER_ROOT || (list.length > 1 && totalBytes > MAX_SNAPSHOT_BYTES_PER_ROOT)) {
+    const removed = list.shift();
+    totalBytes -= removed ? removed.bytes || 0 : 0;
+  }
+  projectMutationSnapshots.set(realRoot, list);
+}
 
 const IGNORED_DIR_NAMES = new Set([
   'node_modules',
@@ -1420,6 +1476,9 @@ function editProjectFile({
 
   try {
     fs.writeFileSync(targetCheck.targetPath, applied.content, 'utf8');
+    recordProjectMutationSnapshot(rootCheck.root, 'edit_project_file', targetCheck.relPath, [
+      { relPath: targetCheck.relPath, existed: true, contentBuffer: rawBuf },
+    ]);
   } catch (err) {
     return {
       ok: false,
@@ -1468,9 +1527,18 @@ function writeProjectFile({ rootDir, filePath, content, approved }) {
   if (!targetCheck.ok) return targetCheck;
 
   const existed = fs.existsSync(targetCheck.targetPath);
+  const preWriteSnap = captureFileSnapshotEntry(targetCheck.targetPath, targetCheck.relPath);
   try {
     fs.mkdirSync(path.dirname(targetCheck.targetPath), { recursive: true });
     fs.writeFileSync(targetCheck.targetPath, content, 'utf8');
+    if (preWriteSnap) {
+      recordProjectMutationSnapshot(
+        rootCheck.root,
+        'write_project_file',
+        targetCheck.relPath,
+        [preWriteSnap],
+      );
+    }
   } catch (err) {
     return {
       ok: false,
@@ -1595,8 +1663,17 @@ function deleteProjectFile({ rootDir, filePath, approved }) {
     };
   }
 
+  const preDeleteSnap = captureFileSnapshotEntry(realTarget, targetCheck.relPath);
   try {
     fs.unlinkSync(realTarget);
+    if (preDeleteSnap) {
+      recordProjectMutationSnapshot(
+        rootCheck.root,
+        'delete_project_file',
+        targetCheck.relPath,
+        [preDeleteSnap],
+      );
+    }
   } catch (err) {
     return {
       ok: false,
@@ -1995,7 +2072,17 @@ function moveProjectFile({ rootDir, sourcePath, destinationPath, overwrite = fal
         error: `Access denied: destination parent for '${destRel}' resolves outside the project folder.`,
       };
     }
+    const preSrcSnap = srcLstat.isFile()
+      ? captureFileSnapshotEntry(srcCheck.targetPath, srcCheck.relPath)
+      : null;
+    const preDestSnap = srcLstat.isFile() ? captureFileSnapshotEntry(destAbs, destRel) : null;
     moveSinglePathSafe(srcCheck.targetPath, destAbs);
+    if (preSrcSnap) {
+      recordProjectMutationSnapshot(rootCheck.root, 'move_project_file', destRel, [
+        ...(preDestSnap ? [preDestSnap] : []),
+        preSrcSnap,
+      ]);
+    }
   } catch (err) {
     return {
       ok: false,
@@ -2288,7 +2375,13 @@ function copyProjectFile({ rootDir, sourcePath, destinationPath, overwrite = fal
         error: `Access denied: destination parent for '${destRel}' resolves outside the project folder.`,
       };
     }
+    const preCopyDestSnap = captureFileSnapshotEntry(destAbs, destRel);
     fs.copyFileSync(srcCheck.targetPath, destAbs);
+    if (preCopyDestSnap) {
+      recordProjectMutationSnapshot(rootCheck.root, 'copy_project_file', destRel, [
+        preCopyDestSnap,
+      ]);
+    }
   } catch (err) {
     return {
       ok: false,
@@ -2988,6 +3081,344 @@ function outlineProjectFile({ rootDir, filePath, maxSymbols = 60 }) {
   };
 }
 
+function parseJpegDimensions(buf) {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 8 < buf.length) {
+    if (buf[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    const marker = buf[offset + 1];
+    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      offset += 2;
+      continue;
+    }
+    if (offset + 4 >= buf.length) break;
+    const segLen = buf.readUInt16BE(offset + 2);
+    if (segLen < 2) break;
+    if (
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf)
+    ) {
+      if (offset + 9 <= buf.length) {
+        return {
+          height: buf.readUInt16BE(offset + 5),
+          width: buf.readUInt16BE(offset + 7),
+        };
+      }
+      break;
+    }
+    offset += 2 + segLen;
+  }
+  return null;
+}
+
+function parseWebpDimensions(buf) {
+  if (buf.length < 30) return null;
+  if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') {
+    return null;
+  }
+  const chunk = buf.toString('ascii', 12, 16);
+  if (chunk === 'VP8 ' && buf.length >= 30) {
+    return {
+      width: buf.readUInt16LE(26) & 0x3fff,
+      height: buf.readUInt16LE(28) & 0x3fff,
+    };
+  }
+  if (chunk === 'VP8L' && buf.length >= 25) {
+    const bits = buf.readUInt32LE(21);
+    return {
+      width: (bits & 0x3fff) + 1,
+      height: ((bits >> 14) & 0x3fff) + 1,
+    };
+  }
+  if (chunk === 'VP8X' && buf.length >= 30) {
+    return {
+      width: 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16)),
+      height: 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16)),
+    };
+  }
+  return null;
+}
+
+function inferMimeGuess(ext, isBinary) {
+  const map = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.bmp': 'image/bmp',
+    '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
+    '.pdf': 'application/pdf',
+    '.csv': 'text/csv',
+    '.tsv': 'text/tab-separated-values',
+    '.json': 'application/json',
+    '.jsonl': 'application/x-ndjson',
+    '.md': 'text/markdown',
+    '.wasm': 'application/wasm',
+    '.gguf': 'application/octet-stream',
+  };
+  return map[ext] || (isBinary ? 'application/octet-stream' : 'text/plain');
+}
+
+function inspectProjectMedia({ rootDir, filePath }) {
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const targetCheck = resolveScopedPath(rootCheck.root, filePath, { forWrite: false });
+  if (!targetCheck.ok) return targetCheck;
+  if (targetCheck.targetPath === rootCheck.root || targetCheck.relPath === '.') {
+    return { ok: false, error: 'inspect_media requires a file path inside the project folder.' };
+  }
+  if (isProtectedGitPath(targetCheck.relPath)) {
+    return {
+      ok: false,
+      error: `Access denied: refusing to inspect protected '.git' file '${targetCheck.relPath}'.`,
+    };
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(targetCheck.targetPath);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to inspect '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!stat.isFile()) {
+    return { ok: false, error: `'${targetCheck.relPath}' is not a regular file.` };
+  }
+
+  const probeSize = Math.min(stat.size, 64 * 1024);
+  const buf = Buffer.alloc(probeSize);
+  let fd;
+  try {
+    fd = fs.openSync(targetCheck.targetPath, 'r');
+    if (probeSize > 0) {
+      fs.readSync(fd, buf, 0, probeSize, 0);
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to read '${targetCheck.relPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+
+  const ext = path.extname(targetCheck.relPath).toLowerCase();
+  const isBinary = buf.subarray(0, Math.min(buf.length, 4096)).includes(0);
+  const metadata = {
+    ok: true,
+    path: targetCheck.relPath,
+    extension: ext || '(none)',
+    sizeBytes: stat.size,
+    isBinary,
+    mimeType: inferMimeGuess(ext, isBinary),
+  };
+
+  if (
+    buf.length >= 24 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  ) {
+    metadata.kind = 'image/png';
+    metadata.width = buf.readUInt32BE(16);
+    metadata.height = buf.readUInt32BE(20);
+  } else if (
+    buf.length >= 10 &&
+    (buf.toString('ascii', 0, 6) === 'GIF87a' || buf.toString('ascii', 0, 6) === 'GIF89a')
+  ) {
+    metadata.kind = 'image/gif';
+    metadata.width = buf.readUInt16LE(6);
+    metadata.height = buf.readUInt16LE(8);
+  } else if (buf.length >= 26 && buf.toString('ascii', 0, 2) === 'BM') {
+    metadata.kind = 'image/bmp';
+    metadata.width = Math.abs(buf.readInt32LE(18));
+    metadata.height = Math.abs(buf.readInt32LE(22));
+  } else if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    metadata.kind = 'image/jpeg';
+    const dims = parseJpegDimensions(buf);
+    if (dims) {
+      metadata.width = dims.width;
+      metadata.height = dims.height;
+    }
+  } else if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    metadata.kind = 'image/webp';
+    const dims = parseWebpDimensions(buf);
+    if (dims) {
+      metadata.width = dims.width;
+      metadata.height = dims.height;
+    }
+  } else if (buf.toString('ascii', 0, 5) === '%PDF-') {
+    metadata.kind = 'application/pdf';
+    const verMatch = /^%PDF-(\d+\.\d+)/.exec(buf.toString('ascii', 0, 16));
+    if (verMatch) metadata.pdfVersion = verMatch[1];
+    if (stat.size <= 4 * 1024 * 1024) {
+      try {
+        const pdfText = fs.readFileSync(targetCheck.targetPath, 'latin1');
+        const pageMatches = pdfText.match(/\/Type\s*\/Page\b(?!s)/g);
+        metadata.pageCountEstimate = pageMatches ? pageMatches.length : 0;
+      } catch {
+        // optional estimate only
+      }
+    }
+  } else if (!isBinary) {
+    const headText = buf.toString('utf8');
+    const lines = headText === '' ? [] : headText.split(/\r?\n/);
+    metadata.sampledLines = lines.length;
+    if (ext === '.svg') {
+      metadata.kind = 'image/svg+xml';
+      const vb = /viewBox=["']([^"']+)["']/i.exec(headText);
+      const w = /\bwidth=["']([^"']+)["']/i.exec(headText);
+      const h = /\bheight=["']([^"']+)["']/i.exec(headText);
+      if (vb) metadata.viewBox = vb[1];
+      if (w) metadata.width = w[1];
+      if (h) metadata.height = h[1];
+    } else if (ext === '.csv' || ext === '.tsv') {
+      metadata.kind = ext === '.csv' ? 'csv' : 'tsv';
+      const sep = ext === '.csv' ? ',' : '\t';
+      if (lines.length > 0) {
+        metadata.columns = lines[0].split(sep).map((c) => c.trim().replace(/^"|"$/g, '')).slice(0, 30);
+      }
+    } else if (ext === '.json' && stat.size <= MAX_WRITE_BYTES) {
+      metadata.kind = 'json';
+      try {
+        const parsed = JSON.parse(fs.readFileSync(targetCheck.targetPath, 'utf8'));
+        if (Array.isArray(parsed)) {
+          metadata.jsonType = 'array';
+          metadata.length = parsed.length;
+        } else if (parsed && typeof parsed === 'object') {
+          metadata.jsonType = 'object';
+          metadata.topLevelKeys = Object.keys(parsed).slice(0, 30);
+        } else {
+          metadata.jsonType = typeof parsed;
+        }
+      } catch {
+        metadata.jsonValid = false;
+      }
+    }
+  }
+
+  return metadata;
+}
+
+function revertProjectChanges({ rootDir, steps = 1, filePath = '', approved }) {
+  if (approved !== true) {
+    return {
+      ok: false,
+      error: 'Explicit user Allow confirmation is required before reverting local project file changes.',
+    };
+  }
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  let pathFilter = '';
+  if (typeof filePath === 'string' && filePath.trim()) {
+    const filterCheck = validateScopedCandidateUnderRoot(rootCheck.root, filePath);
+    if (!filterCheck.ok) return filterCheck;
+    pathFilter = filterCheck.relPath;
+  }
+
+  const stack = projectMutationSnapshots.get(rootCheck.root) || [];
+  const requestedSteps = Math.max(1, Math.min(10, Math.floor(Number(steps) || 1)));
+  if (stack.length === 0) {
+    return {
+      ok: false,
+      error: 'No recorded project edits or deletions are available to revert for this folder.',
+    };
+  }
+
+  const toRevertIndices = [];
+  for (let i = stack.length - 1; i >= 0 && toRevertIndices.length < requestedSteps; i--) {
+    const snap = stack[i];
+    if (
+      !pathFilter ||
+      snap.primaryPath === pathFilter ||
+      snap.previousFiles.some((f) => f.relPath === pathFilter)
+    ) {
+      toRevertIndices.push(i);
+    }
+  }
+  if (toRevertIndices.length === 0) {
+    return {
+      ok: false,
+      error: `No recorded changes matched '${pathFilter}' in rollback history.`,
+    };
+  }
+
+  const restoredPaths = [];
+  const deletedPaths = [];
+  const revertedIdxSet = new Set();
+
+  try {
+    for (const idx of toRevertIndices) {
+      const snap = stack[idx];
+      for (const prev of snap.previousFiles) {
+        const check = validateScopedCandidateUnderRoot(rootCheck.root, prev.relPath);
+        if (!check.ok) {
+          return {
+            ok: false,
+            error: `Cannot revert '${prev.relPath}': ${check.error}`,
+          };
+        }
+        if (fs.existsSync(check.targetPath) && fs.lstatSync(check.targetPath).isSymbolicLink()) {
+          return {
+            ok: false,
+            error: `Access denied: refusing to revert symbolic link '${check.relPath}'.`,
+          };
+        }
+        if (prev.existed) {
+          fs.mkdirSync(path.dirname(check.targetPath), { recursive: true });
+          const realParent = fs.realpathSync(path.dirname(check.targetPath));
+          if (!isInsideRoot(rootCheck.root, realParent)) {
+            return {
+              ok: false,
+              error: `Access denied: rollback parent for '${check.relPath}' resolves outside project root.`,
+            };
+          }
+          fs.writeFileSync(check.targetPath, prev.contentBuffer);
+          restoredPaths.push(check.relPath);
+        } else if (fs.existsSync(check.targetPath)) {
+          fs.unlinkSync(check.targetPath);
+          deletedPaths.push(check.relPath);
+        }
+      }
+      revertedIdxSet.add(idx);
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Rollback failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const remaining = stack.filter((_, idx) => !revertedIdxSet.has(idx));
+  projectMutationSnapshots.set(rootCheck.root, remaining);
+
+  return {
+    ok: true,
+    revertedCount: toRevertIndices.length,
+    restoredPaths,
+    deletedPaths,
+    remainingSnapshots: remaining.length,
+  };
+}
+
 module.exports = {
   IGNORED_DIR_NAMES,
   MAX_READ_LINES,
@@ -3019,4 +3450,6 @@ module.exports = {
   getProjectGitStatus,
   getProjectGitDiff,
   getProjectGitLog,
+  inspectProjectMedia,
+  revertProjectChanges,
 };

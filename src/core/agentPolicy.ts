@@ -550,6 +550,7 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
       tool === 'create_directory' ||
       tool === 'move_project_file' ||
       tool === 'copy_project_file' ||
+      tool === 'revert_project_changes' ||
       tool === 'edit_file' ||
       tool === 'create_file' ||
       tool === 'delete_file'

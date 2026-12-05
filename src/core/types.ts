@@ -330,6 +330,7 @@ export interface PendingToolApproval {
     | 'create_directory'
     | 'move_project_file'
     | 'copy_project_file'
+    | 'revert_project_changes'
     | 'run_check'
     | 'mcp_tool';
   summary: string;

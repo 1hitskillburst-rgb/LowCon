@@ -129,6 +129,13 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     filePath?: string;
     limit?: number;
   }) => Record<string, unknown>;
+  inspectProjectMedia: (params: { rootDir: string; filePath: string }) => Record<string, unknown>;
+  revertProjectChanges: (params: {
+    rootDir: string;
+    steps?: number;
+    filePath?: string;
+    approved: boolean;
+  }) => Record<string, unknown>;
 };
 
 function requireSameOriginJson(req: Request, res: Response): boolean {
@@ -626,6 +633,42 @@ export function createProjectToolsRouter(): Router {
       rootDir: body.rootDir,
       filePath: typeof body.path === 'string' ? body.path : '',
       limit: typeof body.limit === 'number' ? body.limit : undefined,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/inspect-media', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string' || typeof body.path !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir and path strings are required.' });
+      return;
+    }
+    const result = projectTools.inspectProjectMedia({
+      rootDir: body.rootDir,
+      filePath: body.path,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/revert-changes', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir string is required.' });
+      return;
+    }
+    const result = projectTools.revertProjectChanges({
+      rootDir: body.rootDir,
+      steps: typeof body.steps === 'number' ? body.steps : undefined,
+      filePath: typeof body.path === 'string' ? body.path : '',
+      approved: body.approved === true,
     });
     if (!result.ok) {
       res.status(statusFromProjectError(String(result.error ?? ''))).json(result);

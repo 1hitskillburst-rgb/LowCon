@@ -687,6 +687,10 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Reading Git diff...';
     case 'git_log':
       return 'Reading Git history...';
+    case 'inspect_media':
+      return 'Inspecting file metadata...';
+    case 'revert_project_changes':
+      return 'Waiting for rollback confirmation...';
     case 'run_check':
       return 'Waiting for check approval...';
     case 'update_plan':

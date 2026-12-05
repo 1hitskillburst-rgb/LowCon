@@ -170,6 +170,8 @@ import {
   gitProjectDiffApi,
   gitProjectLogApi,
   gitProjectStatusApi,
+  INSPECT_MEDIA_TOOL_NAME,
+  inspectProjectMediaApi,
   LIST_FILES_TOOL_NAME,
   listProjectFilesApi,
   MOVE_PROJECT_FILE_TOOL_NAME,
@@ -185,10 +187,12 @@ import {
   parseGitDiffArgs,
   parseGitLogArgs,
   parseGitStatusArgs,
+  parseInspectMediaArgs,
   parseListFilesArgs,
   parseMoveProjectFileArgs,
   parseReadFileLinesArgs,
   parseReadFilesBatchArgs,
+  parseRevertProjectChangesArgs,
   parseRunCheckArgs,
   parseSearchInFilesArgs,
   parseWriteProjectFileArgs,
@@ -199,6 +203,8 @@ import {
   readProjectFileLinesApi,
   readProjectFilesBatchApi,
   reconcilePlanStepsAfterToolAction,
+  REVERT_PROJECT_CHANGES_TOOL_NAME,
+  revertProjectChangesApi,
   RUN_CHECK_TOOL_NAME,
   runProjectCheckApi,
   SEARCH_IN_FILES_TOOL_NAME,
@@ -3971,6 +3977,254 @@ export const App: React.FC = () => {
                 status: 'failed',
               });
               toolActivityLabels.push(`Failed ${gitToolName}: ${msg}`);
+            }
+          }
+          if (toolFailed) {
+            hadUnresolvedToolError = true;
+            const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
+            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
+            failedCallCounts.set(sig, repeatCount);
+            if (repeatCount >= 2) forceFinalTextRound = true;
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: compactToolResultForPrompt(
+              tc.function.name,
+              toolJson,
+              agentProfile.maxToolResultChars,
+            ),
+          });
+        } else if (tc.function.name === INSPECT_MEDIA_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
+          const parsedMedia = parseInspectMediaArgs(tc.function.arguments);
+          let toolJson = '';
+          let toolFailed = false;
+          if (!folderToolsActive || !projectCfg) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'inspect_media: no folder opened',
+              status: 'failed',
+            });
+            toolActivityLabels.push('Failed inspect_media: no folder opened');
+          } else if (!parsedMedia.ok) {
+            toolFailed = true;
+            toolJson = JSON.stringify({ status: 'error', error: parsedMedia.error });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `inspect_media: ${parsedMedia.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed inspect_media: ${parsedMedia.error}`);
+          } else {
+            try {
+              const res = await inspectProjectMediaApi({
+                rootDir: projectCfg.rootDir,
+                path: parsedMedia.path,
+              });
+              toolJson = JSON.stringify(res);
+              if (res.ok && readSig) {
+                executedReadSignatures.add(readSig);
+              }
+              if (!res.ok) {
+                toolFailed = true;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `inspect_media: ${res.error ?? 'error'}`,
+                  path: parsedMedia.path,
+                  status: 'failed',
+                });
+                toolActivityLabels.push(`Failed inspect_media: ${res.error ?? 'error'}`);
+              } else {
+                hadUnresolvedToolError = false;
+                const mediaPath = res.path || parsedMedia.path;
+                const dimLabel =
+                  res.width !== undefined && res.height !== undefined
+                    ? ` (${res.width}x${res.height})`
+                    : '';
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'read',
+                  verb: 'Inspected',
+                  label: `${getDisplayBasename(mediaPath)}${dimLabel}`,
+                  path: mediaPath,
+                  ext: getFileExtMeta(mediaPath)?.tag,
+                  status: 'ok',
+                });
+                toolActivityLabels.push(`Inspected ${mediaPath}${dimLabel}`);
+              }
+            } catch (err) {
+              toolFailed = true;
+              const msg = err instanceof Error ? err.message : String(err);
+              toolJson = JSON.stringify({ status: 'error', error: msg });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `inspect_media: ${msg}`,
+                path: parsedMedia.path,
+                status: 'failed',
+              });
+              toolActivityLabels.push(`Failed inspect_media: ${msg}`);
+            }
+          }
+          if (toolFailed) {
+            hadUnresolvedToolError = true;
+            const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
+            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
+            failedCallCounts.set(sig, repeatCount);
+            if (repeatCount >= 2) forceFinalTextRound = true;
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: compactToolResultForPrompt(
+              tc.function.name,
+              toolJson,
+              agentProfile.maxToolResultChars,
+            ),
+          });
+        } else if (tc.function.name === REVERT_PROJECT_CHANGES_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
+          const parsedRevert = parseRevertProjectChangesArgs(tc.function.arguments);
+          let toolJson = '';
+          let toolFailed = false;
+          if (!folderToolsActive || !projectCfg) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'revert_project_changes: no folder opened',
+              status: 'failed',
+            });
+            toolActivityLabels.push('Failed revert_project_changes: no folder opened');
+          } else {
+            const targetDesc = parsedRevert.path
+              ? `${parsedRevert.path} (${parsedRevert.steps} step(s))`
+              : `latest ${parsedRevert.steps} change(s)`;
+            updateAssistantMessage((m) => ({
+              ...m,
+              toolActivity: [...toolActivityLabels, `Waiting for rollback approval: ${targetDesc}`],
+              actionEntries: [
+                ...actionEntries,
+                {
+                  id: 'live_pending_action',
+                  kind: 'edit',
+                  verb: 'Awaiting approval',
+                  label: targetDesc,
+                  ...(parsedRevert.path ? { path: parsedRevert.path } : {}),
+                  status: 'running',
+                },
+              ],
+            }));
+            const decision = await requestToolApproval({
+              id: tc.id,
+              toolName: REVERT_PROJECT_CHANGES_TOOL_NAME,
+              kind: 'revert_project_changes',
+              summary: 'Confirm reverting recent changes inside your scoped project folder',
+              targetLabel: targetDesc,
+              detailPreview: `Scoped root: ${projectCfg.rootDir}`,
+            });
+            if (decision === 'cancel') {
+              cancelledDuringApproval = true;
+              break;
+            }
+            if (decision === 'deny') {
+              hadDeniedApproval = true;
+              toolJson = JSON.stringify({
+                status: 'denied',
+                message: 'User declined reverting project changes.',
+              });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'denied',
+                verb: 'Denied rollback',
+                label: targetDesc,
+                status: 'denied',
+              });
+              toolActivityLabels.push(`Denied rollback: ${targetDesc}`);
+            } else {
+              try {
+                const res = await revertProjectChangesApi({
+                  rootDir: projectCfg.rootDir,
+                  steps: parsedRevert.steps,
+                  path: parsedRevert.path,
+                  approved: true,
+                });
+                toolJson = JSON.stringify(res);
+                if (res.ok) {
+                  hadUnresolvedToolError = false;
+                  executedReadSignatures.clear();
+                  setAgentTreeRefreshSeq((n) => n + 1);
+                  const count = res.revertedCount ?? 0;
+                  toolActivityLabels.push(`Reverted ${count} project change(s)`);
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'edit',
+                    verb: 'Reverted',
+                    label: `${count} change(s)`,
+                    ...(res.restoredPaths?.[0] ? { path: res.restoredPaths[0] } : {}),
+                    status: 'ok',
+                  });
+                  if (res.deletedPaths && res.deletedPaths.length > 0) {
+                    const deletedSet = new Set(res.deletedPaths);
+                    setPreviewFile((curr) =>
+                      curr?.explorerPath && deletedSet.has(curr.explorerPath) ? null : curr,
+                    );
+                  }
+                  logger.info('files', `Tool revert_project_changes reverted ${count} snapshot(s)`);
+                } else {
+                  toolFailed = true;
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'error',
+                    verb: 'Failed',
+                    label: `revert_project_changes: ${res.error ?? 'error'}`,
+                    status: 'failed',
+                  });
+                  toolActivityLabels.push(`Failed revert_project_changes: ${res.error ?? 'error'}`);
+                }
+              } catch (err) {
+                toolFailed = true;
+                const msg = err instanceof Error ? err.message : String(err);
+                toolJson = JSON.stringify({ status: 'error', error: msg });
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `revert_project_changes: ${msg}`,
+                  status: 'failed',
+                });
+                toolActivityLabels.push(`Failed revert_project_changes: ${msg}`);
+              }
             }
           }
           if (toolFailed) {
