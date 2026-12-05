@@ -1,4 +1,4 @@
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -659,6 +659,212 @@ function readProjectFilesBatch({ rootDir, files, maxLinesPerFile = 80 }) {
     succeeded,
     truncatedBatch: files.length > MAX_BATCH_FILES,
     results,
+  };
+}
+
+function runScopedGitCommand(rootDir, args) {
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  const topProbe = spawnSync('git', ['-C', rootCheck.root, 'rev-parse', '--show-toplevel'], {
+    cwd: rootCheck.root,
+    encoding: 'utf8',
+    shell: false,
+    timeout: 5000,
+    windowsHide: true,
+  });
+  if (topProbe.error) {
+    return {
+      ok: false,
+      error: `Git is unavailable: ${topProbe.error.message}`,
+    };
+  }
+  if (topProbe.status !== 0) {
+    return {
+      ok: false,
+      error:
+        (topProbe.stderr || '').trim() ||
+        'The opened project folder is not a Git repository.',
+    };
+  }
+
+  const rawTop = (topProbe.stdout || '').trim();
+  let realTop = '';
+  try {
+    realTop = fs.realpathSync(rawTop);
+  } catch {
+    return { ok: false, error: 'Unable to resolve Git repository root.' };
+  }
+  if (!isInsideRoot(rootCheck.root, realTop)) {
+    return {
+      ok: false,
+      error:
+        'Access denied: Git repository root sits outside the scoped project folder.',
+    };
+  }
+
+  const run = spawnSync('git', ['-C', rootCheck.root, ...args], {
+    cwd: rootCheck.root,
+    encoding: 'utf8',
+    shell: false,
+    timeout: 8000,
+    maxBuffer: 512 * 1024,
+    windowsHide: true,
+  });
+  if (run.error) {
+    return {
+      ok: false,
+      error: `Git command failed: ${run.error.message}`,
+    };
+  }
+  if (run.status !== 0) {
+    return {
+      ok: false,
+      error: (run.stderr || run.stdout || `git exited with code ${run.status}`).trim(),
+    };
+  }
+  return {
+    ok: true,
+    root: rootCheck.root,
+    stdout: run.stdout || '',
+  };
+}
+
+function getProjectGitStatus({ rootDir, subdir = '' }) {
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  let pathArgs = [];
+  let relScope = '.';
+  if (typeof subdir === 'string' && subdir.trim()) {
+    const subCheck = resolveScopedPath(rootCheck.root, subdir, { allowRootSelf: true });
+    if (!subCheck.ok) return subCheck;
+    relScope = subCheck.relPath;
+    if (relScope !== '.') {
+      pathArgs = ['--', relScope];
+    }
+  }
+
+  const gitRes = runScopedGitCommand(rootCheck.root, [
+    'status',
+    '--porcelain=v1',
+    '-b',
+    ...pathArgs,
+  ]);
+  if (!gitRes.ok) return gitRes;
+
+  const lines = gitRes.stdout.split(/\r?\n/).filter(Boolean);
+  let branch = '';
+  const changes = [];
+  for (const line of lines) {
+    if (line.startsWith('## ')) {
+      branch = line.slice(3).trim();
+      continue;
+    }
+    if (line.length >= 4) {
+      const code = line.slice(0, 2);
+      const itemPath = line.slice(3).trim();
+      changes.push({ status: code.trim() || code, path: itemPath });
+    }
+  }
+
+  const MAX_CHANGES = 150;
+  const truncated = changes.length > MAX_CHANGES;
+  const bounded = changes.slice(0, MAX_CHANGES);
+
+  return {
+    ok: true,
+    branch: branch || 'unknown',
+    scope: relScope,
+    clean: changes.length === 0,
+    count: changes.length,
+    changes: bounded,
+    truncated,
+  };
+}
+
+function getProjectGitDiff({ rootDir, filePath = '', staged = false, maxChars = 4000 }) {
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  let relTarget = '';
+  if (typeof filePath === 'string' && filePath.trim()) {
+    const pathCheck = resolveScopedPath(rootCheck.root, filePath, {
+      forWrite: false,
+      allowRootSelf: true,
+    });
+    if (!pathCheck.ok) return pathCheck;
+    if (pathCheck.relPath !== '.') {
+      relTarget = pathCheck.relPath;
+    }
+  }
+
+  const args = ['diff', '--no-color', '--unified=3'];
+  if (staged === true) {
+    args.push('--staged');
+  }
+  if (relTarget) {
+    args.push('--', relTarget);
+  }
+
+  const gitRes = runScopedGitCommand(rootCheck.root, args);
+  if (!gitRes.ok) return gitRes;
+
+  const boundedChars = Math.max(400, Math.min(8000, Math.floor(Number(maxChars) || 4000)));
+  const { text, truncated } = truncateCheckOutput(gitRes.stdout, boundedChars);
+  return {
+    ok: true,
+    staged: staged === true,
+    path: relTarget || undefined,
+    empty: text.length === 0,
+    diff: text || '(no differences)',
+    truncated,
+  };
+}
+
+function getProjectGitLog({ rootDir, filePath = '', limit = 15 }) {
+  const rootCheck = validateProjectRoot(rootDir);
+  if (!rootCheck.ok) return rootCheck;
+
+  let relTarget = '';
+  if (typeof filePath === 'string' && filePath.trim()) {
+    const pathCheck = resolveScopedPath(rootCheck.root, filePath, {
+      forWrite: false,
+      allowRootSelf: true,
+    });
+    if (!pathCheck.ok) return pathCheck;
+    if (pathCheck.relPath !== '.') {
+      relTarget = pathCheck.relPath;
+    }
+  }
+
+  const boundedLimit = Math.max(1, Math.min(40, Math.floor(Number(limit) || 15)));
+  const args = ['log', `-n`, String(boundedLimit), '--date=short', '--format=%h%x09%ad%x09%an%x09%s'];
+  if (relTarget) {
+    args.push('--', relTarget);
+  }
+
+  const gitRes = runScopedGitCommand(rootCheck.root, args);
+  if (!gitRes.ok) return gitRes;
+
+  const commits = gitRes.stdout
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => {
+      const [hash = '', date = '', author = '', ...subjectParts] = line.split('\t');
+      return {
+        hash,
+        date,
+        author,
+        subject: subjectParts.join('\t'),
+      };
+    });
+
+  return {
+    ok: true,
+    path: relTarget || undefined,
+    count: commits.length,
+    commits,
   };
 }
 
@@ -2810,4 +3016,7 @@ module.exports = {
   classifyCheckCommand,
   runProjectCheck,
   truncateCheckOutput,
+  getProjectGitStatus,
+  getProjectGitDiff,
+  getProjectGitLog,
 };

@@ -1371,6 +1371,27 @@ async function handleProjectToolsRoute(req, res, urlPath) {
         if (res.writableEnded || res.destroyed) return;
         break;
       }
+      case '/api/project/git-status':
+        result = projectTools.getProjectGitStatus({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          subdir: typeof body.subdir === 'string' ? body.subdir : '',
+        });
+        break;
+      case '/api/project/git-diff':
+        result = projectTools.getProjectGitDiff({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          filePath: typeof body.path === 'string' ? body.path : '',
+          staged: body.staged === true,
+          maxChars: typeof body.maxChars === 'number' ? body.maxChars : undefined,
+        });
+        break;
+      case '/api/project/git-log':
+        result = projectTools.getProjectGitLog({
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          filePath: typeof body.path === 'string' ? body.path : '',
+          limit: typeof body.limit === 'number' ? body.limit : undefined,
+        });
+        break;
       default:
         sendJson(res, 404, { error: `API route not found: POST ${urlPath}` });
         return;

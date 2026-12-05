@@ -117,6 +117,18 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     maxReturnChars?: number;
     signal?: AbortSignal;
   }) => Promise<Record<string, unknown>>;
+  getProjectGitStatus: (params: { rootDir: string; subdir?: string }) => Record<string, unknown>;
+  getProjectGitDiff: (params: {
+    rootDir: string;
+    filePath?: string;
+    staged?: boolean;
+    maxChars?: number;
+  }) => Record<string, unknown>;
+  getProjectGitLog: (params: {
+    rootDir: string;
+    filePath?: string;
+    limit?: number;
+  }) => Record<string, unknown>;
 };
 
 function requireSameOriginJson(req: Request, res: Response): boolean {
@@ -566,6 +578,60 @@ export function createProjectToolsRouter(): Router {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  });
+
+  router.post('/git-status', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir string is required.' });
+      return;
+    }
+    const result = projectTools.getProjectGitStatus({
+      rootDir: body.rootDir,
+      subdir: typeof body.subdir === 'string' ? body.subdir : '',
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/git-diff', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir string is required.' });
+      return;
+    }
+    const result = projectTools.getProjectGitDiff({
+      rootDir: body.rootDir,
+      filePath: typeof body.path === 'string' ? body.path : '',
+      staged: body.staged === true,
+      maxChars: typeof body.maxChars === 'number' ? body.maxChars : undefined,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
+  });
+
+  router.post('/git-log', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.rootDir !== 'string') {
+      res.status(400).json({ ok: false, error: 'rootDir string is required.' });
+      return;
+    }
+    const result = projectTools.getProjectGitLog({
+      rootDir: body.rootDir,
+      filePath: typeof body.path === 'string' ? body.path : '',
+      limit: typeof body.limit === 'number' ? body.limit : undefined,
+    });
+    if (!result.ok) {
+      res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+      return;
+    }
+    res.status(200).json(result);
   });
 
   return router;

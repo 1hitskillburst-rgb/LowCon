@@ -164,6 +164,12 @@ import {
   finalizeCompletedPlanSteps,
   FIND_FILES_TOOL_NAME,
   findProjectFilesApi,
+  GIT_DIFF_TOOL_NAME,
+  GIT_LOG_TOOL_NAME,
+  GIT_STATUS_TOOL_NAME,
+  gitProjectDiffApi,
+  gitProjectLogApi,
+  gitProjectStatusApi,
   LIST_FILES_TOOL_NAME,
   listProjectFilesApi,
   MOVE_PROJECT_FILE_TOOL_NAME,
@@ -176,6 +182,9 @@ import {
   parseEditProjectFileArgs,
   parseFileOutlineArgs,
   parseFindFilesArgs,
+  parseGitDiffArgs,
+  parseGitLogArgs,
+  parseGitStatusArgs,
   parseListFilesArgs,
   parseMoveProjectFileArgs,
   parseReadFileLinesArgs,
@@ -3840,6 +3849,128 @@ export const App: React.FC = () => {
                 status: 'failed',
               });
               toolActivityLabels.push(`Failed read_files_batch: ${msg}`);
+            }
+          }
+          if (toolFailed) {
+            hadUnresolvedToolError = true;
+            const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
+            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
+            failedCallCounts.set(sig, repeatCount);
+            if (repeatCount >= 2) forceFinalTextRound = true;
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: compactToolResultForPrompt(
+              tc.function.name,
+              toolJson,
+              agentProfile.maxToolResultChars,
+            ),
+          });
+        } else if (
+          tc.function.name === GIT_STATUS_TOOL_NAME ||
+          tc.function.name === GIT_DIFF_TOOL_NAME ||
+          tc.function.name === GIT_LOG_TOOL_NAME
+        ) {
+          const gitToolName = tc.function.name;
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const folderToolsActive =
+            Boolean(projectCfg?.rootDir?.trim()) &&
+            (sessionKind === 'agent' || Boolean(projectCfg?.enabled));
+          let toolJson = '';
+          let toolFailed = false;
+          if (!folderToolsActive || !projectCfg) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Scoped local project folder tools are not enabled or no folder is opened.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `${gitToolName}: no folder opened`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed ${gitToolName}: no folder opened`);
+          } else {
+            try {
+              let okResult = false;
+              let errorText = '';
+              let okLabel = gitToolName;
+              if (gitToolName === GIT_STATUS_TOOL_NAME) {
+                const args = parseGitStatusArgs(tc.function.arguments);
+                const res = await gitProjectStatusApi({
+                  rootDir: projectCfg.rootDir,
+                  subdir: args.subdir,
+                });
+                toolJson = JSON.stringify(res);
+                okResult = Boolean(res.ok);
+                errorText = res.error ?? 'error';
+                okLabel = `git status (${res.count ?? 0} changed)`;
+              } else if (gitToolName === GIT_DIFF_TOOL_NAME) {
+                const args = parseGitDiffArgs(tc.function.arguments);
+                const res = await gitProjectDiffApi({
+                  rootDir: projectCfg.rootDir,
+                  path: args.path,
+                  staged: args.staged,
+                  maxChars: args.maxChars ?? agentProfile.maxCheckOutputChars,
+                });
+                toolJson = JSON.stringify(res);
+                okResult = Boolean(res.ok);
+                errorText = res.error ?? 'error';
+                okLabel = res.empty ? 'git diff (clean)' : 'git diff';
+              } else {
+                const args = parseGitLogArgs(tc.function.arguments);
+                const res = await gitProjectLogApi({
+                  rootDir: projectCfg.rootDir,
+                  path: args.path,
+                  limit: args.limit,
+                });
+                toolJson = JSON.stringify(res);
+                okResult = Boolean(res.ok);
+                errorText = res.error ?? 'error';
+                okLabel = `git log (${res.count ?? 0} commit(s))`;
+              }
+              if (okResult && readSig) {
+                executedReadSignatures.add(readSig);
+              }
+              if (!okResult) {
+                toolFailed = true;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `${gitToolName}: ${errorText}`,
+                  status: 'failed',
+                });
+                toolActivityLabels.push(`Failed ${gitToolName}: ${errorText}`);
+              } else {
+                hadUnresolvedToolError = false;
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'search',
+                  verb: 'Inspected',
+                  label: okLabel,
+                  status: 'ok',
+                });
+                toolActivityLabels.push(okLabel);
+              }
+            } catch (err) {
+              toolFailed = true;
+              const msg = err instanceof Error ? err.message : String(err);
+              toolJson = JSON.stringify({ status: 'error', error: msg });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `${gitToolName}: ${msg}`,
+                status: 'failed',
+              });
+              toolActivityLabels.push(`Failed ${gitToolName}: ${msg}`);
             }
           }
           if (toolFailed) {

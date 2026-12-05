@@ -681,6 +681,12 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Waiting for move confirmation...';
     case 'copy_project_file':
       return 'Waiting for copy confirmation...';
+    case 'git_status':
+      return 'Checking Git status...';
+    case 'git_diff':
+      return 'Reading Git diff...';
+    case 'git_log':
+      return 'Reading Git history...';
     case 'run_check':
       return 'Waiting for check approval...';
     case 'update_plan':

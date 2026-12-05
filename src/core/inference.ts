@@ -6,6 +6,9 @@ import {
   DELETE_PROJECT_FILE_TOOL_NAME,
   EDIT_PROJECT_FILE_TOOL_NAME,
   FIND_FILES_TOOL_NAME,
+  GIT_DIFF_TOOL_NAME,
+  GIT_LOG_TOOL_NAME,
+  GIT_STATUS_TOOL_NAME,
   LIST_FILES_TOOL_NAME,
   MOVE_PROJECT_FILE_TOOL_NAME,
   READ_FILE_LINES_TOOL_NAME,
@@ -397,6 +400,9 @@ const KNOWN_WORKSPACE_TOOL_NAMES = new Set<string>([
   CREATE_DIRECTORY_TOOL_NAME,
   MOVE_PROJECT_FILE_TOOL_NAME,
   COPY_PROJECT_FILE_TOOL_NAME,
+  GIT_STATUS_TOOL_NAME,
+  GIT_DIFF_TOOL_NAME,
+  GIT_LOG_TOOL_NAME,
   RUN_CHECK_TOOL_NAME,
   UPDATE_PLAN_TOOL_NAME,
   'list_workspace_files',
@@ -1244,6 +1250,21 @@ export function generateDeterministicMockReply(
       const src = typeof parsed?.source === 'string' ? parsed.source : 'source';
       const dest = typeof parsed?.destination === 'string' ? parsed.destination : 'destination';
       return `Copied \`${src}\` to \`${dest}\` inside the scoped project folder.`;
+    }
+
+    if (lastMsg.name === GIT_STATUS_TOOL_NAME) {
+      const branch = typeof parsed?.branch === 'string' ? parsed.branch : 'repo';
+      const count = typeof parsed?.count === 'number' ? parsed.count : 0;
+      return `Git status on \`${branch}\`: ${count} changed file${count === 1 ? '' : 's'}.`;
+    }
+
+    if (lastMsg.name === GIT_DIFF_TOOL_NAME) {
+      return parsed?.empty ? 'No Git diff changes.' : 'Retrieved scoped Git diff.';
+    }
+
+    if (lastMsg.name === GIT_LOG_TOOL_NAME) {
+      const count = typeof parsed?.count === 'number' ? parsed.count : 0;
+      return `Retrieved ${count} recent Git commit${count === 1 ? '' : 's'}.`;
     }
 
     if (lastMsg.name === LIST_FILES_TOOL_NAME || lastMsg.name === FIND_FILES_TOOL_NAME) {

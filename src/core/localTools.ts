@@ -25,6 +25,9 @@ export const DELETE_DIRECTORY_TOOL_NAME = 'delete_directory';
 export const CREATE_DIRECTORY_TOOL_NAME = 'create_directory';
 export const MOVE_PROJECT_FILE_TOOL_NAME = 'move_project_file';
 export const COPY_PROJECT_FILE_TOOL_NAME = 'copy_project_file';
+export const GIT_STATUS_TOOL_NAME = 'git_status';
+export const GIT_DIFF_TOOL_NAME = 'git_diff';
+export const GIT_LOG_TOOL_NAME = 'git_log';
 export const RUN_CHECK_TOOL_NAME = 'run_check';
 export const UPDATE_PLAN_TOOL_NAME = 'update_plan';
 
@@ -42,6 +45,9 @@ export const SCOPED_FOLDER_TOOL_NAMES = new Set([
   CREATE_DIRECTORY_TOOL_NAME,
   MOVE_PROJECT_FILE_TOOL_NAME,
   COPY_PROJECT_FILE_TOOL_NAME,
+  GIT_STATUS_TOOL_NAME,
+  GIT_DIFF_TOOL_NAME,
+  GIT_LOG_TOOL_NAME,
 ]);
 
 export const LIST_FILES_TOOL_DEFINITION: ToolDefinition = {
@@ -317,6 +323,56 @@ export const COPY_PROJECT_FILE_TOOL_DEFINITION: ToolDefinition = {
   },
 };
 
+export const GIT_STATUS_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: GIT_STATUS_TOOL_NAME,
+    description:
+      'Read-only Git branch and changed-files status strictly inside the opened project folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        subdir: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+};
+
+export const GIT_DIFF_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: GIT_DIFF_TOOL_NAME,
+    description:
+      'Read-only Git unified diff (working tree or staged) strictly inside the opened project folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        staged: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+};
+
+export const GIT_LOG_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: GIT_LOG_TOOL_NAME,
+    description:
+      'Read-only recent Git commit history strictly inside the opened project folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 40 },
+      },
+      additionalProperties: false,
+    },
+  },
+};
+
 export const RUN_CHECK_TOOL_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
@@ -479,6 +535,9 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
     [CREATE_DIRECTORY_TOOL_NAME]: 'Mkdir',
     [MOVE_PROJECT_FILE_TOOL_NAME]: 'Move',
     [COPY_PROJECT_FILE_TOOL_NAME]: 'Copy',
+    [GIT_STATUS_TOOL_NAME]: 'GitStatus',
+    [GIT_DIFF_TOOL_NAME]: 'GitDiff',
+    [GIT_LOG_TOOL_NAME]: 'GitLog',
     [RUN_CHECK_TOOL_NAME]: 'Check',
     [UPDATE_PLAN_TOOL_NAME]: 'Plan',
   };
@@ -701,6 +760,9 @@ export function selectOptInLocalAndMcpTools(
     }
     if (includeExtraLifecycleTools) {
       definitions.push(DELETE_DIRECTORY_TOOL_DEFINITION);
+      definitions.push(GIT_STATUS_TOOL_DEFINITION);
+      definitions.push(GIT_DIFF_TOOL_DEFINITION);
+      definitions.push(GIT_LOG_TOOL_DEFINITION);
     }
   }
   if (sessionKind === 'agent' && includeUpdatePlan) {
@@ -802,7 +864,8 @@ Root folder: ${projectTools.rootDir.trim()}
 - \`edit_project_file\`: Make targeted surgical edits to existing files (preferred over full rewrites; asks user confirmation with diff preview).
 - \`write_project_file\`: Create a new file or overwrite an entire file in this folder (always asks the user for per-write confirmation).
 - \`create_directory\` / \`move_project_file\` / \`copy_project_file\`: Create directories, move/rename, or copy files strictly inside this project folder.
-- \`delete_project_file\` / \`delete_directory\`: Delete a regular file or directory strictly inside this project folder (always asks confirmation).`,
+- \`delete_project_file\` / \`delete_directory\`: Delete a regular file or directory strictly inside this project folder (always asks confirmation).
+- \`git_status\` / \`git_diff\` / \`git_log\`: Read-only Git status, diff, and commit history scoped to this project folder.`,
     );
   }
 
@@ -1616,6 +1679,39 @@ export function parseRunCheckArgs(rawArgs: string):
   return { ok: true, command: cmd, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
 }
 
+export function parseGitStatusArgs(rawArgs: string): { subdir: string } {
+  const parsed = rawArgs.trim() ? parseToolArgumentsJson(rawArgs) : {};
+  if (!parsed) return { subdir: '' };
+  return { subdir: pickFirstString(parsed, ['subdir', 'path', 'dir', 'folder']) };
+}
+
+export function parseGitDiffArgs(rawArgs: string): {
+  path: string;
+  staged: boolean;
+  maxChars?: number;
+} {
+  const parsed = rawArgs.trim() ? parseToolArgumentsJson(rawArgs) : {};
+  if (!parsed) return { path: '', staged: false };
+  const filePath = pickFirstString(parsed, ['path', 'file_path', 'filepath', 'file', 'target']);
+  const maxChars = parseFiniteInt(parsed.max_chars ?? parsed.maxChars);
+  return {
+    path: filePath,
+    staged: parsed.staged === true,
+    ...(maxChars !== undefined ? { maxChars } : {}),
+  };
+}
+
+export function parseGitLogArgs(rawArgs: string): { path: string; limit?: number } {
+  const parsed = rawArgs.trim() ? parseToolArgumentsJson(rawArgs) : {};
+  if (!parsed) return { path: '' };
+  const filePath = pickFirstString(parsed, ['path', 'file_path', 'filepath', 'file', 'target']);
+  const limit = parseFiniteInt(parsed.limit ?? parsed.n ?? parsed.max_count ?? parsed.count);
+  return {
+    path: filePath,
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
 async function postJsonApi<T>(
   url: string,
   body: Record<string, unknown>,
@@ -1852,6 +1948,50 @@ export async function deleteProjectDirectoryApi(params: {
     removedDirs?: number;
     error?: string;
   }>('/api/project/delete-directory', params);
+}
+
+export async function gitProjectStatusApi(params: { rootDir: string; subdir?: string }) {
+  return postJsonApi<{
+    ok: boolean;
+    branch?: string;
+    scope?: string;
+    clean?: boolean;
+    count?: number;
+    changes?: Array<{ status: string; path: string }>;
+    truncated?: boolean;
+    error?: string;
+  }>('/api/project/git-status', params);
+}
+
+export async function gitProjectDiffApi(params: {
+  rootDir: string;
+  path?: string;
+  staged?: boolean;
+  maxChars?: number;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    staged?: boolean;
+    path?: string;
+    empty?: boolean;
+    diff?: string;
+    truncated?: boolean;
+    error?: string;
+  }>('/api/project/git-diff', params);
+}
+
+export async function gitProjectLogApi(params: {
+  rootDir: string;
+  path?: string;
+  limit?: number;
+}) {
+  return postJsonApi<{
+    ok: boolean;
+    path?: string;
+    count?: number;
+    commits?: Array<{ hash: string; date: string; author: string; subject: string }>;
+    error?: string;
+  }>('/api/project/git-log', params);
 }
 
 export async function copyProjectFileApi(params: {

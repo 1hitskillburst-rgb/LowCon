@@ -531,6 +531,17 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
       });
     }
 
+    if (tool === 'git_status' || tool === 'git_diff' || tool === 'git_log') {
+      return JSON.stringify({
+        status,
+        tool,
+        branch: parsed.branch,
+        count: parsed.count,
+        path: parsed.path,
+        note: 'Older git output compacted.',
+      });
+    }
+
     if (
       tool === 'write_project_file' ||
       tool === 'edit_project_file' ||

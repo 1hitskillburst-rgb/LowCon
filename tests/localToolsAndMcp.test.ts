@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -29,6 +30,12 @@ import {
   finalizeCompletedPlanSteps,
   FIND_FILES_TOOL_NAME,
   findProjectFilesApi,
+  GIT_DIFF_TOOL_NAME,
+  GIT_LOG_TOOL_NAME,
+  GIT_STATUS_TOOL_NAME,
+  gitProjectDiffApi,
+  gitProjectLogApi,
+  gitProjectStatusApi,
   LIST_FILES_TOOL_NAME,
   MOVE_PROJECT_FILE_TOOL_NAME,
   moveProjectFileApi,
@@ -37,6 +44,9 @@ import {
   parseDeleteDirectoryArgs,
   parseDeleteProjectFileArgs,
   parseFindFilesArgs,
+  parseGitDiffArgs,
+  parseGitLogArgs,
+  parseGitStatusArgs,
   parseMoveProjectFileArgs,
   parseReadFilesBatchArgs,
   parseRunCheckArgs,
@@ -98,6 +108,29 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     count?: number;
     succeeded?: number;
     results?: Array<{ ok: boolean; path?: string; startLine?: number; endLine?: number; content?: string; error?: string }>;
+    error?: string;
+  };
+  getProjectGitStatus: (params: { rootDir: string; subdir?: string }) => {
+    ok: boolean;
+    branch?: string;
+    count?: number;
+    changes?: Array<{ status: string; path: string }>;
+    error?: string;
+  };
+  getProjectGitDiff: (params: {
+    rootDir: string;
+    filePath?: string;
+    staged?: boolean;
+    maxChars?: number;
+  }) => { ok: boolean; empty?: boolean; diff?: string; error?: string };
+  getProjectGitLog: (params: {
+    rootDir: string;
+    filePath?: string;
+    limit?: number;
+  }) => {
+    ok: boolean;
+    count?: number;
+    commits?: Array<{ hash: string; date: string; author: string; subject: string }>;
     error?: string;
   };
   searchInProjectFiles: (params: { rootDir: string; query: string }) => {
@@ -1598,6 +1631,98 @@ test('find_files and read_files_batch support globs, multi-file reads, and stric
     assert.match(batchJson.results?.[0]?.content ?? '', /2: line2/);
     assert.match(batchJson.results?.[1]?.content ?? '', /1: test1/);
     assert.equal(batchJson.results?.[2]?.ok, false);
+  } finally {
+    await closeHttp(apiServer);
+    fs.rmSync(tempParent, { recursive: true, force: true });
+  }
+});
+
+test('git_status, git_diff, and git_log enforce repo-root scoping, block parent repo escape, and inspect commits/changes', async () => {
+  assert.equal(GIT_STATUS_TOOL_NAME, 'git_status');
+  assert.equal(GIT_DIFF_TOOL_NAME, 'git_diff');
+  assert.equal(GIT_LOG_TOOL_NAME, 'git_log');
+  assert.equal(typeof gitProjectStatusApi, 'function');
+  assert.equal(typeof gitProjectDiffApi, 'function');
+  assert.equal(typeof gitProjectLogApi, 'function');
+
+  assert.equal(parseGitStatusArgs(JSON.stringify({ path: 'src' })).subdir, 'src');
+  assert.equal(parseGitDiffArgs(JSON.stringify({ file: 'app.ts', staged: true })).staged, true);
+  assert.equal(parseGitLogArgs(JSON.stringify({ n: 5, file: 'app.ts' })).limit, 5);
+
+  const tempParent = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-git-tools-'));
+  const rootDir = path.join(tempParent, 'repo');
+  const subOnlyDir = path.join(rootDir, 'nested');
+  fs.mkdirSync(subOnlyDir, { recursive: true });
+  fs.writeFileSync(path.join(rootDir, 'app.ts'), 'export const v = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(subOnlyDir, 'mod.ts'), 'export const m = 1;\n', 'utf8');
+
+  execFileSync('git', ['init'], { cwd: rootDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: rootDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: rootDir, stdio: 'ignore' });
+  execFileSync('git', ['add', '.'], { cwd: rootDir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'initial commit'], { cwd: rootDir, stdio: 'ignore' });
+
+  // Modify tracked file and add untracked file
+  fs.writeFileSync(path.join(rootDir, 'app.ts'), 'export const v = 2;\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'extra.txt'), 'untracked\n', 'utf8');
+
+  const apiApp = createApiApp();
+  const apiServer = apiApp.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => apiServer.once('listening', resolve));
+  const apiUrl = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
+
+  try {
+    // Subfolder inside a parent repo must reject parent-repo git exposure
+    const nestedBoundaryErr = projectTools.getProjectGitStatus({ rootDir: subOnlyDir });
+    assert.equal(nestedBoundaryErr.ok, false);
+    assert.match(nestedBoundaryErr.error ?? '', /outside/i);
+
+    // Path traversal blocked
+    const escapeDiff = projectTools.getProjectGitDiff({ rootDir, filePath: '../outside.txt' });
+    assert.equal(escapeDiff.ok, false);
+
+    // Status via API
+    const statusResp = await fetch(`${apiUrl}/api/project/git-status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir }),
+    });
+    assert.equal(statusResp.status, 200);
+    const statusJson = (await statusResp.json()) as {
+      ok: boolean;
+      count?: number;
+      changes?: Array<{ status: string; path: string }>;
+    };
+    assert.equal(statusJson.ok, true);
+    assert.equal(statusJson.count, 2);
+
+    // Diff via API
+    const diffResp = await fetch(`${apiUrl}/api/project/git-diff`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, path: 'app.ts' }),
+    });
+    assert.equal(diffResp.status, 200);
+    const diffJson = (await diffResp.json()) as { ok: boolean; empty?: boolean; diff?: string };
+    assert.equal(diffJson.ok, true);
+    assert.equal(diffJson.empty, false);
+    assert.match(diffJson.diff ?? '', /\+export const v = 2;/);
+
+    // Log via API
+    const logResp = await fetch(`${apiUrl}/api/project/git-log`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootDir, limit: 5 }),
+    });
+    assert.equal(logResp.status, 200);
+    const logJson = (await logResp.json()) as {
+      ok: boolean;
+      count?: number;
+      commits?: Array<{ hash: string; subject: string }>;
+    };
+    assert.equal(logJson.ok, true);
+    assert.equal(logJson.count, 1);
+    assert.equal(logJson.commits?.[0]?.subject, 'initial commit');
   } finally {
     await closeHttp(apiServer);
     fs.rmSync(tempParent, { recursive: true, force: true });
