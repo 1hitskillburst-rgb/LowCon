@@ -15,6 +15,7 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  Type,
   Unlock,
   Wrench,
   X,
@@ -47,7 +48,19 @@ import {
   SETTINGS_CATEGORIES,
   type SettingsCategoryId,
 } from '../../core/settingsCategories';
-import { createDefaultTheme, THEME_PRESETS } from '../../core/theme';
+import {
+  clampFontSizePx,
+  createDefaultTheme,
+  DEFAULT_FONT_FAMILY,
+  DEFAULT_FONT_SIZE_PX,
+  FONT_FAMILY_OPTIONS,
+  FONT_SIZE_PRESETS,
+  getFontFamilyOption,
+  MAX_FONT_SIZE_PX,
+  MIN_FONT_SIZE_PX,
+  resolveFontFamilyPreset,
+  THEME_PRESETS,
+} from '../../core/theme';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
 import {
   getEffectiveContextLimit,
@@ -680,6 +693,175 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
           </section>
+
+          {/* 1b. Typography: Font Family & Font Size */}
+          {(() => {
+            const activeFontId = resolveFontFamilyPreset(settings.fontFamily);
+            const activeFontOpt = getFontFamilyOption(activeFontId);
+            const activeFontSize = clampFontSizePx(settings.fontSize);
+            const hasCustomTypography =
+              activeFontId !== DEFAULT_FONT_FAMILY || activeFontSize !== DEFAULT_FONT_SIZE_PX;
+
+            return (
+              <section
+                data-testid="settings-typography-section"
+                className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <Type className="mt-0.5 h-4 w-4 shrink-0 text-[var(--lc-surf-ink)]" />
+                    <div>
+                      <h2 className="text-[15px] font-bold text-[var(--lc-surf-ink)]">
+                        Font Family &amp; Size
+                      </h2>
+                      <p className="mt-0.5 text-[12.5px] text-[var(--lc-surf-mute)]">
+                        Choose a bundled offline reading font and comfortable text size. All fonts
+                        load locally with zero external requests.
+                      </p>
+                    </div>
+                  </div>
+                  {hasCustomTypography && (
+                    <button
+                      type="button"
+                      data-testid="reset-typography-button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          fontFamily: DEFAULT_FONT_FAMILY,
+                          fontSize: DEFAULT_FONT_SIZE_PX,
+                        })
+                      }
+                      className="rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
+                    >
+                      Reset to Default
+                    </button>
+                  )}
+                </div>
+
+                {/* Font Size Slider & Quick Presets */}
+                <div className="mt-4 rounded-[7px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]/50 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="font-size-slider"
+                      className="text-[13px] font-semibold text-[var(--lc-surf-ink)]"
+                    >
+                      Font Size
+                    </label>
+                    <span
+                      data-testid="font-size-value"
+                      className="rounded-[5px] bg-[var(--lc-surface)] px-2 py-0.5 font-mono text-[12px] font-bold text-[var(--lc-accent)] tabular-nums"
+                    >
+                      {activeFontSize}px
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 flex items-center gap-3">
+                    <span className="text-[11px] font-medium text-[var(--lc-surf-mute)]">
+                      {MIN_FONT_SIZE_PX}px
+                    </span>
+                    <input
+                      id="font-size-slider"
+                      data-testid="font-size-slider"
+                      type="range"
+                      min={MIN_FONT_SIZE_PX}
+                      max={MAX_FONT_SIZE_PX}
+                      step={1}
+                      value={activeFontSize}
+                      onChange={(e) =>
+                        onUpdateSettings({ fontSize: clampFontSizePx(Number(e.target.value)) })
+                      }
+                      className="flex-1 accent-[var(--lc-accent)]"
+                    />
+                    <span className="text-[11px] font-medium text-[var(--lc-surf-mute)]">
+                      {MAX_FONT_SIZE_PX}px
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 flex flex-wrap gap-1.5" role="group" aria-label="Font size presets">
+                    {FONT_SIZE_PRESETS.map((preset) => {
+                      const isActive = activeFontSize === preset.sizePx;
+                      return (
+                        <button
+                          key={preset.sizePx}
+                          type="button"
+                          data-testid={`font-size-preset-${preset.sizePx}`}
+                          aria-pressed={isActive}
+                          onClick={() => onUpdateSettings({ fontSize: preset.sizePx })}
+                          className={`rounded-[5px] border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                            isActive
+                              ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                              : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]'
+                          }`}
+                        >
+                          {preset.label} ({preset.sizePx}px)
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Font Family Grid */}
+                <div className="mt-4">
+                  <div className="mb-2 text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                    Font Family
+                  </div>
+                  <div
+                    className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
+                    role="group"
+                    aria-label="Font family options"
+                  >
+                    {FONT_FAMILY_OPTIONS.map((opt) => {
+                      const isActive = activeFontId === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`font-option-${opt.id}`}
+                          aria-pressed={isActive}
+                          onClick={() => onUpdateSettings({ fontFamily: opt.id })}
+                          className={`rounded-[7px] border px-3 py-2.5 text-left transition-colors ${
+                            isActive
+                              ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/12 text-[var(--lc-surf-ink)]'
+                              : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              style={{ fontFamily: opt.cssFamily }}
+                              className="truncate text-[14.5px] font-semibold text-[var(--lc-surf-ink)]"
+                            >
+                              {opt.label}
+                            </span>
+                            <span className="shrink-0 rounded bg-[var(--lc-bg)] px-1.5 py-[1px] text-[10px] font-medium text-[var(--lc-surf-mute)]">
+                              {opt.category}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] text-[var(--lc-surf-mute)]">
+                            {opt.description}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Live Typography Preview */}
+                <div
+                  data-testid="typography-live-preview"
+                  style={{
+                    fontFamily: activeFontOpt.cssFamily,
+                    fontSize: `${activeFontSize}px`,
+                  }}
+                  className="mt-4 rounded-[7px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]/50 px-4 py-3 leading-relaxed text-[var(--lc-surf-ink)]"
+                >
+                  <div className="mb-0.5 text-[11px] font-semibold tracking-wide text-[var(--lc-surf-mute)] uppercase">
+                    Live Preview · {activeFontOpt.label} · {activeFontSize}px
+                  </div>
+                  The quick brown fox jumps over the lazy dog — clarity and calm typography on local
+                  hardware (0123456789).
+                </div>
+              </section>
+            );
+          })()}
               </>
             )}
 

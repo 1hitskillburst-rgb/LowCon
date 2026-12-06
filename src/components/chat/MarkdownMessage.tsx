@@ -140,7 +140,9 @@ const CodeBlockView: React.FC<{ lang: string; code: string; closed: boolean; com
       </div>
       <pre
         className={`overflow-x-auto px-3.5 py-3 font-mono leading-relaxed ${
-          compact ? 'text-[12px]' : 'text-[13px]'
+          compact
+            ? 'text-[length:calc(12px*var(--lc-font-scale,1))]'
+            : 'text-[length:calc(13px*var(--lc-font-scale,1))]'
         }`}
       >
         <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
@@ -272,12 +274,12 @@ function renderInline(
 }
 
 const HEADING_CLASSES: Record<1 | 2 | 3 | 4 | 5 | 6, string> = {
-  1: 'mt-3 mb-1.5 text-[21px] font-bold tracking-tight text-[var(--lc-ink)]',
-  2: 'mt-3 mb-1.5 text-[18px] font-bold tracking-tight text-[var(--lc-ink)]',
-  3: 'mt-2.5 mb-1 text-[16px] font-semibold text-[var(--lc-ink)]',
-  4: 'mt-2 mb-1 text-[15px] font-semibold text-[var(--lc-ink)]',
-  5: 'mt-2 mb-1 text-[14px] font-semibold text-[var(--lc-ink2)]',
-  6: 'mt-2 mb-1 text-[13px] font-semibold uppercase tracking-wide text-[var(--lc-ink2)]',
+  1: 'mt-3 mb-1.5 text-[length:calc(21px*var(--lc-font-scale,1))] font-bold tracking-tight text-[var(--lc-ink)]',
+  2: 'mt-3 mb-1.5 text-[length:calc(18px*var(--lc-font-scale,1))] font-bold tracking-tight text-[var(--lc-ink)]',
+  3: 'mt-2.5 mb-1 text-[length:calc(16px*var(--lc-font-scale,1))] font-semibold text-[var(--lc-ink)]',
+  4: 'mt-2 mb-1 text-[length:calc(15px*var(--lc-font-scale,1))] font-semibold text-[var(--lc-ink)]',
+  5: 'mt-2 mb-1 text-[length:calc(14px*var(--lc-font-scale,1))] font-semibold text-[var(--lc-ink2)]',
+  6: 'mt-2 mb-1 text-[length:calc(13px*var(--lc-font-scale,1))] font-semibold uppercase tracking-wide text-[var(--lc-ink2)]',
 };
 
 const ALIGN_CLASS: Record<'left' | 'center' | 'right', string> = {
@@ -383,7 +385,7 @@ function renderBlocks(
               {style.icon}
               <span>{block.title}</span>
             </div>
-            <div className="space-y-1.5 text-[14px] text-[var(--lc-ink)]">
+            <div className="space-y-1.5 text-[length:calc(14px*var(--lc-font-scale,1))] text-[var(--lc-ink)]">
               {renderBlocks(block.blocks, key, compact, options)}
             </div>
           </div>
@@ -392,7 +394,7 @@ function renderBlocks(
       case 'table':
         return (
           <div key={key} className="my-2 overflow-x-auto rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)]">
-            <table className="w-full border-collapse text-left text-[13.5px]">
+            <table className="w-full border-collapse text-left text-[length:calc(13.5px*var(--lc-font-scale,1))]">
               <thead className="border-b border-[var(--lc-surf-line)] bg-[var(--lc-panel)]">
                 <tr>
                   {block.headers.map((header, hIdx) => {
@@ -443,7 +445,7 @@ function renderBlocks(
             <summary className="cursor-pointer text-[13.5px] font-semibold text-[var(--lc-surf-ink)]">
               {renderInline(block.summary, `${key}-summary`, options)}
             </summary>
-            <div className="mt-2 space-y-2 border-t border-[var(--lc-surf-line)] pt-2 text-[14px]">
+            <div className="mt-2 space-y-2 border-t border-[var(--lc-surf-line)] pt-2 text-[length:calc(14px*var(--lc-font-scale,1))]">
               {renderBlocks(block.blocks, `${key}-body`, compact, options)}
             </div>
           </details>
@@ -512,8 +514,8 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({
       data-testid={compact ? 'markdown-compact' : 'markdown-message'}
       className={
         compact
-          ? 'space-y-2 text-[12.5px] leading-relaxed break-words text-[var(--lc-ink2)]'
-          : 'space-y-2.5 text-[15.5px] leading-relaxed break-words text-[var(--lc-ink)]'
+          ? 'space-y-2 text-[length:calc(12.5px*var(--lc-font-scale,1))] leading-relaxed break-words text-[var(--lc-ink2)]'
+          : 'space-y-2.5 text-[length:calc(15.5px*var(--lc-font-scale,1))] leading-relaxed break-words text-[var(--lc-ink)]'
       }
     >
       {renderBlocks(blocks, 'md', compact, parseOptions)}

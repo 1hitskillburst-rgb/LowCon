@@ -1,15 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { SettingsView } from '../src/components/views/SettingsView.tsx';
+import { createDefaultWorkspace } from '../src/core/storage.ts';
 import {
   isNearScrollbarEdge,
   SCROLL_PROXIMITY_PX,
 } from '../src/core/scrollbarProximity.ts';
 import {
+  clampFontSizePx,
   computeThemeCssVariables,
+  computeTypographyCssVariables,
   createDefaultTheme,
+  DEFAULT_FONT_FAMILY,
+  DEFAULT_FONT_SIZE_PX,
+  FONT_FAMILY_OPTIONS,
   getTpsColorVar,
   getTpsTier,
   isDarkColor,
+  MAX_FONT_SIZE_PX,
+  MIN_FONT_SIZE_PX,
+  resolveFontFamilyPreset,
   THEME_PRESETS,
 } from '../src/core/theme.ts';
 
@@ -176,4 +188,70 @@ test('isNearScrollbarEdge reveals scrollbars only when pointer is close to scrol
   // Close to bottom horizontal scrollbar when horizontal scrolling exists -> revealed
   assert.equal(isNearScrollbarEdge(rect, 250, 440, false, true), true);
   assert.equal(isNearScrollbarEdge(rect, 250, 440, true, false), false);
+});
+
+test('typography presets include Comfortaa, Cormorant Garamond, popular offline fonts, and size clamping', () => {
+  const byId = Object.fromEntries(FONT_FAMILY_OPTIONS.map((f) => [f.id, f]));
+  assert.ok(byId.comfortaa);
+  assert.ok(byId.cormorant_garamond);
+  assert.ok(byId.inter);
+  assert.ok(byId.plus_jakarta_sans);
+  assert.ok(byId.dm_sans);
+  assert.ok(byId.lora);
+  assert.ok(byId.merriweather);
+  assert.ok(byId.jetbrains_mono);
+  assert.ok(byId.system);
+
+  assert.equal(resolveFontFamilyPreset('comfortaa'), 'comfortaa');
+  assert.equal(resolveFontFamilyPreset('cormorant_garamond'), 'cormorant_garamond');
+  assert.equal(resolveFontFamilyPreset('unknown_font'), DEFAULT_FONT_FAMILY);
+
+  assert.equal(clampFontSizePx(undefined), DEFAULT_FONT_SIZE_PX);
+  assert.equal(clampFontSizePx(4), MIN_FONT_SIZE_PX);
+  assert.equal(clampFontSizePx(99), MAX_FONT_SIZE_PX);
+  assert.equal(clampFontSizePx(18.6), 19);
+
+  const comfortaaVars = computeTypographyCssVariables({
+    fontFamily: 'comfortaa',
+    fontSize: 18,
+  });
+  assert.match(comfortaaVars['--lc-font-family'], /"Comfortaa"/);
+  assert.equal(comfortaaVars['--lc-font-size'], '18px');
+  assert.equal(comfortaaVars['--lc-font-scale'], '1.2');
+
+  const cormorantVars = computeTypographyCssVariables({
+    fontFamily: 'cormorant_garamond',
+    fontSize: 15,
+  });
+  assert.match(cormorantVars['--lc-font-family'], /"Cormorant Garamond"/);
+  assert.equal(cormorantVars['--lc-font-scale'], '1');
+
+  const ws = createDefaultWorkspace();
+  const html = renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      settings: {
+        ...ws.settings,
+        fontFamily: 'cormorant_garamond',
+        fontSize: 17,
+      },
+      models: ws.models,
+      activeModel: ws.models[0],
+      diagnosticEntries: [],
+      isTestingConnection: false,
+      initialCategory: 'appearance',
+      onUpdateSettings: () => {},
+      onSwitchBackend: () => {},
+      onTestLmStudioConnection: async () => {},
+      onSelectLmModel: () => {},
+      onLockVault: async () => ({ ok: true }),
+      onClearDiagnostics: () => {},
+    }),
+  );
+
+  assert.match(html, /data-testid="settings-typography-section"/);
+  assert.match(html, /data-testid="font-size-slider"/);
+  assert.match(html, /data-testid="font-size-value"[^>]*>17px</);
+  assert.match(html, /data-testid="font-option-comfortaa"/);
+  assert.match(html, /data-testid="font-option-cormorant_garamond"[^>]*aria-pressed="true"/);
+  assert.match(html, /data-testid="typography-live-preview"/);
 });

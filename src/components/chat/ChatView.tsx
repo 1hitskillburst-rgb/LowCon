@@ -1007,7 +1007,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           : msg.content;
                       return (
                         <div className="space-y-1.5">
-                          <div className="space-y-2 border-l-[3px] border-[var(--lc-quote-bar)] py-0.5 pl-4 text-[15px] leading-relaxed text-[var(--lc-ink)]">
+                          <div className="space-y-2 border-l-[3px] border-[var(--lc-quote-bar)] py-0.5 pl-4 text-[length:calc(15px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-ink)]">
                             {msg.attachedFiles && msg.attachedFiles.length > 0 && (
                               <div className="flex flex-wrap gap-1.5">
                                 {msg.attachedFiles.map((att) => (
@@ -1672,7 +1672,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ? 'Describe a coding task, refactor, bug investigation, or paste an image...'
                 : 'Message local model (or paste/upload images). Nothing leaves this device.'
             }
-            className="w-full resize-none border-0 bg-transparent text-[14.5px] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none"
+            className="w-full resize-none border-0 bg-transparent text-[length:calc(14.5px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none"
           />
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">

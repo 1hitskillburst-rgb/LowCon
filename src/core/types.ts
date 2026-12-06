@@ -295,6 +295,17 @@ export interface ModelProfile {
 
 export type ThemePresetId = 'white' | 'gray' | 'black' | 'custom';
 
+export type FontFamilyPresetId =
+  | 'system'
+  | 'inter'
+  | 'plus_jakarta_sans'
+  | 'dm_sans'
+  | 'comfortaa'
+  | 'cormorant_garamond'
+  | 'lora'
+  | 'merriweather'
+  | 'jetbrains_mono';
+
 export interface ThemeSettings {
   preset: ThemePresetId;
   bg: string;
@@ -390,6 +401,8 @@ export interface AppSettings {
   connectionStatus: string;
   storageNamespace: string;
   theme?: ThemeSettings;
+  fontFamily?: FontFamilyPresetId;
+  fontSize?: number;
   chatWidth?: ChatWidthPreset;
   latexRenderingEnabled?: boolean;
   inlineContextBarEnabled?: boolean;

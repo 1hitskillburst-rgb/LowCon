@@ -10,11 +10,19 @@ import {
   sanitizePinnedModels,
 } from './modelNames';
 import { DEFAULT_LM_STUDIO_ENDPOINT, type DiagnosticLogger } from './privacy';
-import { createDefaultTheme, normalizeHexColor } from './theme';
+import {
+  clampFontSizePx,
+  createDefaultTheme,
+  DEFAULT_FONT_FAMILY,
+  DEFAULT_FONT_SIZE_PX,
+  normalizeHexColor,
+  resolveFontFamilyPreset,
+} from './theme';
 import { createEmptyTokenUsage, sanitizeTokenUsageHistory } from './tokenUsage';
 import type {
   AppSettings,
   BackendType,
+  FontFamilyPresetId,
   LocalPermissionMode,
   MemoryNote,
   ModelProfile,
@@ -43,6 +51,7 @@ export const DEFAULT_PROMPT_EFFORT_PROMPTS: PromptEffortPrompts = {
 const WORKSPACE_STORAGE_KEY = 'lowcon.workspace.v1';
 const VAULT_STORAGE_KEY = 'lowcon.vault.sealed.v1';
 const THEME_PREF_STORAGE_KEY = 'lowcon.theme.pref.v1';
+const TYPOGRAPHY_PREF_STORAGE_KEY = 'lowcon.typography.pref.v1';
 const DEFAULT_BUILTIN_MAX_CONTEXT = 131072;
 
 // In-memory AES-256-GCM key while an encrypted vault is unlocked.
@@ -102,6 +111,40 @@ export function loadSavedThemePreference(): ThemeSettings {
   }
 }
 
+export function saveTypographyPreference(typography?: {
+  fontFamily?: FontFamilyPresetId | string | null;
+  fontSize?: number | null;
+}): void {
+  try {
+    const sanitized = {
+      fontFamily: resolveFontFamilyPreset(typography?.fontFamily),
+      fontSize: clampFontSizePx(typography?.fontSize),
+    };
+    globalThis.localStorage?.setItem(TYPOGRAPHY_PREF_STORAGE_KEY, JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+export function loadSavedTypographyPreference(): {
+  fontFamily: FontFamilyPresetId;
+  fontSize: number;
+} {
+  try {
+    const raw = globalThis.localStorage?.getItem(TYPOGRAPHY_PREF_STORAGE_KEY);
+    if (!raw) {
+      return { fontFamily: DEFAULT_FONT_FAMILY, fontSize: DEFAULT_FONT_SIZE_PX };
+    }
+    const parsed = JSON.parse(raw) as { fontFamily?: string; fontSize?: number };
+    return {
+      fontFamily: resolveFontFamilyPreset(parsed?.fontFamily),
+      fontSize: clampFontSizePx(parsed?.fontSize),
+    };
+  } catch {
+    return { fontFamily: DEFAULT_FONT_FAMILY, fontSize: DEFAULT_FONT_SIZE_PX };
+  }
+}
+
 export function createUuid(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID();
@@ -131,6 +174,8 @@ export function createDefaultSettings(): AppSettings {
     connectionStatus: 'Not tested yet',
     storageNamespace: 'localStorage://lowcon.workspace.v1 (Unsealed — enable Vault for AES-256-GCM at rest)',
     theme: createDefaultTheme(),
+    fontFamily: DEFAULT_FONT_FAMILY,
+    fontSize: DEFAULT_FONT_SIZE_PX,
     chatWidth: 'default',
     latexRenderingEnabled: true,
     inlineContextBarEnabled: true,
@@ -269,6 +314,8 @@ function sanitizeLoadedSettings(
       ...(rawSettings?.modelIconOverrides ?? {}),
     },
     theme: mergedTheme,
+    fontFamily: resolveFontFamilyPreset(rawSettings?.fontFamily),
+    fontSize: clampFontSizePx(rawSettings?.fontSize),
     promptEffortPrompts: {
       ...DEFAULT_PROMPT_EFFORT_PROMPTS,
       ...(rawSettings?.promptEffortPrompts ?? {}),
@@ -346,6 +393,7 @@ export function createDefaultWorkspace(): PersistedWorkspace {
     settings: {
       ...createDefaultSettings(),
       theme: loadSavedThemePreference(),
+      ...loadSavedTypographyPreference(),
     },
     tokenUsage: createEmptyTokenUsage(),
   };
@@ -394,6 +442,10 @@ export function loadUnsealedWorkspace(logger: DiagnosticLogger): {
       ...(parsed.settings?.theme ?? {}),
     };
     saveThemePreference(mergedTheme);
+    saveTypographyPreference({
+      fontFamily: parsed.settings?.fontFamily,
+      fontSize: parsed.settings?.fontSize,
+    });
 
     return {
       workspace: {
@@ -541,6 +593,10 @@ export async function unsealWorkspaceVault(
       ...(rawWorkspace.settings?.theme ?? {}),
     };
     saveThemePreference(mergedTheme);
+    saveTypographyPreference({
+      fontFamily: rawWorkspace.settings?.fontFamily,
+      fontSize: rawWorkspace.settings?.fontSize,
+    });
 
     const workspace: PersistedWorkspace = {
       ...rawWorkspace,

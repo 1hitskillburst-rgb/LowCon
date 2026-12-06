@@ -98,6 +98,7 @@ import {
   persistActiveWorkspace,
   resetAndWipeVault,
   saveThemePreference,
+  saveTypographyPreference,
   sealWorkspaceVault,
   unsealWorkspaceVault,
 } from './core/storage';
@@ -851,15 +852,25 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Subscribe to diagnostic logger updates and apply active theme variables
+  // Subscribe to diagnostic logger updates and apply active theme + typography variables
   useEffect(() => {
-    applyThemeToDocument(workspace.settings.theme);
+    const typography = {
+      fontFamily: workspace.settings.fontFamily,
+      fontSize: workspace.settings.fontSize,
+    };
+    applyThemeToDocument(workspace.settings.theme, typography);
     if (!vaultLocked) {
       saveThemePreference(workspace.settings.theme);
+      saveTypographyPreference(typography);
     } else {
       setActiveOverlay(null);
     }
-  }, [workspace.settings.theme, vaultLocked]);
+  }, [
+    workspace.settings.theme,
+    workspace.settings.fontFamily,
+    workspace.settings.fontSize,
+    vaultLocked,
+  ]);
 
   useEffect(() => {
     logger.setLevel(workspace.settings.diagnosticLevel);

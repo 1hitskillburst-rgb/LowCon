@@ -1,4 +1,131 @@
-import type { ThemePresetId, ThemeSettings } from './types';
+import type { FontFamilyPresetId, ThemePresetId, ThemeSettings } from './types';
+
+export const DEFAULT_FONT_FAMILY: FontFamilyPresetId = 'system';
+export const DEFAULT_FONT_SIZE_PX = 15;
+export const MIN_FONT_SIZE_PX = 12;
+export const MAX_FONT_SIZE_PX = 22;
+
+export interface FontFamilyOption {
+  id: FontFamilyPresetId;
+  label: string;
+  category: 'System' | 'Sans-Serif' | 'Rounded' | 'Serif' | 'Monospace';
+  cssFamily: string;
+  description: string;
+}
+
+export const FONT_FAMILY_OPTIONS: readonly FontFamilyOption[] = [
+  {
+    id: 'system',
+    label: 'System Default',
+    category: 'System',
+    cssFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+    description: 'Native OS interface font',
+  },
+  {
+    id: 'comfortaa',
+    label: 'Comfortaa',
+    category: 'Rounded',
+    cssFamily: '"Comfortaa", -apple-system, BlinkMacSystemFont, sans-serif',
+    description: 'Smooth rounded geometric sans',
+  },
+  {
+    id: 'cormorant_garamond',
+    label: 'Cormorant Garamond',
+    category: 'Serif',
+    cssFamily: '"Cormorant Garamond", Georgia, "Times New Roman", serif',
+    description: 'Editorial high-contrast classic serif',
+  },
+  {
+    id: 'inter',
+    label: 'Inter',
+    category: 'Sans-Serif',
+    cssFamily: '"Inter", -apple-system, BlinkMacSystemFont, sans-serif',
+    description: 'Crisp high-legibility UI sans',
+  },
+  {
+    id: 'plus_jakarta_sans',
+    label: 'Plus Jakarta Sans',
+    category: 'Sans-Serif',
+    cssFamily: '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif',
+    description: 'Modern balanced geometric sans',
+  },
+  {
+    id: 'dm_sans',
+    label: 'DM Sans',
+    category: 'Sans-Serif',
+    cssFamily: '"DM Sans", -apple-system, BlinkMacSystemFont, sans-serif',
+    description: 'Clean low-contrast minimalist sans',
+  },
+  {
+    id: 'lora',
+    label: 'Lora',
+    category: 'Serif',
+    cssFamily: '"Lora", Georgia, "Times New Roman", serif',
+    description: 'Warm contemporary literary serif',
+  },
+  {
+    id: 'merriweather',
+    label: 'Merriweather',
+    category: 'Serif',
+    cssFamily: '"Merriweather", Georgia, "Times New Roman", serif',
+    description: 'Comfortable long-form reading serif',
+  },
+  {
+    id: 'jetbrains_mono',
+    label: 'JetBrains Mono',
+    category: 'Monospace',
+    cssFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    description: 'Structured developer monospace',
+  },
+] as const;
+
+export const FONT_SIZE_PRESETS: ReadonlyArray<{ label: string; sizePx: number }> = [
+  { label: 'Compact', sizePx: 13 },
+  { label: 'Default', sizePx: 15 },
+  { label: 'Comfortable', sizePx: 17 },
+  { label: 'Large', sizePx: 19 },
+  { label: 'Extra Large', sizePx: 21 },
+];
+
+const VALID_FONT_IDS = new Set<FontFamilyPresetId>(FONT_FAMILY_OPTIONS.map((f) => f.id));
+
+/** Resolves an arbitrary font family value to a supported offline font preset ID. */
+export function resolveFontFamilyPreset(value?: string | null): FontFamilyPresetId {
+  if (typeof value === 'string' && VALID_FONT_IDS.has(value as FontFamilyPresetId)) {
+    return value as FontFamilyPresetId;
+  }
+  return DEFAULT_FONT_FAMILY;
+}
+
+/** Returns font metadata for a given preset ID. */
+export function getFontFamilyOption(id?: string | null): FontFamilyOption {
+  const resolved = resolveFontFamilyPreset(id);
+  return FONT_FAMILY_OPTIONS.find((f) => f.id === resolved) ?? FONT_FAMILY_OPTIONS[0];
+}
+
+/** Clamps user font size smoothly into [12, 22] px. */
+export function clampFontSizePx(value?: number | null): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_FONT_SIZE_PX;
+  }
+  return Math.max(MIN_FONT_SIZE_PX, Math.min(MAX_FONT_SIZE_PX, Math.round(value)));
+}
+
+/** Computes CSS custom properties for typography (`--lc-font-family`, `--lc-font-size`, `--lc-font-scale`). */
+export function computeTypographyCssVariables(typography?: {
+  fontFamily?: FontFamilyPresetId | string | null;
+  fontSize?: number | null;
+}): Record<string, string> {
+  const fontOption = getFontFamilyOption(typography?.fontFamily);
+  const sizePx = clampFontSizePx(typography?.fontSize);
+  const scale = Number((sizePx / DEFAULT_FONT_SIZE_PX).toFixed(4));
+  return {
+    '--lc-font-family': fontOption.cssFamily,
+    '--font-sans': fontOption.cssFamily,
+    '--lc-font-size': `${sizePx}px`,
+    '--lc-font-scale': String(scale),
+  };
+}
 
 export interface ThemePresetDefinition {
   id: Exclude<ThemePresetId, 'custom'>;
@@ -250,14 +377,22 @@ export function getTpsColorVar(tps: number): string {
   return `var(--lc-tps-${tier})`;
 }
 
-export function applyThemeToDocument(theme?: Partial<ThemeSettings>): void {
+export function applyThemeToDocument(
+  theme?: Partial<ThemeSettings>,
+  typography?: {
+    fontFamily?: FontFamilyPresetId | string | null;
+    fontSize?: number | null;
+  },
+): void {
   if (typeof document === 'undefined') return;
   const { mode, codeMode, vars } = computeThemeCssVariables(theme);
+  const typoVars = computeTypographyCssVariables(typography);
   const root = document.documentElement;
   root.dataset.themeMode = mode;
   root.dataset.codeMode = codeMode;
+  root.dataset.fontFamily = resolveFontFamilyPreset(typography?.fontFamily);
   root.style.colorScheme = mode;
-  for (const [key, value] of Object.entries(vars)) {
+  for (const [key, value] of Object.entries({ ...vars, ...typoVars })) {
     root.style.setProperty(key, value);
   }
 }

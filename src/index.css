@@ -82,7 +82,15 @@
     overflow: hidden;
     background-color: var(--lc-bg);
     color: var(--lc-ink);
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-family: var(--lc-font-family, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif);
+    font-size: calc(16px * (1 + (var(--lc-font-scale, 1) - 1) * 0.45));
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font-family: inherit;
   }
 
   * {
