@@ -15,6 +15,9 @@ export const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/bmp',
 ]);
 
+export const IMAGE_FILE_UPLOAD_ACCEPT =
+  'image/png,image/jpeg,image/webp,image/gif,image/bmp,.png,.jpg,.jpeg,.webp,.gif,.bmp';
+
 const DATA_URL_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 export interface OpenAiContentTextPart {

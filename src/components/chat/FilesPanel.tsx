@@ -13,6 +13,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { extractUploadedFileContent, FILES_PANEL_UPLOAD_ACCEPT } from '../../core/fileExtractor';
 import { formatRelativeTime } from '../../core/privacy';
 import { countLines } from '../../core/tools';
 import type { WorkspaceFile } from '../../core/types';
@@ -84,15 +85,13 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
     const rejected: string[] = [];
 
     for (const file of Array.from(list)) {
-      if (file.size > MAX_WORKSPACE_FILE_BYTES) {
-        rejected.push(`${file.name} (> ${Math.round(MAX_WORKSPACE_FILE_BYTES / 1024)} KB)`);
-        continue;
-      }
-      try {
-        const content = await file.text();
-        accepted.push({ filename: file.name, content });
-      } catch {
-        rejected.push(`${file.name} (unreadable)`);
+      const res = await extractUploadedFileContent(file, {
+        maxOutputBytes: MAX_WORKSPACE_FILE_BYTES,
+      });
+      if (res.ok) {
+        accepted.push({ filename: res.filename, content: res.content });
+      } else {
+        rejected.push(res.error);
       }
     }
 
@@ -161,7 +160,7 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
           data-testid="files-upload-input"
           onChange={(e) => void handleFileInputChange(e)}
           className="hidden"
-          accept=".txt,.md,.markdown,.json,.csv,.tsv,.rs,.ts,.tsx,.js,.jsx,.py,.go,.c,.cpp,.h,.hpp,.html,.htm,.css,.yaml,.yml,.toml,.xml,.svg,.sh,.sql,.log,.ini,.env,.cfg"
+          accept={FILES_PANEL_UPLOAD_ACCEPT}
         />
         <button
           type="button"

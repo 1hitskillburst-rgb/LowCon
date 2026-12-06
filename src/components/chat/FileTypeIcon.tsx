@@ -22,6 +22,13 @@ export type FileTypeKind =
   | 'config'
   | 'svg'
   | 'csv'
+  | 'pdf'
+  | 'word'
+  | 'excel'
+  | 'slides'
+  | 'epub'
+  | 'xml'
+  | 'archive'
   | 'image'
   | 'text';
 
@@ -41,18 +48,31 @@ const EXT_TO_KIND: Record<string, FileTypeKind> = {
   cjs: 'javascript',
   html: 'html',
   htm: 'html',
+  vue: 'html',
+  svelte: 'html',
+  astro: 'html',
+  xml: 'xml',
+  plist: 'xml',
   css: 'css',
   scss: 'scss',
   sass: 'scss',
   less: 'css',
   json: 'json',
   jsonc: 'json',
+  jsonl: 'json',
+  ndjson: 'json',
   md: 'markdown',
   markdown: 'markdown',
   mdx: 'markdown',
+  rst: 'markdown',
+  adoc: 'markdown',
+  org: 'markdown',
+  tex: 'markdown',
+  bib: 'markdown',
   sh: 'shell',
   bash: 'shell',
   zsh: 'shell',
+  fish: 'shell',
   ps1: 'shell',
   psm1: 'shell',
   bat: 'shell',
@@ -66,18 +86,47 @@ const EXT_TO_KIND: Record<string, FileTypeKind> = {
   hpp: 'cpp',
   hh: 'cpp',
   java: 'java',
+  kt: 'java',
+  kts: 'java',
+  scala: 'java',
   sql: 'sql',
   sqlite: 'sql',
   db: 'sql',
+  prisma: 'sql',
   yaml: 'config',
   yml: 'config',
   toml: 'config',
   ini: 'config',
   conf: 'config',
+  cfg: 'config',
   env: 'config',
+  properties: 'config',
+  editorconfig: 'config',
+  tf: 'config',
+  hcl: 'config',
+  graphql: 'json',
+  gql: 'json',
+  proto: 'config',
   svg: 'svg',
   csv: 'csv',
   tsv: 'csv',
+  pdf: 'pdf',
+  docx: 'word',
+  doc: 'word',
+  odt: 'word',
+  rtf: 'word',
+  xlsx: 'excel',
+  xlsm: 'excel',
+  xls: 'excel',
+  ods: 'excel',
+  pptx: 'slides',
+  ppt: 'slides',
+  odp: 'slides',
+  epub: 'epub',
+  zip: 'archive',
+  eml: 'text',
+  srt: 'text',
+  vtt: 'text',
   png: 'image',
   jpg: 'image',
   jpeg: 'image',
@@ -502,6 +551,91 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
         <svg {...sharedProps}>
           <rect x="3" y="4" width="18" height="16" rx="2.4" stroke="#10B981" strokeWidth="1.8" />
           <path d="M3 9.5h18M3 14.5h18M9.5 4v16M15 4v16" stroke="#10B981" strokeWidth="1.5" />
+        </svg>
+      );
+
+    case 'pdf':
+      return (
+        <svg {...sharedProps}>
+          <path
+            d="M5.5 2.5h8.8L18.5 6.7V20a1.5 1.5 0 01-1.5 1.5H5.5A1.5 1.5 0 014 20V4a1.5 1.5 0 011.5-1.5z"
+            fill="#DC2626"
+          />
+          <path d="M14.3 2.5v4.2h4.2" fill="#FCA5A5" />
+          <path
+            d="M6.4 16.7v-4.8h1.9c1 0 1.6.6 1.6 1.5s-.6 1.5-1.6 1.5H7.6v1.8H6.4zm1.2-2.7h.6c.4 0 .6-.2.6-.6s-.2-.6-.6-.6h-.6v1.2zm3 2.7v-4.8h1.7c1.4 0 2.3.9 2.3 2.4s-.9 2.4-2.3 2.4h-1.7zm1.2-1h.5c.7 0 1.1-.5 1.1-1.4s-.4-1.4-1.1-1.4h-.5v2.8zm3.4 1v-4.8h3.1v1h-1.9v.9h1.6v1h-1.6v1.9h-1.2z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+
+    case 'word':
+      return (
+        <svg {...sharedProps}>
+          <rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#2563EB" />
+          <path
+            d="M6 7.5l2 9h1.6l1.7-5.8L13 16.5h1.6l2-9h-1.6l-1.2 5.9-1.7-5.9h-1.5l-1.7 5.9-1.2-5.9H6z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+
+    case 'excel':
+      return (
+        <svg {...sharedProps}>
+          <rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#16A34A" />
+          <path
+            d="M7.5 7.5l3.2 4.5-3.4 4.5h2l2.3-3.2 2.3 3.2h2l-3.4-4.5 3.2-4.5h-2l-2.1 3-2.1-3h-2z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+
+    case 'slides':
+      return (
+        <svg {...sharedProps}>
+          <rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#EA580C" />
+          <path
+            d="M7.5 16.5v-9h4.6c1.9 0 3.2 1.1 3.2 2.9 0 1.8-1.3 2.9-3.2 2.9H9.5v3.2h-2zm2-4.8h2.4c.9 0 1.4-.5 1.4-1.3 0-.8-.5-1.3-1.4-1.3H9.5v2.6z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+
+    case 'epub':
+      return (
+        <svg {...sharedProps}>
+          <path
+            d="M4.5 5.2c0-1.2 1-2.2 2.2-2.2H12v17H6.7c-1.2 0-2.2-.9-2.2-2V5.2zM19.5 5.2c0-1.2-1-2.2-2.2-2.2H12v17h5.3c1.2 0 2.2-.9 2.2-2V5.2z"
+            stroke="#84CC16"
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          <path d="M12 3v17" stroke="#84CC16" strokeWidth="1.6" />
+        </svg>
+      );
+
+    case 'xml':
+      return (
+        <svg {...sharedProps}>
+          <path
+            d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 5.5l-3 13"
+            stroke="#F97316"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+
+    case 'archive':
+      return (
+        <svg {...sharedProps}>
+          <rect x="3.5" y="4" width="17" height="16" rx="2.6" stroke="#A855F7" strokeWidth="1.8" />
+          <path
+            d="M10.5 4.5h3v2.4h-3V4.5zm0 3.6h3v2.4h-3V8.1zm-.7 4.2h4.4v3.4c0 .8-.7 1.5-1.5 1.5h-1.4c-.8 0-1.5-.7-1.5-1.5v-3.4z"
+            fill="#A855F7"
+          />
         </svg>
       );
 

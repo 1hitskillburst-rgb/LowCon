@@ -36,7 +36,12 @@ import {
   Play,
 } from 'lucide-react';
 import {
+  CHAT_COMPOSER_UPLOAD_ACCEPT,
+  extractUploadedFileContent,
+} from '../../core/fileExtractor';
+import {
   extractClipboardImageFiles,
+  IMAGE_FILE_UPLOAD_ACCEPT,
   isImageFileCandidate,
   MAX_ATTACHED_IMAGES_PER_MESSAGE,
   processImageFileForAttachment,
@@ -677,23 +682,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleIncomingFileList = async (files: File[]) => {
     if (files.length === 0) return;
     const imageFiles = files.filter((f) => isImageFileCandidate(f));
-    const textFiles = files.filter((f) => !isImageFileCandidate(f));
+    const docOrTextFiles = files.filter((f) => !isImageFileCandidate(f));
 
     if (imageFiles.length > 0) {
       await attachIncomingImages(imageFiles);
     }
 
-    if (textFiles.length > 0) {
-      const file = textFiles[0];
-      if (file.size > 128 * 1024) {
-        setFileError('Local file exceeds 128 KB text attachment limit.');
-        return;
-      }
-      try {
-        const content = await file.text();
-        onAttachFile({ name: file.name, content });
-      } catch {
-        setFileError('Failed to read selected local file.');
+    if (docOrTextFiles.length > 0) {
+      const file = docOrTextFiles[0];
+      const extracted = await extractUploadedFileContent(file);
+      if (extracted.ok) {
+        onAttachFile({ name: extracted.filename, content: extracted.content });
+      } else {
+        setFileError(extracted.error);
       }
     }
   };
@@ -1733,17 +1734,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               <input
                 ref={fileInputRef}
+                data-testid="chat-file-upload-input"
                 type="file"
                 multiple
-                accept=".txt,.md,.markdown,.log,.json,.csv,.tsv,.svg,.html,.htm,.yaml,.yml,.toml,.css,.sql,.sh,.rs,.ts,.tsx,.js,.jsx,.py,.go,.c,.cpp,.java,.png,.jpg,.jpeg,.webp,.gif,.bmp,image/png,image/jpeg,image/webp,image/gif"
+                accept={CHAT_COMPOSER_UPLOAD_ACCEPT}
                 onChange={(e) => void handleFileChange(e)}
                 className="hidden"
               />
               <button
                 type="button"
+                data-testid="attach-file-button"
                 onClick={() => fileInputRef.current?.click()}
-                aria-label="Attach local file or image"
-                title="Attach local file or image"
+                aria-label="Attach local file, document, or image"
+                title="Attach file, document (PDF, DOCX, XLSX, PPTX, RTF, IPYNB), or image"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
               >
                 <Paperclip className="h-3.5 w-3.5" />
@@ -1754,7 +1757,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 data-testid="image-file-input"
                 type="file"
                 multiple
-                accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,.png,.jpg,.jpeg,.webp,.gif,.bmp"
+                accept={IMAGE_FILE_UPLOAD_ACCEPT}
                 onChange={(e) => void handleImageInputChange(e)}
                 className="hidden"
               />
