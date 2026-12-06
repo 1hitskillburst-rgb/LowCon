@@ -43,7 +43,9 @@ import {
 import { detectArtifactPreviewKind, type ArtifactPreviewKind } from '../../core/artifactPreview';
 import { getPackedTokens } from '../../core/context';
 import { getBasenameFromPath } from '../../core/projectTree';
+import { getLocalProviderMeta, isInProcessTestProfile } from '../../core/localProviders';
 import {
+  filterVisibleLmModels,
   MODEL_SORT_OPTIONS,
   resolveModelDisplayName,
   resolveModelOrigin,
@@ -368,6 +370,7 @@ interface ChatViewProps {
   modelDisplayAliases?: Record<string, string>;
   modelIconOverrides?: Record<string, ModelOrigin>;
   pinnedModels?: string[];
+  hiddenModels?: string[];
   modelSortOrder?: ModelSortOrder;
   contextLimitOverride?: number;
   onTogglePinModel?: (modelId: string) => void;
@@ -437,6 +440,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   modelDisplayAliases,
   modelIconOverrides,
   pinnedModels = [],
+  hiddenModels = [],
   modelSortOrder = 'default',
   contextLimitOverride = 8192,
   onTogglePinModel,
@@ -585,7 +589,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     modelIconOverrides,
     contextLimit: effectiveContextLimit,
   });
-  const sortedLmModels = sortAndPinLmModels(connectedLmModels, {
+  const visibleConnectedLmModels = filterVisibleLmModels(connectedLmModels, hiddenModels);
+  const sortedLmModels = sortAndPinLmModels(visibleConnectedLmModels, {
     pinnedModels,
     sortOrder: modelSortOrder,
     modelDisplayAliases,
@@ -593,13 +598,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     contextLimit: effectiveContextLimit,
   });
   const activeSortMeta = MODEL_SORT_OPTIONS.find((opt) => opt.id === modelSortOrder);
-  const activeModelDisplayName =
-    activeModel?.backendType === 'lm_studio' && selectedLmModel
-      ? resolveModelDisplayName(selectedLmModel, modelDisplayAliases)
-      : activeModel?.name ?? 'Model';
+  const hasActiveServerModel = !isInProcessTestProfile(activeModel) && Boolean(selectedLmModel);
+  const activeProviderMeta = getLocalProviderMeta(activeModel?.backendType);
+  const activeModelDisplayName = hasActiveServerModel
+    ? resolveModelDisplayName(selectedLmModel, modelDisplayAliases)
+    : activeModel?.name ?? 'Model';
   const activeModelOrigin = resolveModelOrigin(
     {
-      modelId: activeModel?.backendType === 'lm_studio' ? selectedLmModel : undefined,
+      modelId: hasActiveServerModel ? selectedLmModel : activeModel?.id,
       profileName: activeModel?.name,
       architecture: activeModel?.architecture,
       backendType: activeModel?.backendType,
@@ -1786,11 +1792,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         {sortedLmModels.length > 0 && (
                           <>
                             <div className="mt-1 border-t border-[var(--lc-surf-line)] px-2.5 pt-1.5 pb-0.5 text-[10.5px] font-semibold tracking-wide text-[var(--lc-surf-mute)] uppercase">
-                              LM Studio Server Models
+                              {activeProviderMeta.name} Models
                             </div>
                             {sortedLmModels.map((lmName) => {
                               const isSelected =
-                                activeModel?.backendType === 'lm_studio' &&
+                                !isInProcessTestProfile(activeModel) &&
                                 selectedLmModel === lmName;
                               const isPinned = pinnedModelSet.has(lmName);
                               const cleanLabel = resolveModelDisplayName(lmName, modelDisplayAliases);
@@ -1798,7 +1804,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               const lmOrigin = resolveModelOrigin(
                                 {
                                   modelId: lmName,
-                                  backendType: 'lm_studio',
+                                  backendType: activeModel?.backendType ?? 'lm_studio',
                                 },
                                 modelIconOverrides,
                               );

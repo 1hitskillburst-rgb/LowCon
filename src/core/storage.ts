@@ -1,9 +1,20 @@
-import { resolveModelSortOrder, sanitizePinnedModels } from './modelNames';
+import {
+  createDefaultProviderEndpoints,
+  getLocalProviderMeta,
+  LOCAL_PROVIDER_PRESETS,
+  resolveBackendType,
+} from './localProviders';
+import {
+  filterVisibleLmModels,
+  resolveModelSortOrder,
+  sanitizePinnedModels,
+} from './modelNames';
 import { DEFAULT_LM_STUDIO_ENDPOINT, type DiagnosticLogger } from './privacy';
 import { createDefaultTheme, normalizeHexColor } from './theme';
 import { createEmptyTokenUsage, sanitizeTokenUsageHistory } from './tokenUsage';
 import type {
   AppSettings,
+  BackendType,
   LocalPermissionMode,
   MemoryNote,
   ModelProfile,
@@ -106,10 +117,12 @@ export function createDefaultSettings(): AppSettings {
     memoryRetrievalEnabled: true,
     diagnosticLevel: 'disabled',
     lmStudioEndpoint: DEFAULT_LM_STUDIO_ENDPOINT,
-    activeBackendType: 'mock',
+    providerEndpoints: createDefaultProviderEndpoints(),
+    activeBackendType: 'lm_studio',
     connectedLmModels: [],
     selectedLmModel: '',
     pinnedModels: [],
+    hiddenModels: [],
     modelSortOrder: 'default',
     modelDisplayAliases: {},
     modelIconOverrides: {},
@@ -141,43 +154,136 @@ export function createDefaultSettings(): AppSettings {
 }
 
 export function createDefaultModels(): ModelProfile[] {
-  return [
-    {
-      id: 'model_offline_mock',
-      name: 'Offline Mock · Deterministic Local Harness',
-      filePath: 'in-process://deterministic-mock',
-      backendType: 'mock',
-      architecture: 'qwen2',
-      quantization: 'Deterministic',
-      contextLimit: DEFAULT_BUILTIN_MAX_CONTEXT,
-      chatTemplate: 'ChatML',
-      fileSizeBytes: 0,
-      ramFootprintMb: 12,
-    },
-    {
-      id: 'model_lmstudio',
-      name: 'LM Studio · Local Server (127.0.0.1:1234)',
-      filePath: DEFAULT_LM_STUDIO_ENDPOINT,
-      backendType: 'lm_studio',
+  return LOCAL_PROVIDER_PRESETS.filter((p) => p.id !== 'custom_local').map((provider) => {
+    const hostPort = provider.defaultEndpoint.replace(/^https?:\/\//i, '').replace(/\/v1$/i, '');
+    return {
+      id: provider.id === 'lm_studio' ? 'model_lmstudio' : `model_${provider.id}`,
+      name: `${provider.name} · Local Server (${hostPort})`,
+      filePath: provider.defaultEndpoint,
+      backendType: provider.id,
       architecture: 'openai-compatible',
       quantization: 'Server-managed',
       contextLimit: DEFAULT_BUILTIN_MAX_CONTEXT,
       chatTemplate: 'ChatML',
       fileSizeBytes: 0,
-    },
-  ];
+    };
+  });
 }
 
-function upgradeBuiltinModelLimits(models: ModelProfile[]): ModelProfile[] {
-  return models.map((m) => {
-    if (
-      (m.id === 'model_offline_mock' || m.id === 'model_lmstudio') &&
-      m.contextLimit < DEFAULT_BUILTIN_MAX_CONTEXT
-    ) {
-      return { ...m, contextLimit: DEFAULT_BUILTIN_MAX_CONTEXT };
+function upgradeBuiltinModelLimits(rawModels: ModelProfile[]): ModelProfile[] {
+  const defaults = createDefaultModels();
+  const filtered = rawModels
+    .filter((m) => {
+      const legacyBackend = (m as { backendType?: string }).backendType;
+      return (
+        m.id !== 'model_offline_mock' &&
+        legacyBackend !== 'mock' &&
+        !(typeof m.filePath === 'string' && m.filePath.startsWith('in-process://'))
+      );
+    })
+    .map((m) => {
+      const resolvedBackend = resolveBackendType((m as { backendType?: string }).backendType);
+      const isBuiltin = defaults.some((d) => d.id === m.id);
+      return {
+        ...m,
+        backendType: resolvedBackend,
+        filePath:
+          m.filePath?.startsWith('in-process://')
+            ? getLocalProviderMeta(resolvedBackend).defaultEndpoint
+            : m.filePath,
+        contextLimit:
+          isBuiltin && m.contextLimit < DEFAULT_BUILTIN_MAX_CONTEXT
+            ? DEFAULT_BUILTIN_MAX_CONTEXT
+            : m.contextLimit,
+      };
+    });
+
+  const hasMultiProviderProfiles = filtered.some(
+    (m) =>
+      m.id === 'model_ollama' ||
+      m.id === 'model_llama_cpp' ||
+      m.id === 'model_koboldcpp' ||
+      m.id === 'model_jan',
+  );
+  if (!hasMultiProviderProfiles) {
+    const existingIds = new Set(filtered.map((m) => m.id));
+    for (const def of defaults) {
+      if (!existingIds.has(def.id)) {
+        filtered.push(def);
+      }
     }
-    return m;
-  });
+  }
+
+  return filtered.length > 0 ? filtered : defaults;
+}
+
+function sanitizeLoadedSettings(
+  defaults: AppSettings,
+  rawSettings: Partial<AppSettings> | undefined,
+  mergedTheme: ThemeSettings,
+  storageNamespaceOverride?: string,
+): AppSettings {
+  const activeBackendType = resolveBackendType(rawSettings?.activeBackendType);
+  const hiddenModels = sanitizePinnedModels(rawSettings?.hiddenModels);
+  const connectedLmModels = filterVisibleLmModels(rawSettings?.connectedLmModels, hiddenModels);
+  const rawSelected =
+    typeof rawSettings?.selectedLmModel === 'string' ? rawSettings.selectedLmModel.trim() : '';
+  const visibleSelected = filterVisibleLmModels(rawSelected ? [rawSelected] : [], hiddenModels)[0];
+  const selectedLmModel = visibleSelected ?? (connectedLmModels[0] ?? '');
+
+  const defaultProviderEndpoints = createDefaultProviderEndpoints();
+  const providerEndpoints: Partial<Record<BackendType, string>> = {
+    ...defaultProviderEndpoints,
+    ...(rawSettings?.providerEndpoints ?? {}),
+  };
+  if (
+    typeof rawSettings?.lmStudioEndpoint === 'string' &&
+    rawSettings.lmStudioEndpoint.trim() &&
+    !rawSettings?.providerEndpoints?.[activeBackendType]
+  ) {
+    providerEndpoints[activeBackendType] = rawSettings.lmStudioEndpoint.trim();
+  }
+
+  return {
+    ...defaults,
+    ...(rawSettings ?? {}),
+    ...(storageNamespaceOverride ? { storageNamespace: storageNamespaceOverride } : {}),
+    activeBackendType,
+    providerEndpoints,
+    hiddenModels,
+    connectedLmModels,
+    selectedLmModel,
+    localPermissionMode: (
+      ['request_review', 'default', 'auto', 'turbo'] as const
+    ).includes(rawSettings?.localPermissionMode as LocalPermissionMode)
+      ? (rawSettings?.localPermissionMode as LocalPermissionMode)
+      : 'default',
+    pinnedModels: sanitizePinnedModels(rawSettings?.pinnedModels).filter(
+      (id) => filterVisibleLmModels([id], hiddenModels).length > 0 || id.startsWith('model_'),
+    ),
+    modelSortOrder: resolveModelSortOrder(rawSettings?.modelSortOrder),
+    modelDisplayAliases: {
+      ...(rawSettings?.modelDisplayAliases ?? {}),
+    },
+    modelIconOverrides: {
+      ...(rawSettings?.modelIconOverrides ?? {}),
+    },
+    theme: mergedTheme,
+    promptEffortPrompts: {
+      ...DEFAULT_PROMPT_EFFORT_PROMPTS,
+      ...(rawSettings?.promptEffortPrompts ?? {}),
+    },
+    userProfile: {
+      username:
+        typeof rawSettings?.userProfile?.username === 'string'
+          ? rawSettings.userProfile.username
+          : '',
+      customSystemPrompt:
+        typeof rawSettings?.userProfile?.customSystemPrompt === 'string'
+          ? rawSettings.userProfile.customSystemPrompt
+          : '',
+    },
+  };
 }
 
 export function createDefaultMemoryNotes(sessionId: string): MemoryNote[] {
@@ -298,38 +404,7 @@ export function loadUnsealedWorkspace(logger: DiagnosticLogger): {
         activeModelId,
         memoryNotes: Array.isArray(parsed.memoryNotes) ? parsed.memoryNotes : defaults.memoryNotes,
         workspaceFiles: Array.isArray(parsed.workspaceFiles) ? parsed.workspaceFiles : [],
-        settings: {
-          ...defaults.settings,
-          ...(parsed.settings ?? {}),
-          localPermissionMode: (
-            ['request_review', 'default', 'auto', 'turbo'] as const
-          ).includes(parsed.settings?.localPermissionMode as LocalPermissionMode)
-            ? (parsed.settings?.localPermissionMode as LocalPermissionMode)
-            : 'default',
-          pinnedModels: sanitizePinnedModels(parsed.settings?.pinnedModels),
-          modelSortOrder: resolveModelSortOrder(parsed.settings?.modelSortOrder),
-          modelDisplayAliases: {
-            ...(parsed.settings?.modelDisplayAliases ?? {}),
-          },
-          modelIconOverrides: {
-            ...(parsed.settings?.modelIconOverrides ?? {}),
-          },
-          theme: mergedTheme,
-          promptEffortPrompts: {
-            ...DEFAULT_PROMPT_EFFORT_PROMPTS,
-            ...(parsed.settings?.promptEffortPrompts ?? {}),
-          },
-          userProfile: {
-            username:
-              typeof parsed.settings?.userProfile?.username === 'string'
-                ? parsed.settings.userProfile.username
-                : '',
-            customSystemPrompt:
-              typeof parsed.settings?.userProfile?.customSystemPrompt === 'string'
-                ? parsed.settings.userProfile.customSystemPrompt
-                : '',
-          },
-        },
+        settings: sanitizeLoadedSettings(defaults.settings, parsed.settings, mergedTheme),
         tokenUsage: sanitizeTokenUsageHistory(parsed.tokenUsage, parsed.sessions),
       },
     };
@@ -475,34 +550,12 @@ export async function unsealWorkspaceVault(
       workspaceFiles: Array.isArray(rawWorkspace.workspaceFiles)
         ? rawWorkspace.workspaceFiles
         : [],
-      settings: {
-        ...defaults,
-        ...(rawWorkspace.settings ?? {}),
-        storageNamespace: 'localStorage://lowcon.vault.sealed.v1 (AES-256-GCM encrypted at rest)',
-        pinnedModels: sanitizePinnedModels(rawWorkspace.settings?.pinnedModels),
-        modelSortOrder: resolveModelSortOrder(rawWorkspace.settings?.modelSortOrder),
-        modelDisplayAliases: {
-          ...(rawWorkspace.settings?.modelDisplayAliases ?? {}),
-        },
-        modelIconOverrides: {
-          ...(rawWorkspace.settings?.modelIconOverrides ?? {}),
-        },
-        theme: mergedTheme,
-        promptEffortPrompts: {
-          ...DEFAULT_PROMPT_EFFORT_PROMPTS,
-          ...(rawWorkspace.settings?.promptEffortPrompts ?? {}),
-        },
-        userProfile: {
-          username:
-            typeof rawWorkspace.settings?.userProfile?.username === 'string'
-              ? rawWorkspace.settings.userProfile.username
-              : '',
-          customSystemPrompt:
-            typeof rawWorkspace.settings?.userProfile?.customSystemPrompt === 'string'
-              ? rawWorkspace.settings.userProfile.customSystemPrompt
-              : '',
-        },
-      },
+      settings: sanitizeLoadedSettings(
+        defaults,
+        rawWorkspace.settings,
+        mergedTheme,
+        'localStorage://lowcon.vault.sealed.v1 (AES-256-GCM encrypted at rest)',
+      ),
       tokenUsage: sanitizeTokenUsageHistory(rawWorkspace.tokenUsage, rawWorkspace.sessions),
     };
 

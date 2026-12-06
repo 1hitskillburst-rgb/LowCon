@@ -212,7 +212,7 @@ test('assembleContext accounts for tool schemas and tool message turns within bu
 test('mock harness calls create_file for file requests and uses inline code blocks for snippet examples', async () => {
   const logger = new DiagnosticLogger('disabled');
   const controller = new InferenceController(logger, () => {});
-  const mockModel = createDefaultModels()[0];
+  const mockModel = { ...createDefaultModels()[0], filePath: 'in-process://test-harness' };
   assert.equal(controller.loadModel(mockModel).ok, true);
 
   // 1. Full file request -> tool call
@@ -380,7 +380,7 @@ async function runMockStep(
 test('mock harness and Tier 1 runtime execute calculate, edit_file, read_attached_chunk, search_memory, and save_memory_note end-to-end', async () => {
   const logger = new DiagnosticLogger('disabled');
   const controller = new InferenceController(logger, () => {});
-  const mockModel = createDefaultModels()[0];
+  const mockModel = { ...createDefaultModels()[0], filePath: 'in-process://test-harness' };
   assert.equal(controller.loadModel(mockModel).ok, true);
 
   // 1. calculate
@@ -772,7 +772,7 @@ test('mock harness and 2K tool selector support editing attached files directly'
 
   const logger = new DiagnosticLogger('disabled');
   const controller = new InferenceController(logger, () => {});
-  const mockModel = createDefaultModels()[0];
+  const mockModel = { ...createDefaultModels()[0], filePath: 'in-process://test-harness' };
   assert.equal(controller.loadModel(mockModel).ok, true);
 
   const attachedPrompt = formatAttachedFileForPrompt({

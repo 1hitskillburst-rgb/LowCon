@@ -282,9 +282,9 @@ test('workspace files catalog integrates cleanly with read_attached_chunk, edit_
   const controller = new InferenceController(logger, () => {});
   controller.loadModel({
     id: 'mock_wf',
-    name: 'Mock',
-    filePath: 'in-process://mock',
-    backendType: 'mock',
+    name: 'Test Harness',
+    filePath: 'in-process://test-harness',
+    backendType: 'lm_studio',
     architecture: 'qwen2',
     quantization: 'Deterministic',
     contextLimit: 8192,

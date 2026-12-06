@@ -1,10 +1,11 @@
 import React, { useRef, useState } from 'react';
 import { CheckCircle2, Cpu, Edit3, FileUp, Plus, Power, Trash2, X } from 'lucide-react';
 import { parseGgufHeader } from '../../core/gguf';
+import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
 import { formatCleanModelName } from '../../core/modelNames';
 import { formatNumber, isLocalEndpoint } from '../../core/privacy';
 import { createUuid } from '../../core/storage';
-import type { ChatTemplateType, ModelProfile, WorkerStatus } from '../../core/types';
+import type { BackendType, ChatTemplateType, ModelProfile, WorkerStatus } from '../../core/types';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
 
 interface ModelsViewProps {
@@ -56,7 +57,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [newEndpoint, setNewEndpoint] = useState(resolvedDefaultEndpoint);
-  const [newBackend, setNewBackend] = useState<'mock' | 'lm_studio'>('lm_studio');
+  const [newBackend, setNewBackend] = useState<BackendType>('lm_studio');
   const [newContextLimit, setNewContextLimit] = useState(8192);
   const [newTemplate, setNewTemplate] = useState<ChatTemplateType>('ChatML');
   const [endpointError, setEndpointError] = useState<string | null>(null);
@@ -143,8 +144,9 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     e.preventDefault();
     if (!newName.trim()) return;
     setEndpointError(null);
-    const endpointToUse = newEndpoint.trim() || resolvedDefaultEndpoint;
-    if (newBackend === 'lm_studio' && !isLocalEndpoint(endpointToUse)) {
+    const endpointToUse =
+      newEndpoint.trim() || getLocalProviderMeta(newBackend).defaultEndpoint || resolvedDefaultEndpoint;
+    if (!isLocalEndpoint(endpointToUse)) {
       setEndpointError(
         'Only local loopback endpoints (127.0.0.1, localhost, ::1) are allowed.',
       );
@@ -153,11 +155,10 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     const profile: ModelProfile = {
       id: `model_${createUuid().slice(0, 8)}`,
       name: newName.trim(),
-      filePath:
-        newBackend === 'lm_studio' ? endpointToUse : 'in-process://deterministic-mock',
+      filePath: endpointToUse,
       backendType: newBackend,
-      architecture: newBackend === 'lm_studio' ? 'openai-compatible' : 'qwen2',
-      quantization: newBackend === 'lm_studio' ? 'Server-managed' : 'Deterministic',
+      architecture: 'openai-compatible',
+      quantization: 'Server-managed',
       contextLimit: Math.max(256, Number(newContextLimit) || 8192),
       chatTemplate: newTemplate,
       fileSizeBytes: 0,
@@ -361,35 +362,40 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                   <select
                     id="new-model-backend"
                     value={newBackend}
-                    onChange={(e) => setNewBackend(e.target.value as 'mock' | 'lm_studio')}
+                    onChange={(e) => {
+                      const nextBackend = e.target.value as BackendType;
+                      setNewBackend(nextBackend);
+                      setNewEndpoint(getLocalProviderMeta(nextBackend).defaultEndpoint);
+                    }}
                     className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[13px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
                   >
-                    <option value="lm_studio">LM Studio / Local OpenAI Server</option>
-                    <option value="mock">Offline Mock Harness</option>
+                    {LOCAL_PROVIDER_PRESETS.map((provider) => (
+                      <option key={provider.id} value={provider.id}>
+                        {provider.name} ({provider.defaultEndpoint})
+                      </option>
+                    ))}
                   </select>
                 </div>
-                {newBackend === 'lm_studio' && (
-                  <div>
-                    <label htmlFor="new-model-endpoint" className="block text-[12px] font-medium text-[var(--lc-surf-ink2)]">
-                      Local Loopback Endpoint
-                    </label>
-                    <input
-                      id="new-model-endpoint"
-                      type="text"
-                      value={newEndpoint}
-                      onChange={(e) => {
-                        setNewEndpoint(e.target.value);
-                        if (endpointError) setEndpointError(null);
-                      }}
-                      className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 font-mono text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-                    />
-                    {endpointError && (
-                      <p role="alert" className="mt-1 text-[11.5px] font-medium text-[var(--lc-danger)]">
-                        {endpointError}
-                      </p>
-                    )}
-                  </div>
-                )}
+                <div>
+                  <label htmlFor="new-model-endpoint" className="block text-[12px] font-medium text-[var(--lc-surf-ink2)]">
+                    Local Loopback Endpoint
+                  </label>
+                  <input
+                    id="new-model-endpoint"
+                    type="text"
+                    value={newEndpoint}
+                    onChange={(e) => {
+                      setNewEndpoint(e.target.value);
+                      if (endpointError) setEndpointError(null);
+                    }}
+                    className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 font-mono text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                  />
+                  {endpointError && (
+                    <p role="alert" className="mt-1 text-[11.5px] font-medium text-[var(--lc-danger)]">
+                      {endpointError}
+                    </p>
+                  )}
+                </div>
                 <div>
                   <label htmlFor="new-model-ctx" className="block text-[12px] font-medium text-[var(--lc-surf-ink2)]">
                     Native Context Limit (tokens)
@@ -529,7 +535,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                       </div>
 
                       <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[var(--lc-surf-mute)]">
-                        <span>Backend: {model.backendType === 'mock' ? 'Offline Mock' : 'LM Studio'}</span>
+                        <span>Backend: {getLocalProviderMeta(model.backendType).name}</span>
                         <span>Arch: {model.architecture}</span>
                         <span>Quant: {model.quantization}</span>
                         <span>Size: {formatBytes(model.fileSizeBytes)}</span>

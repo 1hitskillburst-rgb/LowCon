@@ -66,8 +66,15 @@ import {
   getPinnedNotesForPrompt,
   retrieveMemoryNotes,
 } from './core/memory';
-import { DiagnosticLogger, safeTruncateChars } from './core/privacy';
+import { DiagnosticLogger, isLocalEndpoint, safeTruncateChars } from './core/privacy';
 import {
+  getBackendDisplayLabel,
+  getEndpointForProvider,
+  getLocalProviderMeta,
+  isInProcessTestProfile,
+} from './core/localProviders';
+import {
+  filterVisibleLmModels,
   resolveModelDisplayName,
   resolveModelOrigin,
   sortAndPinLmModels,
@@ -449,7 +456,7 @@ function buildLivePreviewInspection(
   const previewAgentProfile = resolveAgentExecutionProfile({
     effectiveContextLimit: effectiveLimit,
     modelId:
-      activeModel?.backendType === 'lm_studio'
+      !isInProcessTestProfile(activeModel) && settings.selectedLmModel
         ? settings.selectedLmModel
         : activeModel?.id,
     profileName: activeModel?.name,
@@ -830,7 +837,7 @@ export const App: React.FC = () => {
         settings.selectedLmModel,
         ...settings.connectedLmModels,
       ].filter((m) => typeof m === 'string' && m.trim().length > 0);
-      if (settings.activeBackendType === 'lm_studio' || candidateModels.length > 0) {
+      if (candidateModels.length > 0 || settings.lmStudioEndpoint.trim()) {
         void unloadLocalLmModels(settings.lmStudioEndpoint, candidateModels, { beacon: true });
       }
     };
@@ -991,7 +998,7 @@ export const App: React.FC = () => {
         settings.selectedLmModel,
         ...settings.connectedLmModels,
       ].filter((m) => typeof m === 'string' && m.trim().length > 0);
-      if (settings.activeBackendType !== 'lm_studio' && candidateModels.length === 0) {
+      if (!candidateModels.length && !settings.lmStudioEndpoint.trim()) {
         return null;
       }
       const unloadPromise = unloadLocalLmModels(settings.lmStudioEndpoint, candidateModels, {
@@ -1007,6 +1014,72 @@ export const App: React.FC = () => {
     [logger],
   );
 
+  const fetchModelsForProvider = useCallback(
+    async (endpoint: string, targetBackend: BackendType) => {
+      setIsTestingConnection(true);
+      setBannerError(null);
+      const res = await fetchLocalLmStudioModels(endpoint, logger);
+      setIsTestingConnection(false);
+      const providerMeta = getLocalProviderMeta(targetBackend);
+
+      if (!res.ok) {
+        setWorkspace((prev) => {
+          if (prev.settings.activeBackendType !== targetBackend) return prev;
+          return {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              connectionStatus: `Not connected (${providerMeta.name}): ${res.error}`,
+            },
+          };
+        });
+        return;
+      }
+
+      setWorkspace((prev) => {
+        if (prev.settings.activeBackendType !== targetBackend) return prev;
+        const visibleModels = filterVisibleLmModels(res.models, prev.settings.hiddenModels);
+        const currentSelected = prev.settings.selectedLmModel;
+        const orderedModels = sortAndPinLmModels(visibleModels, {
+          pinnedModels: prev.settings.pinnedModels,
+          sortOrder: prev.settings.modelSortOrder,
+          modelDisplayAliases: prev.settings.modelDisplayAliases,
+          modelIconOverrides: prev.settings.modelIconOverrides,
+          contextLimit: prev.settings.contextLimitOverride,
+        });
+        const firstModel = orderedModels[0] ?? '';
+        const nextSelectedModel =
+          visibleModels.length > 0
+            ? visibleModels.includes(currentSelected)
+              ? currentSelected
+              : firstModel
+            : '';
+
+        return {
+          ...prev,
+          models: prev.models.map((m) =>
+            m.backendType === targetBackend ? { ...m, filePath: res.endpoint } : m,
+          ),
+          settings: {
+            ...prev.settings,
+            lmStudioEndpoint: res.endpoint,
+            providerEndpoints: {
+              ...(prev.settings.providerEndpoints ?? {}),
+              [targetBackend]: res.endpoint,
+            },
+            connectedLmModels: visibleModels,
+            selectedLmModel: nextSelectedModel,
+            connectionStatus:
+              visibleModels.length > 0
+                ? `Connected to ${providerMeta.name} (${visibleModels.length} model${visibleModels.length === 1 ? '' : 's'} available)`
+                : `Connected to ${providerMeta.name}, but no chat models were found.`,
+          },
+        };
+      });
+    },
+    [logger],
+  );
+
   const handleSelectActiveModel = useCallback(
     (modelId: string) => {
       manuallyUnloadedRef.current = false;
@@ -1017,30 +1090,49 @@ export const App: React.FC = () => {
         currentWorkspace.models.find((m) => m.id === currentWorkspace.activeModelId) ??
         currentWorkspace.models[0];
       const nextModel = currentWorkspace.models.find((m) => m.id === modelId);
-      if (
-        prevModel?.backendType === 'lm_studio' &&
-        nextModel &&
-        nextModel.id !== prevModel.id
-      ) {
+      if (!nextModel) return;
+
+      const switchingProvider =
+        prevModel &&
+        (prevModel.backendType !== nextModel.backendType || prevModel.filePath !== nextModel.filePath);
+      if (switchingProvider) {
         triggerLmStudioUnloadAll(currentWorkspace.settings);
       }
       if (controllerRef.current?.isLoaded() && controllerRef.current.getLoadedModel()?.id !== modelId) {
         controllerRef.current.unloadModel();
       }
+      const nextEndpoint = isLocalEndpoint(nextModel.filePath)
+        ? nextModel.filePath
+        : getEndpointForProvider(currentWorkspace.settings, nextModel.backendType);
       setWorkspace((prev) => {
-        const target = prev.models.find((m) => m.id === modelId);
-        if (!target) return prev;
+        const prevBackend = prev.settings.activeBackendType;
         return {
           ...prev,
           activeModelId: modelId,
           settings: {
             ...prev.settings,
-            activeBackendType: target.backendType,
+            activeBackendType: nextModel.backendType,
+            lmStudioEndpoint: nextEndpoint,
+            providerEndpoints: {
+              ...(prev.settings.providerEndpoints ?? {}),
+              [prevBackend]: prev.settings.lmStudioEndpoint,
+              [nextModel.backendType]: nextEndpoint,
+            },
+            ...(switchingProvider
+              ? {
+                  connectedLmModels: [],
+                  selectedLmModel: '',
+                  connectionStatus: `Switched to ${getLocalProviderMeta(nextModel.backendType).name} — checking connection...`,
+                }
+              : {}),
           },
         };
       });
+      if (switchingProvider && !isInProcessTestProfile(nextModel)) {
+        void fetchModelsForProvider(nextEndpoint, nextModel.backendType);
+      }
     },
-    [triggerLmStudioUnloadAll],
+    [fetchModelsForProvider, triggerLmStudioUnloadAll],
   );
 
   const handleLoadModel = useCallback(
@@ -1077,10 +1169,13 @@ export const App: React.FC = () => {
       setBannerError(null);
       setLastTurnInspection(null);
       const settings = workspaceRef.current.settings;
-      if (settings.activeBackendType === 'lm_studio' && backend !== 'lm_studio') {
+      if (settings.activeBackendType !== backend) {
         triggerLmStudioUnloadAll(settings);
       }
+      const nextEndpoint = getEndpointForProvider(settings, backend);
+      const providerMeta = getLocalProviderMeta(backend);
       setWorkspace((prev) => {
+        const prevBackend = prev.settings.activeBackendType;
         const matchingModel = prev.models.find((m) => m.backendType === backend);
         return {
           ...prev,
@@ -1088,11 +1183,27 @@ export const App: React.FC = () => {
           settings: {
             ...prev.settings,
             activeBackendType: backend,
+            lmStudioEndpoint: nextEndpoint,
+            providerEndpoints: {
+              ...(prev.settings.providerEndpoints ?? {}),
+              [prevBackend]: prev.settings.lmStudioEndpoint,
+              [backend]: nextEndpoint,
+            },
+            ...(prevBackend !== backend
+              ? {
+                  connectedLmModels: [],
+                  selectedLmModel: '',
+                  connectionStatus: `Switched to ${providerMeta.name} (${nextEndpoint}) — checking connection...`,
+                }
+              : {}),
           },
         };
       });
+      if (settings.activeBackendType !== backend) {
+        void fetchModelsForProvider(nextEndpoint, backend);
+      }
     },
-    [triggerLmStudioUnloadAll],
+    [fetchModelsForProvider, triggerLmStudioUnloadAll],
   );
 
   const createSessionForMode = useCallback((kind: SessionKind) => {
@@ -1345,7 +1456,7 @@ export const App: React.FC = () => {
       const agentProfile = resolveAgentExecutionProfile({
         effectiveContextLimit: effectiveLimit,
         modelId:
-          currentModel.backendType === 'lm_studio'
+          !isInProcessTestProfile(currentModel) && currentWs.settings.selectedLmModel
             ? currentWs.settings.selectedLmModel
             : currentModel.id,
         profileName: currentModel.name,
@@ -1556,7 +1667,7 @@ export const App: React.FC = () => {
       const userMsgId = createUuid();
       const assistantMsgId = continueTargetMsg?.id ?? createUuid();
       const cleanModelName =
-        currentModel.backendType === 'lm_studio' && currentWs.settings.selectedLmModel
+        !isInProcessTestProfile(currentModel) && currentWs.settings.selectedLmModel
           ? resolveModelDisplayName(
               currentWs.settings.selectedLmModel,
               currentWs.settings.modelDisplayAliases,
@@ -1565,7 +1676,7 @@ export const App: React.FC = () => {
       const resolvedModelOrigin = resolveModelOrigin(
         {
           modelId:
-            currentModel.backendType === 'lm_studio'
+            !isInProcessTestProfile(currentModel) && currentWs.settings.selectedLmModel
               ? currentWs.settings.selectedLmModel
               : undefined,
           profileName: currentModel.name,
@@ -2027,7 +2138,7 @@ export const App: React.FC = () => {
             // Let LM Studio apply the loaded model's native GGUF EOS/stop tokens rather than
             // injecting a hardcoded ChatML stop list that mismatches Gemma/Llama/Mistral models.
             stopSequences:
-              currentModel.backendType === 'lm_studio'
+              !isInProcessTestProfile(currentModel)
                 ? []
                 : stopSequencesForTemplate(currentModel.chatTemplate),
             lmStudioEndpoint: workspaceRef.current.settings.lmStudioEndpoint,
@@ -6878,57 +6989,11 @@ export const App: React.FC = () => {
   );
 
   const handleTestLmStudioConnection = useCallback(async () => {
-    setIsTestingConnection(true);
-    setBannerError(null);
-    const res = await fetchLocalLmStudioModels(workspace.settings.lmStudioEndpoint, logger);
-    setIsTestingConnection(false);
-
-    if (!res.ok) {
-      setWorkspace((prev) => ({
-        ...prev,
-        settings: {
-          ...prev.settings,
-          connectionStatus: `Error: ${res.error}`,
-        },
-      }));
-      return;
-    }
-
-    setWorkspace((prev) => {
-      const currentSelected = prev.settings.selectedLmModel;
-      const orderedModels = sortAndPinLmModels(res.models, {
-        pinnedModels: prev.settings.pinnedModels,
-        sortOrder: prev.settings.modelSortOrder,
-        modelDisplayAliases: prev.settings.modelDisplayAliases,
-        modelIconOverrides: prev.settings.modelIconOverrides,
-        contextLimit: prev.settings.contextLimitOverride,
-      });
-      const firstModel = orderedModels[0] ?? '';
-      const nextSelectedModel =
-        res.models.length > 0
-          ? res.models.includes(currentSelected)
-            ? currentSelected
-            : firstModel
-          : '';
-
-      return {
-        ...prev,
-        models: prev.models.map((m) =>
-          m.backendType === 'lm_studio' ? { ...m, filePath: res.endpoint } : m,
-        ),
-        settings: {
-          ...prev.settings,
-          lmStudioEndpoint: res.endpoint,
-          connectedLmModels: res.models,
-          selectedLmModel: nextSelectedModel,
-          connectionStatus:
-            res.models.length > 0
-              ? `Connected (${res.models.length} model${res.models.length === 1 ? '' : 's'} available)`
-              : 'Connected, but no models are currently loaded in LM Studio.',
-        },
-      };
-    });
-  }, [workspace.settings.lmStudioEndpoint, logger]);
+    await fetchModelsForProvider(
+      workspace.settings.lmStudioEndpoint,
+      workspace.settings.activeBackendType,
+    );
+  }, [fetchModelsForProvider, workspace.settings.lmStudioEndpoint, workspace.settings.activeBackendType]);
 
   const handleSelectLmModel = useCallback(
     (modelName: string) => {
@@ -6943,34 +7008,41 @@ export const App: React.FC = () => {
       if (controllerRef.current?.isLoaded()) {
         controllerRef.current.unloadModel();
       }
-      const lmProfile = currentWorkspace.models.find((m) => m.backendType === 'lm_studio');
+      const targetBackend = prevSettings.activeBackendType;
+      const matchingProfile =
+        currentWorkspace.models.find((m) => m.backendType === targetBackend) ??
+        currentWorkspace.models[0];
       setWorkspace((prev) => {
-        const nextLmProfile = prev.models.find((m) => m.backendType === 'lm_studio');
-        const nextActiveModelId = nextLmProfile ? nextLmProfile.id : prev.activeModelId;
+        const nextProfile =
+          prev.models.find((m) => m.backendType === prev.settings.activeBackendType) ??
+          prev.models[0];
+        const nextActiveModelId = nextProfile ? nextProfile.id : prev.activeModelId;
         return {
           ...prev,
           activeModelId: nextActiveModelId,
           settings: {
             ...prev.settings,
-            activeBackendType: nextLmProfile ? 'lm_studio' : prev.settings.activeBackendType,
             selectedLmModel: modelName,
           },
         };
       });
-      if (lmProfile && controllerRef.current) {
+      if (matchingProfile && controllerRef.current) {
         const effectiveCtx = getEffectiveContextLimit(
-          lmProfile,
+          matchingProfile,
           prevSettings.contextLimitOverride,
         );
         const loadRes = controllerRef.current.loadModel({
-          ...lmProfile,
+          ...matchingProfile,
           contextOverride: effectiveCtx,
         });
         if (!loadRes.ok) {
           setBannerError(loadRes.error);
         }
       }
-      logger.info('settings', 'Selected LM Studio server model (previous model unloaded)');
+      logger.info(
+        'settings',
+        `Selected ${getLocalProviderMeta(targetBackend).name} model '${modelName}' (previous model unloaded)`,
+      );
     },
     [logger, triggerLmStudioUnloadAll],
   );
@@ -7057,8 +7129,9 @@ export const App: React.FC = () => {
     return <VaultLockOverlay onUnlock={handleUnlockVault} onResetVault={handleResetVault} />;
   }
 
-  const backendLabel =
-    activeModel?.backendType === 'lm_studio' ? 'LM Studio (Loopback)' : 'Offline Mock';
+  const backendLabel = getBackendDisplayLabel(
+    activeModel?.backendType ?? workspace.settings.activeBackendType,
+  );
 
   const compactLeftWidth = Math.min(sidebarLayout.leftWidth, Math.max(220, viewportWidth - 56));
   const compactRightWidth = Math.min(sidebarLayout.rightWidth, Math.max(260, viewportWidth - 40));
@@ -7157,6 +7230,7 @@ export const App: React.FC = () => {
                 modelDisplayAliases={workspace.settings.modelDisplayAliases}
                 modelIconOverrides={workspace.settings.modelIconOverrides}
                 pinnedModels={workspace.settings.pinnedModels ?? []}
+                hiddenModels={workspace.settings.hiddenModels ?? []}
                 modelSortOrder={workspace.settings.modelSortOrder ?? 'default'}
                 contextLimitOverride={workspace.settings.contextLimitOverride}
                 onTogglePinModel={handleTogglePinModel}

@@ -1,6 +1,12 @@
 import type { ModelOrigin } from './modelNames';
 
-export type BackendType = 'mock' | 'lm_studio';
+export type BackendType =
+  | 'lm_studio'
+  | 'ollama'
+  | 'llama_cpp'
+  | 'koboldcpp'
+  | 'jan'
+  | 'custom_local';
 
 export type NavigationTab = 'chat' | 'agent' | 'models' | 'memory' | 'settings' | 'profile';
 
@@ -370,10 +376,12 @@ export interface AppSettings {
   memoryRetrievalEnabled: boolean;
   diagnosticLevel: DiagnosticLevel;
   lmStudioEndpoint: string;
+  providerEndpoints?: Partial<Record<BackendType, string>>;
   activeBackendType: BackendType;
   connectedLmModels: string[];
   selectedLmModel: string;
   pinnedModels?: string[];
+  hiddenModels?: string[];
   modelSortOrder?: ModelSortOrder;
   modelDisplayAliases?: Record<string, string>;
   modelIconOverrides?: Record<string, ModelOrigin>;

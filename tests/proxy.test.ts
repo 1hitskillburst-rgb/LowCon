@@ -940,3 +940,117 @@ test('HTTP integration: proxy recovers from prompt-processing stall with CPU KV 
     await closeServer(stallingLmStudio.server);
   }
 });
+
+test('HTTP integration: /api/local-llm/models hides embedding models and supports Ollama /api/tags + keep_alive unload', async () => {
+  const ollamaUnloaded: string[] = [];
+  const fakeLocalServer = await listenServer((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          data: [
+            { id: 'text-embedding-nomic-embed-text-v1.5' },
+            { id: 'BAAI/bge-m3' },
+            { id: 'lowcon1.2-4b' },
+            { id: 'custom/helper', type: 'embedding' },
+            { id: 'qwen/qwen3-8b' },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.url === '/api/tags') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          models: [
+            { name: 'nomic-embed-text:latest' },
+            { name: 'qwen3:8b' },
+            { name: 'lowcon1.2:4b' },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.url === '/api/ps') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ models: [{ name: 'qwen3:8b' }] }));
+      return;
+    }
+
+    if (req.url === '/api/generate' && req.method === 'POST') {
+      let raw = '';
+      req.on('data', (c) => {
+        raw += String(c);
+      });
+      req.on('end', () => {
+        const parsed = JSON.parse(raw) as { model?: string; keep_alive?: number };
+        if (parsed.model && parsed.keep_alive === 0) {
+          ollamaUnloaded.push(parsed.model);
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ done: true }));
+      });
+      return;
+    }
+
+    res.writeHead(404).end();
+  });
+
+  const ollamaOnlyTagsServer = await listenServer((req, res) => {
+    if (req.url === '/api/tags') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          models: [{ name: 'nomic-embed-text:latest' }, { name: 'qwen3:8b' }],
+        }),
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const app = express();
+  app.use(express.json({ limit: '16mb' }));
+  app.use('/api/local-llm', createLocalLlmProxyRouter());
+  const proxy = await listenServer(app);
+
+  try {
+    // 1. Filters out embedding & type='embedding' models cleanly
+    const lmModelsResp = await fetch(`${proxy.baseUrl}/api/local-llm/models`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: fakeLocalServer.baseUrl }),
+    });
+    assert.equal(lmModelsResp.status, 200);
+    const lmJson = (await lmModelsResp.json()) as { models: string[] };
+    assert.deepEqual(lmJson.models, ['lowcon1.2-4b', 'qwen/qwen3-8b']);
+
+    // 2. Falls back to Ollama /api/tags and still filters out nomic-embed-text:latest
+    const ollamaResp = await fetch(`${proxy.baseUrl}/api/local-llm/models`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: ollamaOnlyTagsServer.baseUrl }),
+    });
+    assert.equal(ollamaResp.status, 200);
+    const ollamaJson = (await ollamaResp.json()) as { models: string[] };
+    assert.deepEqual(ollamaJson.models, ['qwen3:8b']);
+
+    // 3. Unloads running Ollama model cleanly with keep_alive: 0
+    const unloadResp = await fetch(`${proxy.baseUrl}/api/local-llm/unload-all`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: fakeLocalServer.baseUrl, models: ['qwen3:8b'] }),
+    });
+    assert.equal(unloadResp.status, 200);
+    const unloadJson = (await unloadResp.json()) as { unloaded: string[] };
+    assert.deepEqual(ollamaUnloaded, ['qwen3:8b']);
+    assert.ok(unloadJson.unloaded.includes('qwen3:8b'));
+  } finally {
+    await closeServer(proxy.server);
+    await closeServer(fakeLocalServer.server);
+    await closeServer(ollamaOnlyTagsServer.server);
+  }
+});

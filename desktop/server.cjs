@@ -156,7 +156,60 @@ async function unloadAllLocalModels(rawEndpoint, fallbackModels = []) {
 
   let cliFallbackUsed = false;
   if (!restSupported || restFailed) {
-    cliFallbackUsed = await runLmsUnloadAll();
+    let ollamaUnloaded = false;
+    try {
+      const psController = new AbortController();
+      const psTimer = setTimeout(() => psController.abort(), 1200);
+      try {
+        const psResp = await fetch(`${origin}/api/ps`, {
+          signal: psController.signal,
+          redirect: 'error',
+        });
+        if (psResp.ok) {
+          const psJson = await psResp.json();
+          const runningNames = Array.isArray(psJson && psJson.models)
+            ? psJson.models
+                .map((m) =>
+                  typeof (m && m.name) === 'string'
+                    ? m.name.trim()
+                    : typeof (m && m.model) === 'string'
+                      ? m.model.trim()
+                      : '',
+                )
+                .filter(Boolean)
+            : [];
+          ollamaUnloaded = true;
+          await Promise.allSettled(
+            runningNames.map(async (name) => {
+              const uCtrl = new AbortController();
+              const uTimer = setTimeout(() => uCtrl.abort(), 1500);
+              try {
+                const r = await fetch(`${origin}/api/generate`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ model: name, keep_alive: 0 }),
+                  signal: uCtrl.signal,
+                  redirect: 'error',
+                });
+                await r.body?.cancel().catch(() => {});
+                if (r.ok) unloaded.push(name);
+              } finally {
+                clearTimeout(uTimer);
+              }
+            }),
+          );
+        } else {
+          await psResp.body?.cancel().catch(() => {});
+        }
+      } finally {
+        clearTimeout(psTimer);
+      }
+    } catch {
+      // Not Ollama or not running
+    }
+    if (!ollamaUnloaded) {
+      cliFallbackUsed = await runLmsUnloadAll();
+    }
   }
 
   lastTrackedModels.clear();
@@ -480,24 +533,57 @@ function validateMessages(input) {
   return out;
 }
 
+function isUtilityNonChatModelId(modelId, modelType) {
+  if (
+    typeof modelType === 'string' &&
+    ['embedding', 'embeddings', 'rerank', 'reranker', 'whisper', 'tts', 'audio'].includes(
+      modelType.trim().toLowerCase(),
+    )
+  ) {
+    return true;
+  }
+  const trimmed = typeof modelId === 'string' ? modelId.trim() : '';
+  if (!trimmed) return true;
+  if (/^text-embedding-/i.test(trimmed)) return true;
+  if (
+    /(?:^|[/:_-])(?:nomic-embed|mxbai-embed|snowflake-arctic-embed|jina-embeddings?|embeddinggemma|bge-(?:small|base|large|m3)|e5-(?:small|base|large|mistral)|gte-(?:small|base|large|qwen)|all-minilm|rerank(?:er)?)(?:$|[/:._-])/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  if (/(?:^|[/:_-])embed(?:ding)?s?(?:[/:._-]|$)/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
 function extractModels(payload) {
   const models = [];
+  const seen = new Set();
+  const pushIfChat = (rawId, rawType) => {
+    if (typeof rawId !== 'string') return;
+    const trimmed = rawId.trim();
+    if (!trimmed || seen.has(trimmed) || isUtilityNonChatModelId(trimmed, rawType)) return;
+    seen.add(trimmed);
+    models.push(trimmed);
+  };
   if (!payload || typeof payload !== 'object') return models;
   if (Array.isArray(payload.data)) {
     for (const item of payload.data) {
-      if (typeof item === 'string') models.push(item);
-      else if (item && typeof item.id === 'string') models.push(item.id);
+      if (typeof item === 'string') pushIfChat(item);
+      else if (item && typeof item.id === 'string') pushIfChat(item.id, item.type);
     }
   } else if (Array.isArray(payload.models)) {
     for (const item of payload.models) {
-      if (typeof item === 'string') models.push(item);
-      else if (item && typeof item.name === 'string') models.push(item.name);
-      else if (item && typeof item.id === 'string') models.push(item.id);
+      if (typeof item === 'string') pushIfChat(item);
+      else if (item && typeof item.name === 'string') pushIfChat(item.name, item.type);
+      else if (item && typeof item.id === 'string') pushIfChat(item.id, item.type);
     }
   } else if (Array.isArray(payload)) {
     for (const item of payload) {
-      if (typeof item === 'string') models.push(item);
-      else if (item && typeof item.id === 'string') models.push(item.id);
+      if (typeof item === 'string') pushIfChat(item);
+      else if (item && typeof item.id === 'string') pushIfChat(item.id, item.type);
     }
   }
   return models;
@@ -524,9 +610,11 @@ async function handleModelsProxy(req, res) {
 
     const base = normalizeLocalEndpoint(endpoint);
     recordTrackedLocalEndpoint(base);
+    const origin = new URL(base).origin;
     const primaryUrl = `${base}/models`;
     const fallbackUrl = base.endsWith('/v1') ? `${base.slice(0, -3)}/models` : primaryUrl;
-    const urls = primaryUrl === fallbackUrl ? [primaryUrl] : [primaryUrl, fallbackUrl];
+    const ollamaTagsUrl = `${origin}/api/tags`;
+    const urls = [...new Set([primaryUrl, fallbackUrl, ollamaTagsUrl])];
 
     let upstream = null;
     let lastErr = '';
@@ -554,7 +642,7 @@ async function handleModelsProxy(req, res) {
 
     if (!upstream) {
       sendJson(res, 502, {
-        error: `Failed to connect to local server at ${primaryUrl}: ${lastErr}. Is LM Studio's Local Server running?`,
+        error: `Failed to connect to local server at ${primaryUrl}: ${lastErr}. Is your local model server (LM Studio, Ollama, llama.cpp, KoboldCpp, Jan) running?`,
       });
       return;
     }

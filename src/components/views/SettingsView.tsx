@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   Cpu,
+  EyeOff,
   FolderLock,
   FolderOpen,
   Gauge,
@@ -20,9 +21,11 @@ import {
 } from 'lucide-react';
 import { calculateBudgetPartition } from '../../core/context';
 import { parseModelParameterCountBillions } from '../../core/agentPolicy';
+import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
 import { discoverMcpToolsApi, validateProjectDirectory } from '../../core/localTools';
 import {
   detectModelOrigin,
+  filterVisibleLmModels,
   formatCleanModelName,
   MODEL_ICON_OPTIONS,
   MODEL_SORT_OPTIONS,
@@ -680,66 +683,75 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </>
             )}
 
-            {activeCategory === 'inference' && (
+            {activeCategory === 'inference' && (() => {
+              const activeProviderMeta = getLocalProviderMeta(settings.activeBackendType);
+              const visibleLmModels = filterVisibleLmModels(
+                settings.connectedLmModels,
+                settings.hiddenModels,
+              );
+              const hiddenList = settings.hiddenModels ?? [];
+              const toggleHideModel = (modelId: string) => {
+                const nextHidden = togglePinnedModel(hiddenList, modelId);
+                const nextVisible = filterVisibleLmModels(settings.connectedLmModels, nextHidden);
+                const nextSelected =
+                  settings.selectedLmModel && nextHidden.includes(settings.selectedLmModel)
+                    ? nextVisible[0] ?? ''
+                    : settings.selectedLmModel;
+                onUpdateSettings({
+                  hiddenModels: nextHidden,
+                  selectedLmModel: nextSelected,
+                });
+              };
+              return (
               <>
-          {/* 2. Local Inference Backend & LM Studio */}
+          {/* 2. Local Inference Providers */}
           <section className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]">
             <h2 className="text-[15px] font-bold text-[var(--lc-surf-ink)]">
-              Local Inference Backend & LM Studio Server
+              Local Inference Providers (Loopback Only)
             </h2>
             <p className="mt-1 text-[12.5px] text-[var(--lc-surf-mute)]">
-              Switch between the deterministic in-process mock backend and a local loopback
-              OpenAI-compatible server (LM Studio / llama.cpp).
+              100% offline &amp; local — connects strictly to loopback runtimes (
+              <code className="font-mono text-[11px]">127.0.0.1</code> /{' '}
+              <code className="font-mono text-[11px]">localhost</code> /{' '}
+              <code className="font-mono text-[11px]">::1</code>) with zero cloud APIs or external
+              calls. Embedding utility models are hidden automatically.
             </p>
 
-            <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <label
-                className={`flex cursor-pointer items-start gap-2.5 rounded-[7px] border p-3 transition-colors ${
-                  settings.activeBackendType === 'mock'
-                    ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/10'
-                    : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] hover:bg-[var(--lc-surf-hover)]'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="active-backend"
-                  checked={settings.activeBackendType === 'mock'}
-                  onChange={() => onSwitchBackend('mock')}
-                  className="mt-0.5 accent-[var(--lc-accent)]"
-                />
-                <div>
-                  <div className="text-[13.5px] font-semibold text-[var(--lc-surf-ink)]">
-                    Offline Mock Harness
-                  </div>
-                  <div className="text-[12px] text-[var(--lc-surf-ink2)]">
-                    Zero external dependencies. Verifies context packing and streaming locally.
-                  </div>
-                </div>
-              </label>
-
-              <label
-                className={`flex cursor-pointer items-start gap-2.5 rounded-[7px] border p-3 transition-colors ${
-                  settings.activeBackendType === 'lm_studio'
-                    ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/10'
-                    : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] hover:bg-[var(--lc-surf-hover)]'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="active-backend"
-                  checked={settings.activeBackendType === 'lm_studio'}
-                  onChange={() => onSwitchBackend('lm_studio')}
-                  className="mt-0.5 accent-[var(--lc-accent)]"
-                />
-                <div>
-                  <div className="text-[13.5px] font-semibold text-[var(--lc-surf-ink)]">
-                    LM Studio / Local Server
-                  </div>
-                  <div className="text-[12px] text-[var(--lc-surf-ink2)]">
-                    Streams structured chat messages via loopback proxy (no double-templating).
-                  </div>
-                </div>
-              </label>
+            <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {LOCAL_PROVIDER_PRESETS.map((provider) => {
+                const isSelected = settings.activeBackendType === provider.id;
+                return (
+                  <button
+                    key={provider.id}
+                    type="button"
+                    data-testid={`provider-card-${provider.id}`}
+                    aria-pressed={isSelected}
+                    onClick={() => onSwitchBackend(provider.id)}
+                    className={`flex items-start gap-2.5 rounded-[7px] border p-3 text-left transition-colors ${
+                      isSelected
+                        ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/10'
+                        : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] hover:bg-[var(--lc-surf-hover)]'
+                    }`}
+                  >
+                    <span className="mt-0.5 shrink-0">
+                      <ModelOriginIcon origin={provider.iconOrigin} size={16} />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                        <span>{provider.name}</span>
+                        {isSelected && (
+                          <span className="rounded bg-[var(--lc-accent)]/15 px-1.5 py-[0.5px] text-[10px] font-bold text-[var(--lc-accent)]">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[11.5px] leading-snug text-[var(--lc-surf-ink2)]">
+                        {provider.tagline}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="mt-4 space-y-3 border-t border-[var(--lc-surf-line)] pt-4">
@@ -748,14 +760,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   htmlFor="lm-endpoint-input"
                   className="block text-[12px] font-semibold text-[var(--lc-surf-ink2)]"
                 >
-                  Local Loopback Endpoint (127.0.0.1 / localhost / ::1 only)
+                  {activeProviderMeta.name} Loopback Endpoint (127.0.0.1 / localhost / ::1 only)
                 </label>
                 <div className="mt-1 flex flex-wrap gap-2">
                   <input
                     id="lm-endpoint-input"
                     type="text"
                     value={settings.lmStudioEndpoint}
-                    onChange={(e) => onUpdateSettings({ lmStudioEndpoint: e.target.value })}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      onUpdateSettings({
+                        lmStudioEndpoint: nextVal,
+                        providerEndpoints: {
+                          ...(settings.providerEndpoints ?? {}),
+                          [settings.activeBackendType]: nextVal,
+                        },
+                      });
+                    }}
                     className="min-w-[260px] flex-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 font-mono text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
                   />
                   <button
@@ -775,13 +796,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              {settings.connectedLmModels.length > 0 && (() => {
+              {visibleLmModels.length > 0 && (() => {
                 const pinnedSet = new Set(settings.pinnedModels ?? []);
                 const modelSortOrder = resolveModelSortOrder(settings.modelSortOrder);
                 const effectiveCtx = activeModel
                   ? getEffectiveContextLimit(activeModel, settings.contextLimitOverride)
                   : settings.contextLimitOverride;
-                const sortedLmModels = sortAndPinLmModels(settings.connectedLmModels, {
+                const sortedLmModels = sortAndPinLmModels(visibleLmModels, {
                   pinnedModels: settings.pinnedModels,
                   sortOrder: modelSortOrder,
                   modelDisplayAliases: settings.modelDisplayAliases,
@@ -798,7 +819,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       htmlFor="lm-model-select"
                       className="block text-[12px] font-semibold text-[var(--lc-surf-ink2)]"
                     >
-                      Selected Server Model
+                      Selected {activeProviderMeta.name} Model
                     </label>
                     <div className="mt-1 flex items-center gap-2">
                       <select
@@ -819,28 +840,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         })}
                       </select>
                       {settings.selectedLmModel && (
-                        <button
-                          type="button"
-                          data-testid="settings-pin-selected-model"
-                          aria-pressed={isSelectedPinned}
-                          onClick={() =>
-                            onUpdateSettings({
-                              pinnedModels: togglePinnedModel(
-                                settings.pinnedModels,
-                                settings.selectedLmModel,
-                              ),
-                            })
-                          }
-                          title={isSelectedPinned ? 'Unpin model from top' : 'Pin model to top'}
-                          className={`inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-[6px] border px-3 text-[12px] font-semibold transition-colors ${
-                            isSelectedPinned
-                              ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/12 text-[var(--lc-accent)]'
-                              : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]'
-                          }`}
-                        >
-                          <Pin className={`h-3.5 w-3.5 ${isSelectedPinned ? 'fill-current' : ''}`} />
-                          <span>{isSelectedPinned ? 'Pinned' : 'Pin'}</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            data-testid="settings-pin-selected-model"
+                            aria-pressed={isSelectedPinned}
+                            onClick={() =>
+                              onUpdateSettings({
+                                pinnedModels: togglePinnedModel(
+                                  settings.pinnedModels,
+                                  settings.selectedLmModel,
+                                ),
+                              })
+                            }
+                            title={isSelectedPinned ? 'Unpin model from top' : 'Pin model to top'}
+                            className={`inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-[6px] border px-3 text-[12px] font-semibold transition-colors ${
+                              isSelectedPinned
+                                ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/12 text-[var(--lc-accent)]'
+                                : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]'
+                            }`}
+                          >
+                            <Pin className={`h-3.5 w-3.5 ${isSelectedPinned ? 'fill-current' : ''}`} />
+                            <span>{isSelectedPinned ? 'Pinned' : 'Pin'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="settings-hide-selected-model"
+                            onClick={() => toggleHideModel(settings.selectedLmModel)}
+                            title="Hide this model from LowCon selectors"
+                            className="inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 text-[12px] font-medium text-[var(--lc-surf-ink2)] hover:border-[var(--lc-danger)]/50 hover:text-[var(--lc-danger)]"
+                          >
+                            <EyeOff className="h-3.5 w-3.5" />
+                            <span>Hide</span>
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -850,10 +883,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     const defaultDisplayName = formatCleanModelName(selectedId) || selectedId;
                     const autoOrigin = detectModelOrigin({
                       modelId: selectedId,
-                      backendType: 'lm_studio',
+                      backendType: settings.activeBackendType,
                     });
                     const activeOrigin = resolveModelOrigin(
-                      { modelId: selectedId, backendType: 'lm_studio' },
+                      { modelId: selectedId, backendType: settings.activeBackendType },
                       settings.modelIconOverrides,
                     );
                     const hasCustomIcon = Boolean(settings.modelIconOverrides?.[selectedId]);
@@ -1092,7 +1125,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   const effectiveCtx = activeModel
                     ? getEffectiveContextLimit(activeModel, settings.contextLimitOverride)
                     : settings.contextLimitOverride;
-                  const sortedLmForPins = sortAndPinLmModels(settings.connectedLmModels, {
+                  const sortedLmForPins = sortAndPinLmModels(visibleLmModels, {
                     pinnedModels: pinnedList,
                     sortOrder: activeSort,
                     modelDisplayAliases: settings.modelDisplayAliases,
@@ -1105,10 +1138,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     modelIconOverrides: settings.modelIconOverrides,
                     contextLimit: effectiveCtx,
                   });
-                  if (sortedLmForPins.length === 0 && sortedProfilesForPins.length === 0) {
+                  if (
+                    sortedLmForPins.length === 0 &&
+                    sortedProfilesForPins.length === 0 &&
+                    hiddenList.length === 0
+                  ) {
                     return null;
                   }
                   return (
+                    <>
+                    {(sortedLmForPins.length > 0 || sortedProfilesForPins.length > 0) && (
                     <div className="mt-3" data-testid="settings-pin-list">
                       <div className="mb-1.5 text-[11.5px] font-semibold text-[var(--lc-surf-ink2)]">
                         Pin Models to Top ({pinnedList.length} pinned)
@@ -1122,7 +1161,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           );
                           const sizeB = parseModelParameterCountBillions({ modelId: lmName });
                           const origin = resolveModelOrigin(
-                            { modelId: lmName, backendType: 'lm_studio' },
+                            { modelId: lmName, backendType: settings.activeBackendType },
                             settings.modelIconOverrides,
                           );
                           return (
@@ -1190,6 +1229,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         })}
                       </div>
                     </div>
+                    )}
+                    {hiddenList.length > 0 && (
+                      <div className="mt-3" data-testid="settings-hidden-models-list">
+                        <div className="mb-1.5 text-[11.5px] font-semibold text-[var(--lc-surf-mute)]">
+                          Hidden Models ({hiddenList.length} — click to restore)
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {hiddenList.map((hiddenId) => (
+                            <button
+                              key={`hidden:${hiddenId}`}
+                              type="button"
+                              data-testid={`settings-unhide-model-${hiddenId}`}
+                              onClick={() => toggleHideModel(hiddenId)}
+                              className="inline-flex items-center gap-1.5 rounded-[6px] border border-dashed border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 text-[11.5px] text-[var(--lc-surf-mute)] hover:border-[var(--lc-accent)] hover:text-[var(--lc-surf-ink)]"
+                            >
+                              <EyeOff className="h-3 w-3" />
+                              <span>{resolveModelDisplayName(hiddenId, settings.modelDisplayAliases)}</span>
+                              <span className="text-[10px] opacity-75">Unhide</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    </>
                   );
                 })()}
               </div>
@@ -1299,7 +1362,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </section>
               </>
-            )}
+              );
+            })()}
 
             {activeCategory === 'context' && (
               <>

@@ -1,5 +1,7 @@
 import { estimateTokensConservative } from './context';
 import { toUpstreamOpenAiMessages } from './imageAttachments';
+import { isInProcessTestProfile } from './localProviders';
+import { filterVisibleLmModels } from './modelNames';
 import {
   COPY_PROJECT_FILE_TOOL_NAME,
   CREATE_DIRECTORY_TOOL_NAME,
@@ -2186,7 +2188,8 @@ export async function fetchLocalLmStudioModels(
       logger.error('inference', `Model fetch failed: ${msg}`);
       return { ok: false, error: msg };
     }
-    const models = Array.isArray(data.models) ? data.models : [];
+    const rawModels = Array.isArray(data.models) ? data.models : [];
+    const models = filterVisibleLmModels(rawModels);
     logger.info('inference', `Connected to ${normalized}: found ${models.length} model(s)`);
     return { ok: true, endpoint: data.endpoint ?? normalized, models };
   } catch (err) {
@@ -2313,7 +2316,7 @@ export class InferenceController {
     this.cancelGeneration();
     this.setStatus({ state: 'loading', modelId: profile.id, modelName: profile.name });
 
-    if (profile.backendType === 'lm_studio' && !isLocalEndpoint(profile.filePath)) {
+    if (!isInProcessTestProfile(profile) && !isLocalEndpoint(profile.filePath)) {
       const msg = `Privacy boundary rejected non-loopback endpoint '${profile.filePath}'.`;
       this.loadedModel = null;
       this.setStatus({ state: 'error', message: msg });
@@ -2406,10 +2409,10 @@ export class InferenceController {
     };
 
     try {
-      if (activeModel.backendType === 'lm_studio') {
-        await this.streamFromLmStudio(activeModel, params, abortController.signal, callbacks);
-      } else {
+      if (isInProcessTestProfile(activeModel)) {
         await this.streamFromMock(params, abortController.signal, callbacks);
+      } else {
+        await this.streamFromLmStudio(activeModel, params, abortController.signal, callbacks);
       }
     } catch (err) {
       if (abortController.signal.aborted) {

@@ -111,7 +111,7 @@ const EXACT_TOKEN_CASE: Record<string, string> = {
   v3: 'V3',
 };
 
-const STRIP_TRAILING_TOKENS = new Set(['gguf', 'hf', 'mlx', 'instruct', 'chat', 'it']);
+const STRIP_TRAILING_TOKENS = new Set(['gguf', 'hf', 'mlx', 'instruct', 'chat', 'it', 'latest']);
 
 const QUANT_PATTERN = /^q\d+(?:_[a-z0-9]+)*$/i;
 const COMPACT_E_SIZE_PATTERN = /^e(\d+(?:\.\d+)?)b$/i;
@@ -174,14 +174,14 @@ export function formatCleanModelName(rawModelId: string): string {
   const slashIdx = trimmed.lastIndexOf('/');
   const leaf = slashIdx !== -1 && slashIdx < trimmed.length - 1 ? trimmed.slice(slashIdx + 1) : trimmed;
 
-  // Split on hyphens/spaces while preserving decimal numbers (`2.5`, `3.1`) and quant tokens (`Q4_K_M`)
+  // Split on hyphens/spaces/colons (e.g. Ollama `qwen3:8b`) while preserving decimals & quant tokens
   let tokens = leaf
     .replace(/_/g, (match, offset: number, whole: string) => {
       // Keep underscores inside quantization identifiers like Q4_K_M
       const before = whole.slice(0, offset);
-      return /(?:^|[-_\s])q\d+(?:_[a-z0-9]+)*$/i.test(before) ? match : ' ';
+      return /(?:^|[-_\s:])q\d+(?:_[a-z0-9]+)*$/i.test(before) ? match : ' ';
     })
-    .split(/[-\s]+/)
+    .split(/[-\s:]+/)
     .map((t) => t.trim())
     .filter(Boolean);
 
@@ -316,9 +316,10 @@ export function detectModelOrigin(params: {
   architecture?: string;
   backendType?: BackendType;
 }): ModelOrigin {
-  if (params.backendType === 'mock') {
-    return 'default';
-  }
+  if (params.modelId === 'model_lmstudio') return 'lmstudio';
+  if (params.modelId === 'model_ollama') return 'ollama';
+  if (params.modelId === 'model_koboldcpp') return 'generic_spark';
+  if (params.modelId === 'model_jan') return 'generic_bot';
 
   // 1. Base model leaf name (ignoring uploader org like `bartowski/` or `unsloth/`)
   const leafId = params.modelId ? stripPublisherPrefix(params.modelId) : '';
@@ -326,13 +327,18 @@ export function detectModelOrigin(params: {
   if (fromLeaf) return fromLeaf;
 
   // 2. Loaded GGUF/profile architecture field (e.g. `qwen2`, `gemma3`, `llama`, `mistral`)
-  if (params.architecture) {
+  if (params.architecture && !/openai-compatible/i.test(params.architecture)) {
     const fromArch = detectOriginFromText(params.architecture);
     if (fromArch) return fromArch;
   }
 
-  // 3. Profile display name (skipping generic built-in placeholder names like `LM Studio · Local Server`)
-  if (params.profileName && !/local server|offline mock/i.test(params.profileName)) {
+  // 3. Profile display name (skipping generic built-in provider placeholder names)
+  if (
+    params.profileName &&
+    !/local server|local runner|local app|llama-server|lm studio|ollama|koboldcpp|jan/i.test(
+      params.profileName,
+    )
+  ) {
     const fromProfile = detectOriginFromText(params.profileName);
     if (fromProfile) return fromProfile;
   }
@@ -427,7 +433,7 @@ export function togglePinnedModel(pinnedModels: readonly string[] | undefined, m
   return [...normalized, target];
 }
 
-/** Deduplicates and trims a persisted pinned-models list. */
+/** Deduplicates and trims a persisted string ID list (pins/hidden models). */
 export function sanitizePinnedModels(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -440,6 +446,64 @@ export function sanitizePinnedModels(raw: unknown): string[] {
     result.push(trimmed);
   }
   return result;
+}
+
+const NON_CHAT_UTILITY_TYPES = new Set([
+  'embedding',
+  'embeddings',
+  'rerank',
+  'reranker',
+  'whisper',
+  'tts',
+  'audio',
+]);
+
+/**
+ * Returns true when a server model entry is a non-chat embedding, reranker,
+ * or audio utility model (e.g. LM Studio's `text-embedding-nomic-embed-text-v1.5`).
+ */
+export function isEmbeddingOrUtilityModelId(modelId: string, modelType?: unknown): boolean {
+  if (typeof modelType === 'string' && NON_CHAT_UTILITY_TYPES.has(modelType.trim().toLowerCase())) {
+    return true;
+  }
+  const trimmed = modelId.trim();
+  if (!trimmed) return true;
+  if (/^text-embedding-/i.test(trimmed)) return true;
+  if (
+    /(?:^|[/:_-])(?:nomic-embed|mxbai-embed|snowflake-arctic-embed|jina-embeddings?|embeddinggemma|bge-(?:small|base|large|m3)|e5-(?:small|base|large|mistral)|gte-(?:small|base|large|qwen)|all-minilm|rerank(?:er)?)(?:$|[/:._-])/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  if (/(?:^|[/:_-])embed(?:ding)?s?(?:[/:._-]|$)/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Filters out non-chat embedding/utility models and any user-hidden model IDs
+ * while deduplicating and preserving order.
+ */
+export function filterVisibleLmModels(
+  models: readonly string[] | undefined,
+  hiddenModels?: readonly string[],
+): string[] {
+  if (!Array.isArray(models)) return [];
+  const hiddenSet = new Set(sanitizePinnedModels(hiddenModels));
+  const seen = new Set<string>();
+  const visible: string[] = [];
+  for (const raw of models) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id || seen.has(id) || hiddenSet.has(id) || isEmbeddingOrUtilityModelId(id)) {
+      continue;
+    }
+    seen.add(id);
+    visible.push(id);
+  }
+  return visible;
 }
 
 /** Returns a human-readable provider/origin label for sorting and display. */
@@ -475,9 +539,7 @@ export function computeModelBestFitScore(params: {
   if (params.origin === 'lowcon') {
     score += 14;
   }
-  if (params.backendType === 'mock') {
-    score -= 25;
-  } else if (params.backendType === 'lm_studio') {
+  if (params.backendType) {
     score += 5;
   }
 

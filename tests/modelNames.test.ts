@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ModelOriginIcon } from '../src/components/chat/ModelOriginIcon';
+import { ModelsView } from '../src/components/views/ModelsView';
 import { SettingsView } from '../src/components/views/SettingsView';
+import { LOCAL_PROVIDER_PRESETS } from '../src/core/localProviders';
 import {
   detectModelOrigin,
+  filterVisibleLmModels,
   formatCleanModelName,
+  isEmbeddingOrUtilityModelId,
   MODEL_ICON_OPTIONS,
   MODEL_SORT_OPTIONS,
   resolveModelDisplayName,
@@ -17,7 +21,8 @@ import {
   sortAndPinModelProfiles,
   togglePinnedModel,
 } from '../src/core/modelNames';
-import { createDefaultWorkspace } from '../src/core/storage';
+import { createDefaultWorkspace, loadUnsealedWorkspace } from '../src/core/storage';
+import { DiagnosticLogger } from '../src/core/privacy';
 
 test('formatCleanModelName cleans publisher prefixes, noisy suffixes, and parameter tags', () => {
   assert.equal(formatCleanModelName('google/gemma-4-e2b'), 'Gemma 4 2B');
@@ -50,7 +55,9 @@ test('detectModelOrigin identifies base model family across fine-tunes, architec
   assert.equal(detectModelOrigin({ modelId: 'lowcon1-4b' }), 'lowcon');
   assert.equal(detectModelOrigin({ architecture: 'mistral' }), 'mistral');
   assert.equal(detectModelOrigin({ modelId: 'custom/unknown-model-v1' }), 'default');
-  assert.equal(detectModelOrigin({ backendType: 'mock', architecture: 'qwen2' }), 'default');
+  assert.equal(detectModelOrigin({ modelId: 'model_ollama', backendType: 'ollama' }), 'ollama');
+  assert.equal(detectModelOrigin({ modelId: 'model_lmstudio', backendType: 'lm_studio' }), 'lmstudio');
+  assert.equal(detectModelOrigin({ modelId: 'qwen3:8b', backendType: 'ollama' }), 'qwen');
 });
 
 test('resolveModelOrigin honors custom overrides (generic, ChatGPT, Claude) and falls back to auto-detection', () => {
@@ -217,6 +224,118 @@ test('SettingsView prefills editable model rename value and renders sort/pin con
   assert.match(html, /data-testid="model-sort-provider"/);
   assert.match(html, /data-testid="model-sort-size_asc"/);
   assert.match(html, /data-testid="settings-pin-selected-model"/);
+  assert.match(html, /data-testid="settings-hide-selected-model"/);
   assert.match(html, /data-testid="settings-pin-list"/);
   assert.match(html, /data-testid="settings-pin-model-lowcon1\.2-4b"[^>]*aria-pressed="true"/);
+
+  // Offline Mock is completely removed; all 6 local non-API providers appear instead
+  assert.equal(html.includes('Offline Mock'), false);
+  for (const provider of LOCAL_PROVIDER_PRESETS) {
+    assert.ok(html.includes(`data-testid="provider-card-${provider.id}"`));
+  }
+});
+
+test('isEmbeddingOrUtilityModelId & filterVisibleLmModels hide LM Studio embedding models and custom hidden IDs', () => {
+  assert.equal(isEmbeddingOrUtilityModelId('text-embedding-nomic-embed-text-v1.5'), true);
+  assert.equal(isEmbeddingOrUtilityModelId('nomic-embed-text:latest'), true);
+  assert.equal(isEmbeddingOrUtilityModelId('BAAI/bge-large-en-v1.5'), true);
+  assert.equal(isEmbeddingOrUtilityModelId('custom/chat-helper', 'embedding'), true);
+  assert.equal(isEmbeddingOrUtilityModelId('lowcon1.2-4b'), false);
+  assert.equal(isEmbeddingOrUtilityModelId('qwen3:8b'), false);
+
+  const visible = filterVisibleLmModels(
+    [
+      'lowcon1.2-4b',
+      'text-embedding-nomic-embed-text-v1.5',
+      'nomic-ai/nomic-embed-text-v1.5-GGUF',
+      'qwen/qwen3-8b',
+      'google/gemma-4-e2b',
+    ],
+    ['qwen/qwen3-8b'],
+  );
+  assert.deepEqual(visible, ['lowcon1.2-4b', 'google/gemma-4-e2b']);
+});
+
+test('Offline Mock is removed from defaults, ModelsView, and migrated cleanly on loadUnsealedWorkspace', () => {
+  const fresh = createDefaultWorkspace();
+  assert.equal(fresh.settings.activeBackendType, 'lm_studio');
+  assert.equal(
+    fresh.models.some((m) => m.id === 'model_offline_mock' || (m.backendType as string) === 'mock'),
+    false,
+  );
+  assert.ok(fresh.models.some((m) => m.backendType === 'ollama'));
+  assert.ok(fresh.models.some((m) => m.backendType === 'llama_cpp'));
+
+  const modelsHtml = renderToStaticMarkup(
+    React.createElement(ModelsView, {
+      models: fresh.models,
+      activeModelId: fresh.activeModelId,
+      workerStatus: {
+        state: 'loaded',
+        modelId: fresh.activeModelId,
+        modelName: fresh.models[0].name,
+        backend: 'lm_studio',
+        contextLimit: 32768,
+      },
+      globalContextOverride: 8192,
+      lmStudioEndpoint: fresh.settings.lmStudioEndpoint,
+      onSelectActiveModel: () => {},
+      onLoadModel: () => {},
+      onUnloadModel: () => {},
+      onAddModel: () => {},
+      onUpdateModel: () => {},
+      onRemoveModel: () => {},
+    }),
+  );
+  assert.equal(modelsHtml.includes('Offline Mock'), false);
+  assert.ok(modelsHtml.includes('Ollama'));
+  assert.ok(modelsHtml.includes('llama.cpp'));
+
+  // Simulate legacy localStorage workspace still holding model_offline_mock & cached embedding model
+  const legacyStorage = new Map<string, string>();
+  const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => legacyStorage.get(k) ?? null,
+    setItem: (k: string, v: string) => legacyStorage.set(k, v),
+    removeItem: (k: string) => legacyStorage.delete(k),
+  };
+  try {
+    legacyStorage.set(
+      'lowcon.workspace.v1',
+      JSON.stringify({
+        ...fresh,
+        activeModelId: 'model_offline_mock',
+        models: [
+          {
+            id: 'model_offline_mock',
+            name: 'Offline Mock · Deterministic Local Harness',
+            filePath: 'in-process://deterministic-mock',
+            backendType: 'mock',
+            architecture: 'qwen2',
+            quantization: 'Deterministic',
+            contextLimit: 131072,
+            chatTemplate: 'ChatML',
+            fileSizeBytes: 0,
+          },
+          fresh.models[0],
+        ],
+        settings: {
+          ...fresh.settings,
+          activeBackendType: 'mock',
+          connectedLmModels: ['text-embedding-nomic-embed-text-v1.5', 'lowcon1.2-4b'],
+          selectedLmModel: 'text-embedding-nomic-embed-text-v1.5',
+        },
+      }),
+    );
+
+    const { workspace: migrated } = loadUnsealedWorkspace(new DiagnosticLogger('disabled'));
+    assert.equal(migrated.settings.activeBackendType, 'lm_studio');
+    assert.equal(migrated.activeModelId, 'model_lmstudio');
+    assert.equal(migrated.models.some((m) => m.id === 'model_offline_mock'), false);
+    assert.ok(migrated.models.some((m) => m.backendType === 'ollama'));
+    assert.deepEqual(migrated.settings.connectedLmModels, ['lowcon1.2-4b']);
+    assert.equal(migrated.settings.selectedLmModel, 'lowcon1.2-4b');
+  } finally {
+    (globalThis as { localStorage?: unknown }).localStorage = origLocalStorage;
+  }
 });

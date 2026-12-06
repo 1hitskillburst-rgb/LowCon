@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { Router, type Request, type Response } from 'express';
+import { isEmbeddingOrUtilityModelId } from '../src/core/modelNames';
 
 const require = createRequire(import.meta.url);
 const lmStudioContext = require('../desktop/lmStudioContext.cjs') as {
@@ -248,7 +249,63 @@ export async function unloadAllLocalModels(
 
   let cliFallbackUsed = false;
   if (!restSupported || restFailed) {
-    cliFallbackUsed = await runLmsUnloadAll();
+    // Try Ollama running-model unload (`/api/ps` -> `/api/generate` keep_alive: 0) before LM Studio CLI fallback
+    let ollamaUnloaded = false;
+    try {
+      const psController = new AbortController();
+      const psTimer = setTimeout(() => psController.abort(), 1200);
+      try {
+        const psResp = await fetch(`${origin}/api/ps`, {
+          signal: psController.signal,
+          redirect: 'error',
+        });
+        if (psResp.ok) {
+          const psJson = (await psResp.json()) as {
+            models?: Array<{ name?: unknown; model?: unknown }>;
+          };
+          const runningNames = Array.isArray(psJson.models)
+            ? psJson.models
+                .map((m) =>
+                  typeof m?.name === 'string'
+                    ? m.name.trim()
+                    : typeof m?.model === 'string'
+                      ? m.model.trim()
+                      : '',
+                )
+                .filter(Boolean)
+            : [];
+          ollamaUnloaded = true;
+          await Promise.allSettled(
+            runningNames.map(async (name) => {
+              const uCtrl = new AbortController();
+              const uTimer = setTimeout(() => uCtrl.abort(), 1500);
+              try {
+                const r = await fetch(`${origin}/api/generate`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ model: name, keep_alive: 0 }),
+                  signal: uCtrl.signal,
+                  redirect: 'error',
+                });
+                await r.body?.cancel().catch(() => {});
+                if (r.ok) unloaded.push(name);
+              } finally {
+                clearTimeout(uTimer);
+              }
+            }),
+          );
+        } else {
+          await psResp.body?.cancel().catch(() => {});
+        }
+      } finally {
+        clearTimeout(psTimer);
+      }
+    } catch {
+      // Not Ollama or not running
+    }
+    if (!ollamaUnloaded) {
+      cliFallbackUsed = await runLmsUnloadAll();
+    }
   }
 
   lastTrackedModels.clear();
@@ -526,30 +583,43 @@ export function validateChatMessages(input: unknown): SanitizedChatMessage[] | n
 
 function extractModelIds(payload: unknown): string[] {
   const models: string[] = [];
+  const seen = new Set<string>();
+  const pushIfChatModel = (rawId: unknown, rawType?: unknown) => {
+    if (typeof rawId !== 'string') return;
+    const trimmed = rawId.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    if (isEmbeddingOrUtilityModelId(trimmed, rawType)) return;
+    seen.add(trimmed);
+    models.push(trimmed);
+  };
   if (!payload || typeof payload !== 'object') return models;
   const rec = payload as Record<string, unknown>;
 
   if (Array.isArray(rec.data)) {
     for (const item of rec.data) {
-      if (typeof item === 'string') models.push(item);
-      else if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
-        models.push((item as { id: string }).id);
+      if (typeof item === 'string') pushIfChatModel(item);
+      else if (item && typeof item === 'object') {
+        const entry = item as { id?: unknown; type?: unknown };
+        pushIfChatModel(entry.id, entry.type);
       }
     }
   } else if (Array.isArray(rec.models)) {
     for (const item of rec.models) {
-      if (typeof item === 'string') models.push(item);
+      if (typeof item === 'string') pushIfChatModel(item);
       else if (item && typeof item === 'object') {
-        const entry = item as { name?: unknown; id?: unknown };
-        if (typeof entry.name === 'string') models.push(entry.name);
-        else if (typeof entry.id === 'string') models.push(entry.id);
+        const entry = item as { name?: unknown; id?: unknown; type?: unknown };
+        pushIfChatModel(
+          typeof entry.name === 'string' ? entry.name : entry.id,
+          entry.type,
+        );
       }
     }
   } else if (Array.isArray(payload)) {
     for (const item of payload) {
-      if (typeof item === 'string') models.push(item);
-      else if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
-        models.push((item as { id: string }).id);
+      if (typeof item === 'string') pushIfChatModel(item);
+      else if (item && typeof item === 'object') {
+        const entry = item as { id?: unknown; type?: unknown };
+        pushIfChatModel(entry.id, entry.type);
       }
     }
   }
@@ -644,9 +714,11 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
 
       const base = normalizeLocalEndpoint(endpoint);
       recordTrackedLocalEndpoint(base);
+      const origin = new URL(base).origin;
       const primaryUrl = `${base}/models`;
       const fallbackUrl = base.endsWith('/v1') ? `${base.slice(0, -3)}/models` : primaryUrl;
-      const urls = primaryUrl === fallbackUrl ? [primaryUrl] : [primaryUrl, fallbackUrl];
+      const ollamaTagsUrl = `${origin}/api/tags`;
+      const urls = [...new Set([primaryUrl, fallbackUrl, ollamaTagsUrl])];
 
       let upstreamResp: globalThis.Response | null = null;
       let lastErr = '';
@@ -676,7 +748,7 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
       if (!upstreamResp) {
         if (!res.headersSent && !res.destroyed) {
           res.status(502).json({
-            error: `Failed to connect to local server at ${primaryUrl}: ${lastErr}. Is LM Studio's Local Server running?`,
+            error: `Failed to connect to local server at ${primaryUrl}: ${lastErr}. Is your local model server (LM Studio, Ollama, llama.cpp, KoboldCpp, Jan) running?`,
           });
         }
         return;
