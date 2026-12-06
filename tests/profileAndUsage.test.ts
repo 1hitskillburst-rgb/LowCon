@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SidebarNav } from '../src/components/layout/SidebarNav.tsx';
+import { AvatarCropModal } from '../src/components/views/AvatarCropModal.tsx';
 import { ProfileView } from '../src/components/views/ProfileView.tsx';
+import {
+  clampAvatarCropOffset,
+  computeAvatarCoverGeometry,
+  computeAvatarSourceCropRect,
+} from '../src/core/imageAttachments.ts';
 import { generateDeterministicMockReply } from '../src/core/inference.ts';
 import { DiagnosticLogger } from '../src/core/privacy.ts';
 import {
@@ -465,4 +471,46 @@ test('userProfile avatarDataUrl and avatarColor persist across localStorage save
       Object.defineProperty(globalThis, 'localStorage', prevStorage);
     }
   }
+});
+
+test('avatar crop geometry preserves 1:1 aspect ratio without squeezing and clamps pan offsets', () => {
+  const landscapeGeom = computeAvatarCoverGeometry(800, 400, 256, 1);
+  assert.equal(landscapeGeom.renderedHeight, 256);
+  assert.equal(landscapeGeom.renderedWidth, 512);
+  assert.equal(landscapeGeom.maxOffsetX, 128);
+  assert.equal(landscapeGeom.maxOffsetY, 0);
+
+  const clamped = clampAvatarCropOffset(800, 400, 256, {
+    zoom: 1,
+    offsetX: -500,
+    offsetY: 40,
+  });
+  assert.equal(clamped.offsetX, -128);
+  assert.equal(clamped.offsetY, 0);
+
+  const srcRect = computeAvatarSourceCropRect(800, 400, 256, {
+    zoom: 2,
+    offsetX: 60,
+    offsetY: -30,
+  });
+  assert.equal(srcRect.sWidth, srcRect.sHeight);
+  assert.ok(srcRect.sx >= 0 && srcRect.sx + srcRect.sWidth <= 800);
+  assert.ok(srcRect.sy >= 0 && srcRect.sy + srcRect.sHeight <= 400);
+
+  const sampleDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const cropHtml = renderToStaticMarkup(
+    React.createElement(AvatarCropModal, {
+      isOpen: true,
+      imageSrc: sampleDataUrl,
+      fileName: 'landscape.png',
+      onCancel: () => {},
+      onConfirm: () => {},
+    }),
+  );
+  assert.ok(cropHtml.includes('data-testid="avatar-crop-modal"'));
+  assert.ok(cropHtml.includes('data-testid="avatar-crop-viewport"'));
+  assert.ok(cropHtml.includes('data-testid="avatar-crop-zoom-slider"'));
+  assert.ok(cropHtml.includes('data-testid="avatar-crop-confirm"'));
+  assert.ok(cropHtml.includes('data-testid="avatar-crop-cancel"'));
 });

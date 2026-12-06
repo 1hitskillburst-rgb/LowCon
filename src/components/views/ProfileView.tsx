@@ -4,7 +4,7 @@ import { estimateTokensConservative } from '../../core/context';
 import {
   IMAGE_FILE_UPLOAD_ACCEPT,
   isValidImageDataUrl,
-  processAvatarImageFile,
+  readImageFileForAvatarCrop,
 } from '../../core/imageAttachments';
 import { formatNumber } from '../../core/privacy';
 import {
@@ -22,6 +22,7 @@ import {
 import type { TokenUsageHistory, UserProfileSettings } from '../../core/types';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
 import { UserAvatar } from '../layout/UserAvatar';
+import { AvatarCropModal } from './AvatarCropModal';
 
 interface ProfileViewProps {
   profile: UserProfileSettings;
@@ -46,6 +47,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const heatmapCardRef = useRef<HTMLDivElement | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [pendingCropImage, setPendingCropImage] = useState<{
+    dataUrl: string;
+    name: string;
+  } | null>(null);
   const [hoveredCell, setHoveredCell] = useState<{
     cell: CalendarDayCell;
     dayIndex: number;
@@ -92,9 +97,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const res = await processAvatarImageFile(file);
+    const res = await readImageFileForAvatarCrop(file);
     if (res.ok) {
-      onUpdateProfile({ avatarDataUrl: res.dataUrl });
+      setPendingCropImage({ dataUrl: res.dataUrl, name: res.name });
     } else {
       setAvatarError(res.error);
     }
@@ -490,6 +495,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </section>
         </div>
       </div>
+
+      <AvatarCropModal
+        isOpen={Boolean(pendingCropImage)}
+        imageSrc={pendingCropImage?.dataUrl ?? ''}
+        fileName={pendingCropImage?.name ?? ''}
+        onCancel={() => setPendingCropImage(null)}
+        onConfirm={(croppedDataUrl) => {
+          setPendingCropImage(null);
+          onUpdateProfile({ avatarDataUrl: croppedDataUrl });
+        }}
+      />
     </div>
   );
 };

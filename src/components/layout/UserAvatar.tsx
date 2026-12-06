@@ -26,7 +26,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
   const customStyle = hasPhoto ? undefined : resolveAvatarColorStyle(avatarColor);
 
   const sizeClass =
-    size === 'lg' ? 'h-14 w-14 text-[20px]' : 'h-7 w-7 text-[12px]';
+    size === 'lg' ? 'h-14 w-14 text-[21px]' : 'h-7 w-7 text-[12px]';
   const iconClass = size === 'lg' ? 'h-6 w-6' : 'h-3.5 w-3.5';
 
   return (
@@ -34,7 +34,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
       aria-hidden="true"
       data-testid={testId}
       style={customStyle}
-      className={`flex shrink-0 items-center justify-center overflow-hidden rounded-full font-bold ${
+      className={`grid shrink-0 place-items-center overflow-hidden rounded-full text-center font-bold leading-none select-none ${
         hasPhoto
           ? 'border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]'
           : customStyle?.backgroundColor
@@ -43,9 +43,20 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
       } ${sizeClass} ${className}`.trim()}
     >
       {hasPhoto ? (
-        <img src={avatarDataUrl} alt="" className="h-full w-full object-cover" />
+        <img
+          src={avatarDataUrl}
+          alt=""
+          className="block h-full w-full aspect-square object-cover"
+        />
+      ) : displayInitial ? (
+        <span
+          data-testid={testId ? `${testId}-letter` : undefined}
+          className="block leading-none tracking-normal -translate-y-[0.04em]"
+        >
+          {displayInitial}
+        </span>
       ) : (
-        (displayInitial ?? <User className={iconClass} />)
+        <User className={iconClass} />
       )}
     </span>
   );

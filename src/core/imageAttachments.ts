@@ -308,6 +308,167 @@ export async function processImageFileForAttachment(
 
 const AVATAR_OUTPUT_SIZE_PX = 256;
 
+export interface AvatarCropState {
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+export interface AvatarCoverGeometry {
+  baseScale: number;
+  renderedWidth: number;
+  renderedHeight: number;
+  maxOffsetX: number;
+  maxOffsetY: number;
+}
+
+/**
+ * Computes aspect-preserving cover geometry for framing an arbitrary image inside a square
+ * crop viewport so the image is never squeezed or leaves uncovered corners.
+ */
+export function computeAvatarCoverGeometry(
+  naturalWidth: number,
+  naturalHeight: number,
+  viewportSize: number,
+  zoom: number,
+): AvatarCoverGeometry {
+  const safeW = Math.max(1, naturalWidth);
+  const safeH = Math.max(1, naturalHeight);
+  const safeZoom = Math.min(4, Math.max(1, Number.isFinite(zoom) ? zoom : 1));
+  const baseScale = Math.max(viewportSize / safeW, viewportSize / safeH);
+  const totalScale = baseScale * safeZoom;
+  const renderedWidth = safeW * totalScale;
+  const renderedHeight = safeH * totalScale;
+  return {
+    baseScale,
+    renderedWidth,
+    renderedHeight,
+    maxOffsetX: Math.max(0, (renderedWidth - viewportSize) / 2),
+    maxOffsetY: Math.max(0, (renderedHeight - viewportSize) / 2),
+  };
+}
+
+export function clampAvatarCropOffset(
+  naturalWidth: number,
+  naturalHeight: number,
+  viewportSize: number,
+  crop: AvatarCropState,
+): AvatarCropState {
+  const safeZoom = Math.min(4, Math.max(1, Number.isFinite(crop.zoom) ? crop.zoom : 1));
+  const geom = computeAvatarCoverGeometry(naturalWidth, naturalHeight, viewportSize, safeZoom);
+  return {
+    zoom: safeZoom,
+    offsetX: Math.min(geom.maxOffsetX, Math.max(-geom.maxOffsetX, crop.offsetX || 0)),
+    offsetY: Math.min(geom.maxOffsetY, Math.max(-geom.maxOffsetY, crop.offsetY || 0)),
+  };
+}
+
+/**
+ * Maps viewport pan & zoom into the exact 1:1 source pixel rectangle for lossless canvas crop.
+ */
+export function computeAvatarSourceCropRect(
+  naturalWidth: number,
+  naturalHeight: number,
+  viewportSize: number,
+  crop: AvatarCropState,
+): { sx: number; sy: number; sWidth: number; sHeight: number } {
+  const clamped = clampAvatarCropOffset(naturalWidth, naturalHeight, viewportSize, crop);
+  const geom = computeAvatarCoverGeometry(naturalWidth, naturalHeight, viewportSize, clamped.zoom);
+  const scale = geom.baseScale * clamped.zoom;
+  const sSide = Math.min(naturalWidth, naturalHeight, viewportSize / scale);
+  const leftInViewport = viewportSize / 2 + clamped.offsetX - geom.renderedWidth / 2;
+  const topInViewport = viewportSize / 2 + clamped.offsetY - geom.renderedHeight / 2;
+  const rawSx = -leftInViewport / scale;
+  const rawSy = -topInViewport / scale;
+  const sx = Math.min(Math.max(0, rawSx), Math.max(0, naturalWidth - sSide));
+  const sy = Math.min(Math.max(0, rawSy), Math.max(0, naturalHeight - sSide));
+  return {
+    sx,
+    sy,
+    sWidth: sSide,
+    sHeight: sSide,
+  };
+}
+
+export async function readImageFileForAvatarCrop(
+  file: File,
+): Promise<{ ok: true; dataUrl: string; name: string } | { ok: false; error: string }> {
+  if (!isImageFileCandidate(file)) {
+    return {
+      ok: false,
+      error: `Unsupported image type '${file.type || file.name}'. Supported formats: PNG, JPEG, WebP, GIF, BMP.`,
+    };
+  }
+  if (file.size > MAX_RAW_IMAGE_FILE_BYTES) {
+    return {
+      ok: false,
+      error: `Profile photo '${file.name || 'image'}' exceeds the ${Math.round(MAX_RAW_IMAGE_FILE_BYTES / (1024 * 1024))} MB limit.`,
+    };
+  }
+  try {
+    const dataUrl = await readFileAsDataUrl(file);
+    return { ok: true, dataUrl, name: file.name || 'avatar.png' };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to read selected image file.',
+    };
+  }
+}
+
+export async function renderCroppedAvatarDataUrl(
+  sourceDataUrl: string,
+  viewportSize: number,
+  crop: AvatarCropState,
+  outputSizePx = AVATAR_OUTPUT_SIZE_PX,
+): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return isValidImageDataUrl(sourceDataUrl)
+      ? { ok: true, dataUrl: sourceDataUrl }
+      : { ok: false, error: 'Canvas cropping is unavailable outside the browser.' };
+  }
+  try {
+    const img = await loadImageElement(sourceDataUrl);
+    const natW = img.naturalWidth || img.width;
+    const natH = img.naturalHeight || img.height;
+    if (!natW || !natH) {
+      return { ok: false, error: 'Image dimensions are invalid.' };
+    }
+    const { sx, sy, sWidth, sHeight } = computeAvatarSourceCropRect(
+      natW,
+      natH,
+      viewportSize,
+      crop,
+    );
+    const target = Math.min(outputSizePx, Math.max(64, Math.round(Math.min(natW, natH))));
+    const canvas = document.createElement('canvas');
+    canvas.width = target;
+    canvas.height = target;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { ok: false, error: 'Failed to create crop canvas context.' };
+    }
+    ctx.drawImage(img, sx, sy, sWidth, sHeight, 0, 0, target, target);
+    const pngUrl = canvas.toDataURL('image/png');
+    const finalUrl =
+      DATA_URL_IMAGE_RE.test(pngUrl) && estimateDataUrlBinaryBytes(pngUrl) <= 450 * 1024
+        ? pngUrl
+        : canvas.toDataURL('image/webp', 0.9);
+    const safeUrl = DATA_URL_IMAGE_RE.test(finalUrl)
+      ? finalUrl
+      : canvas.toDataURL('image/jpeg', 0.88);
+    if (!isValidImageDataUrl(safeUrl)) {
+      return { ok: false, error: 'Cropped image exceeded allowed storage size.' };
+    }
+    return { ok: true, dataUrl: safeUrl };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to crop profile image.',
+    };
+  }
+}
+
 /**
  * Validates and center-crops an uploaded image into a compact 256x256 data URL suitable
  * for storing in the local workspace profile / encrypted vault.
