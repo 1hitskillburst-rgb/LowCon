@@ -1,5 +1,5 @@
-import React from 'react';
-import { Plus, Settings, Trash2, User } from 'lucide-react';
+import React, { useState } from 'react';
+import { Edit3, Plus, Settings, Trash2, User } from 'lucide-react';
 import { safeTruncateChars } from '../../core/privacy';
 import {
   LEFT_SIDEBAR_DEFAULT,
@@ -21,6 +21,7 @@ interface SidebarNavProps {
   generatingSessionId: string | null;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
+  onRenameSession?: (sessionId: string, nextTitle: string) => void;
   onDeleteSession: (sessionId: string) => void;
   username?: string;
   totalLifetimeTokens?: number;
@@ -37,12 +38,26 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   generatingSessionId,
   onSelectSession,
   onNewSession,
+  onRenameSession,
   onDeleteSession,
   username,
   totalLifetimeTokens = 0,
   width = LEFT_SIDEBAR_DEFAULT,
   onResizeWidth,
 }) => {
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState('');
+
+  const commitSessionRename = () => {
+    if (!editingSessionId) return;
+    const trimmed = titleDraft.trim();
+    if (trimmed && onRenameSession) {
+      onRenameSession(editingSessionId, trimmed);
+    }
+    setEditingSessionId(null);
+    setTitleDraft('');
+  };
+
   const isAgentView = currentTab === 'agent';
   const chatSessions = sessions.filter((s) => (s.kind ?? 'chat') === 'chat');
   const agentSessions = sessions.filter((s) => s.kind === 'agent');
@@ -138,32 +153,77 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                   className="absolute top-0 bottom-0 left-0 w-[3px] rounded-l-[6px] bg-[var(--lc-accent)]"
                 />
               )}
-              <button
-                type="button"
-                onClick={() => onSelectSession(session.id)}
-                className={`flex h-8 flex-1 items-center gap-1.5 truncate pr-2 pl-2.5 text-left text-[13px] ${
-                  isActive ? 'font-medium text-[var(--lc-surf-ink)]' : 'text-[var(--lc-side-ink2)]'
-                }`}
-                title={session.title}
-              >
-                <span className="truncate">{safeTruncateChars(session.title, 22)}</span>
-                {isGeneratingHere && (
-                  <span
-                    aria-label="Generating response"
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lc-accent)]"
-                  />
-                )}
-              </button>
-              {visibleSessions.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => onDeleteSession(session.id)}
-                  aria-label={`Delete session ${session.title}`}
-                  title="Delete session"
-                  className="mr-1 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)] group-hover:flex focus:flex"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
+              {editingSessionId === session.id ? (
+                <input
+                  type="text"
+                  autoFocus
+                  data-testid={`rename-session-input-${session.id}`}
+                  aria-label="Edit session title"
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onBlur={commitSessionRename}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitSessionRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setEditingSessionId(null);
+                      setTitleDraft('');
+                    }
+                  }}
+                  className="mx-1.5 my-1 h-6 min-w-0 flex-1 rounded-[4px] border border-[var(--lc-accent)] bg-[var(--lc-surface)] px-2 text-[12.5px] text-[var(--lc-surf-ink)] focus:outline-none"
+                />
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onSelectSession(session.id)}
+                    onDoubleClick={() => {
+                      if (!onRenameSession) return;
+                      setEditingSessionId(session.id);
+                      setTitleDraft(session.title);
+                    }}
+                    className={`flex h-8 flex-1 items-center gap-1.5 truncate pr-2 pl-2.5 text-left text-[13px] ${
+                      isActive ? 'font-medium text-[var(--lc-surf-ink)]' : 'text-[var(--lc-side-ink2)]'
+                    }`}
+                    title={session.title}
+                  >
+                    <span className="truncate">{safeTruncateChars(session.title, 22)}</span>
+                    {isGeneratingHere && (
+                      <span
+                        aria-label="Generating response"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lc-accent)]"
+                      />
+                    )}
+                  </button>
+                  {onRenameSession && (
+                    <button
+                      type="button"
+                      data-testid={`rename-session-${session.id}`}
+                      onClick={() => {
+                        setEditingSessionId(session.id);
+                        setTitleDraft(session.title);
+                      }}
+                      aria-label={`Rename session ${session.title}`}
+                      title="Rename session"
+                      className="mr-0.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)] group-hover:flex focus:flex"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                    </button>
+                  )}
+                  {visibleSessions.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteSession(session.id)}
+                      aria-label={`Delete session ${session.title}`}
+                      title="Delete session"
+                      className="mr-1 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)] group-hover:flex focus:flex"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  )}
+                </>
               )}
             </div>
           );

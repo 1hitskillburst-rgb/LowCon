@@ -683,3 +683,43 @@ export function resetAndWipeVault(logger?: DiagnosticLogger): PersistedWorkspace
   }
   return fresh;
 }
+
+/** Formats a session transcript cleanly as portable offline Markdown. */
+export function formatSessionAsMarkdown(session: Session): string {
+  const lines: string[] = [
+    `# ${session.title || 'LowCon Session'}`,
+    '',
+    `> Mode: ${session.kind === 'agent' ? 'Agent' : 'Chat'} · Created ${new Date(session.createdAt).toISOString()}`,
+    '',
+  ];
+  if (session.taskGoal?.trim()) {
+    lines.push(`**Task goal:** ${session.taskGoal.trim()}`, '');
+  }
+  for (const msg of session.messages) {
+    if (msg.role === 'system') continue;
+    const roleLabel = msg.role === 'user' ? msg.authorName || 'You' : msg.authorName || 'LowCon';
+    const meta = msg.modelInfo ? ` (${msg.modelInfo})` : '';
+    lines.push(`## ${roleLabel}${meta}`, '');
+    if (msg.attachedFiles && msg.attachedFiles.length > 0) {
+      lines.push(`_Attached files: ${msg.attachedFiles.map((f) => f.name).join(', ')}_`, '');
+    }
+    if (msg.attachedImages && msg.attachedImages.length > 0) {
+      lines.push(`_Attached images: ${msg.attachedImages.map((img) => img.name).join(', ')}_`, '');
+    }
+    if (msg.thinkingContent?.trim()) {
+      lines.push('<details>', '<summary>Thinking</summary>', '', msg.thinkingContent.trim(), '', '</details>', '');
+    }
+    lines.push(msg.content.trim() || '*(empty message)*', '');
+  }
+  return lines.join('\n').trimEnd() + '\n';
+}
+
+/** Derives a safe `.md` export filename from a session title. */
+export function toSessionMarkdownFilename(session: Session): string {
+  const slug = (session.title || 'lowcon-session')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return `${slug || 'lowcon-session'}.md`;
+}

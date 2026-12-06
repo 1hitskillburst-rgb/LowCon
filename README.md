@@ -1,22 +1,25 @@
 # LowCon
 
-**A calm, private workspace for local AI models with small context windows.**
+**A calm, private workbench for local AI models with small context windows.**
 
 Small and medium local models (2K–128K configurable context) silently lose track of your rules and earlier decisions when chat histories grow. **LowCon** fixes that by showing you *exactly* what fits in every prompt—reserving space for the reply first, keeping pinned project rules locked in on every turn, and letting you inspect the exact prompt before and after every message.
 
-Everything stays on your device. LowCon runs in your browser or as a standalone desktop app (macOS, Windows, and Linux), works offline out of the box with a built-in deterministic harness, and connects directly to **LM Studio** or any local OpenAI-compatible server on `127.0.0.1`.
+Everything stays on your device. LowCon runs in your browser or as a standalone desktop app (macOS, Windows, and Linux), works 100% offline with zero cloud APIs or telemetry, and connects strictly over local loopback (`127.0.0.1` / `localhost` / `::1`) to **LM Studio** or compatible local model servers.
 
 ---
 
 ## Key Features
 
-- **Visual Context Budget (No Silent Clipping)** — Reserves your reply space and safety margin up front. Watch every token bucket update live (`Core instructions`, `Pinned rules`, `Retrieved memory`, `Recent turns`, `Chat template`, `Free`, `Reply space`, and `Safety margin`), and configure working context caps from 2K up to 128K tokens in Settings. If a message and pinned rules exceed your budget, LowCon warns you clearly instead of silently cutting off your prompt.
-- **Minimal Theme Customization** — Switch between **White**, **Gray**, and **Black** presets in Settings or customize background, surface, sidebar, and accent colors directly. Code blocks and syntax highlighting automatically adapt to match light or dark themes.
-- **Exact Prompt Inspector** — Inspect the exact formatted prompt (`ChatML`, `Llama3`, `Llama2`, `Mistral`, `Gemma`, `Raw`) or structured OpenAI `messages[]` array sent for every turn, including what was included and why older items were trimmed.
-- **Pinned Project Rules & Local Memory** — Pin important constraints so they are *always* included on every turn regardless of how you phrase your question. Search across your full local note library using built-in BM25 + recency scoring, edit notes in place, and save useful replies directly to Memory.
-- **In-App GGUF File Inspector** — Drop any `.gguf` model file (v1, v2, or v3) into the Models tab to read its architecture, quantization, native context length, tensor count, and chat template directly from the header—without loading gigabytes of weights into RAM.
-- **Encrypted Local Storage Vault** — Lock your entire workspace (chats, memory notes, models, and settings) with a passphrase using AES-256-GCM + PBKDF2-SHA256. Plaintext storage is wiped until you unlock it again.
-- **Strict Local-Only Privacy Boundary** — Zero cloud endpoints, zero analytics, and zero telemetry. Local server requests are restricted strictly to loopback addresses (`127.0.0.1`, `localhost`, `::1`), and optional local diagnostic logs automatically redact sensitive fields.
+- **Visual Context Budget (No Silent Clipping)** — Reserves your reply space and safety margin up front. Watch every token bucket update live (`Core instructions`, `Pinned rules`, `Retrieved memory`, `Recent turns`, `Chat template`, `Free`, `Reply space`, and `Safety margin`), configure working context caps from 2K up to 128K tokens, and toggle the inline per-reply context bar on or off in Settings.
+- **Chat Mode & Scoped Coding Agent Mode** — Built-in tool runtime supporting math/stats/unit/base calculations (`calculate`), persistent local memory notes (`save_memory_note`, `search_memory`, `update_memory_note`, `delete_memory_note`), workspace file artifacts (`create_file`, `edit_file`, `save_workspace_file`, `list_workspace_files`, `delete_file`), scoped directory explorer & coding tools (`list_files`, `find_files`, `file_outline`, `read_file_lines`, `read_files_batch`, `search_in_files`, `create_directory`, `write_project_file`, `edit_project_file`, `copy_project_file`, `move_project_file`, `delete_project_file`, `delete_directory`, `git_status`, `git_diff`, `git_log`, `inspect_media`, `run_check`, `revert_project_changes`), plus local loopback MCP servers and configurable approval tiers (`Ask`, `Default`, `Auto`, `Turbo`).
+- **Model Selector Management & Embedding Filtering** — Automatically hides non-chat embedding/reranker utility models (`text-embedding-*`, `nomic-embed*`, etc.), lets you hide or restore individual models, pin favorite models to the top, sort by **Default Order**, **Best Fit**, **Provider**, **Size**, or **Name**, and edit/shorten display names and icons cleanly.
+- **Image Uploads & Clipboard Paste** — Attach, drag-and-drop, or paste (`Ctrl+V`) local PNG/JPEG/WebP/GIF images right in the chat composer (auto-resized offline on-device) with thumbnail previews and click-to-zoom lightbox inspection.
+- **Offline Typography, Themes & LaTeX** — Switch between **White**, **Gray**, and **Black** presets (or custom theme colors), customize chat reading width, pick from bundled 100% offline font families (**System Default**, **Comfortaa**, **Cormorant Garamond**, **Inter**, **Plus Jakarta Sans**, **DM Sans**, **Lora**, **Merriweather**, **JetBrains Mono**) and font sizes (`12px–22px`), and render inline/display KaTeX math.
+- **Exact Prompt Inspector & Markdown Export** — Inspect the exact prompt (`ChatML`, `Llama3`, `Llama2`, `Mistral`, `Gemma`, `Raw`) or structured `messages[]` array sent for every turn, rename sessions in the sidebar, and export conversations as `.md`.
+- **Pinned Project Rules & Local Memory** — Pin important constraints so they are *always* included on every turn regardless of phrasing. Search your note library with BM25 + recency scoring, edit notes in place, and save useful replies to Memory.
+- **In-App GGUF File Inspector** — Drop any `.gguf` file (v1, v2, or v3) into the Models tab to inspect its architecture, quantization, native context length, tensor count, and chat template directly from the binary header without loading weights into RAM.
+- **Encrypted Local Storage Vault** — Lock your workspace (sessions, memory, files, models, settings) with a passphrase using AES-256-GCM + PBKDF2-SHA256.
+- **Strict Local-Only Privacy Boundary** — Zero cloud endpoints, zero CDN font/asset requests, and zero telemetry. Requests are restricted strictly to loopback addresses (`127.0.0.1`, `localhost`, `::1`), with redacted local diagnostics.
 
 ---
 
@@ -73,16 +76,14 @@ The runnable binary is placed inside `release/<platform>-unpacked/`.
 
 ---
 
-## Connecting to LM Studio (or Another Local Server)
+## Connecting to LM Studio (or Local Loopback Runner)
 
-LowCon works immediately using its built-in **Offline Mock Harness** so you can test context packing, pinned rules, and memory without extra setup. When you're ready to chat with a real local model:
+1. Open **LM Studio** (with its **Local Server** running on `http://127.0.0.1:1234/v1`) or another local loopback runner on `127.0.0.1`.
+2. In LowCon, go to **Settings → Inference** (or click **Connect Local Model** in an empty chat).
+3. Click **Test Connection & Fetch Models**.
+4. Pick your loaded model from **Chat** (and pin or rename it if desired).
 
-1. Open **LM Studio** (or `llama-server` / Ollama's OpenAI endpoint) and start the **Local Server** on `http://127.0.0.1:1234/v1`.
-2. In LowCon, go to **Settings → Local Inference Backend & LM Studio Server**.
-3. Select **LM Studio / Local Server** and click **Test Connection & Fetch Models**.
-4. Pick your loaded model from the dropdown and return to **Chat**.
-
-> LowCon sends structured OpenAI `messages[]` arrays to LM Studio so your local server never double-wraps chat templates, while still enforcing your configured `Output Reply Reserve` as `max_tokens`.
+> LowCon sends structured OpenAI `messages[]` arrays so your local server never double-wraps chat templates, while enforcing your configured `Output Reply Reserve` as `max_tokens`.
 
 ---
 
@@ -92,22 +93,25 @@ LowCon works immediately using its built-in **Offline Mock Harness** so you can 
 lowcon/
 ├── server.ts                  # Unified Express entry point (dev Vite middleware + prod dist/ static)
 ├── server/
-│   └── localLlmProxy.ts       # Strict loopback-only proxy for /api/local-llm/models & /chat
+│   ├── localLlmProxy.ts       # Strict loopback-only proxy for /api/local-llm/models, /chat, /mcp
+│   └── projectToolsRouter.ts  # Scoped local directory & project tool routes
 ├── desktop/
 │   ├── main.cjs               # Hardened Electron window & lifecycle manager
 │   ├── preload.cjs            # Minimal read-only desktop bridge
 │   ├── server.cjs             # Zero-dependency 127.0.0.1 loopback server for packaged binaries
+│   ├── lmStudioContext.cjs    # Local context sizing & stall recovery helpers
 │   └── electron-builder.json  # Cross-platform desktop packaging config (.dmg, .exe, .AppImage)
 ├── src/
-│   ├── main.tsx               # React entry point
+│   ├── main.tsx               # React entry point & offline @fontsource bundles
 │   ├── App.tsx                # Application shell, state persistence, & inference lifecycle
-│   ├── core/                  # Pure domain logic (context packer, BM25 memory, GGUF parser, AES-GCM vault)
+│   ├── core/                  # Pure domain logic (context packer, agent tools, BM25 memory, vault, themes)
 │   └── components/
 │       ├── layout/            # Workspace sidebar navigation
-│       ├── chat/              # Chat transcript, composer, & context budget visualizations
-│       ├── views/             # Models, Memory, & Settings views
-│       └── modals/            # Prompt Inspector, Sources viewer, & Vault Lock screen
-├── tests/                     # Unit tests (Node built-in test runner via tsx)
+│       ├── chat/              # Chat transcript, composer, previews, & context visualizations
+│       ├── agent/             # Scoped project directory explorer
+│       ├── views/             # Models, Memory, Profile, & Settings views
+│       └── modals/            # Prompt Inspector, Diff Review, Sources, & Vault Lock screen
+├── tests/                     # Unit & HTTP integration tests (Node test runner via tsx)
 └── public/
     └── icon.svg               # LowCon vector icon
 ```
@@ -124,5 +128,5 @@ lowcon/
 | `npm run desktop:dev` | Launch the Electron desktop window connected to the local dev server |
 | `npm run desktop:pack` | Build an unpacked runnable desktop binary into `release/` |
 | `npm run desktop:build` | Build platform desktop installers/executables into `release/` |
-| `npm test` | Run all unit tests in `tests/` |
+| `npm test` | Run all tests in `tests/` |
 | `npm run lint` | Run ESLint across `src/`, `server/`, and `server.ts` |

@@ -1311,6 +1311,17 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const handleRenameSession = useCallback((sessionId: string, nextTitle: string) => {
+    const trimmed = nextTitle.trim();
+    if (!trimmed) return;
+    setWorkspace((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) =>
+        s.id === sessionId ? { ...s, title: trimmed, updatedAt: Date.now() } : s,
+      ),
+    }));
+  }, []);
+
   const handleDeleteSession = useCallback((sessionId: string) => {
     setLastTurnInspection(null);
     setPreviewFile((curr) => (curr && curr.sessionId === sessionId ? null : curr));
@@ -7185,6 +7196,7 @@ export const App: React.FC = () => {
               handleNewSession();
               if (isCompactViewport) setMobileDrawer('none');
             }}
+            onRenameSession={handleRenameSession}
             onDeleteSession={handleDeleteSession}
             username={workspace.settings.userProfile?.username}
             totalLifetimeTokens={workspace.tokenUsage?.totalLifetimeTokens ?? 0}
@@ -7231,6 +7243,13 @@ export const App: React.FC = () => {
                   } else {
                     setSidebarLayout((prev) => ({ ...prev, rightOpen: true }));
                   }
+                }}
+                onOpenInferenceSettings={() => {
+                  setRequestedSettingsCategory((prev) => ({
+                    category: 'inference',
+                    seq: (prev?.seq ?? 0) + 1,
+                  }));
+                  setActiveOverlay('settings');
                 }}
                 session={activeSession}
                 models={workspace.models}

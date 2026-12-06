@@ -19,7 +19,11 @@ import {
   isWorkspaceOverlayTab,
   resolveNavigationTransition,
 } from '../src/core/workspaceOverlay';
-import { createDefaultWorkspace } from '../src/core/storage';
+import {
+  createDefaultWorkspace,
+  formatSessionAsMarkdown,
+  toSessionMarkdownFilename,
+} from '../src/core/storage';
 import { createEmptyTokenUsage } from '../src/core/tokenUsage';
 
 test('settings category helpers resolve, validate, and cycle categories deterministically', () => {
@@ -407,4 +411,39 @@ test('inlineContextBarEnabled setting defaults true, toggles in SettingsView, an
   assert.equal(chatWithoutBarHtml.includes('data-testid="inline-context-bar"'), false);
   assert.equal(chatWithoutBarHtml.includes('Context used for this reply'), false);
   assert.match(chatWithoutBarHtml, /Hi there!/);
+  assert.match(chatWithoutBarHtml, /data-testid="export-session-md-button"/);
+
+  // Markdown export formats user/assistant turns and safe filenames
+  const md = formatSessionAsMarkdown(sessionWithBudget);
+  assert.ok(md.startsWith(`# ${sessionWithBudget.title}\n`));
+  assert.match(md, /## You/);
+  assert.match(md, /Hi there!/);
+  assert.equal(toSessionMarkdownFilename({ ...sessionWithBudget, title: 'My Test Session!' }), 'my-test-session.md');
+
+  // Empty state exposes Connect Local Model CTA when no models are connected
+  const emptyChatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      ...baseChatProps,
+      session: { ...ws.sessions[0], messages: [] },
+      connectedLmModels: [],
+      onOpenInferenceSettings: () => {},
+    }),
+  );
+  assert.match(emptyChatHtml, /data-testid="empty-connect-server-button"/);
+
+  // SidebarNav renders inline session rename action when onRenameSession is provided
+  const navHtml = renderToStaticMarkup(
+    React.createElement(SidebarNav, {
+      currentTab: 'chat',
+      onSelectTab: () => {},
+      sessions: ws.sessions,
+      activeSessionId: ws.sessions[0].id,
+      generatingSessionId: null,
+      onSelectSession: () => {},
+      onNewSession: () => {},
+      onRenameSession: () => {},
+      onDeleteSession: () => {},
+    }),
+  );
+  assert.match(navHtml, new RegExp(`data-testid="rename-session-${ws.sessions[0].id}"`));
 });

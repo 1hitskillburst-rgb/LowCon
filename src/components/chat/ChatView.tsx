@@ -12,6 +12,7 @@ import {
   Clock,
   Code2,
   Copy,
+  Download,
   Eye,
   FilePenLine,
   FileText,
@@ -55,6 +56,7 @@ import {
 } from '../../core/modelNames';
 import { parseModelParameterCountBillions } from '../../core/agentPolicy';
 import { formatNumber, formatRelativeTime } from '../../core/privacy';
+import { formatSessionAsMarkdown, toSessionMarkdownFilename } from '../../core/storage';
 import { getTpsColorVar } from '../../core/theme';
 import { shouldIndexAttachedFile } from '../../core/tier1Tools';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
@@ -361,6 +363,7 @@ interface ChatViewProps {
   mode?: 'chat' | 'agent';
   projectRootDir?: string;
   onOpenFolderSidebar?: () => void;
+  onOpenInferenceSettings?: () => void;
   session: Session;
   models: ModelProfile[];
   activeModelId: string;
@@ -431,6 +434,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   mode = 'chat',
   projectRootDir = '',
   onOpenFolderSidebar,
+  onOpenInferenceSettings,
   session,
   models,
   activeModelId,
@@ -560,8 +564,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
         setShowPermissionMenu(false);
       }
     };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowModelEffortMenu(false);
+        setShowPermissionMenu(false);
+      }
+    };
     document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
   }, [showModelEffortMenu, showPermissionMenu]);
 
   useEffect(() => {
@@ -818,19 +832,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {hasValidTurns && (
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={() => {
-                    if (onSummarizeSession()) {
-                      setSummaryCreatedNotice(true);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <FileText className="h-3.5 w-3.5" />
-                  <span>Summarize chat</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    data-testid="export-session-md-button"
+                    onClick={() => {
+                      const md = formatSessionAsMarkdown(session);
+                      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = toSessionMarkdownFilename(session);
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    title="Export session transcript as Markdown"
+                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => {
+                      if (onSummarizeSession()) {
+                        setSummaryCreatedNotice(true);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    <span>Summarize chat</span>
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -928,8 +963,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               ) : (
                 <div className="rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-5 py-6 text-[var(--lc-surf-ink)]">
-                  <div className="text-[14px] font-semibold text-[var(--lc-surf-ink)]">
-                    Deterministic low-context session ready
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[14px] font-semibold text-[var(--lc-surf-ink)]">
+                      Deterministic low-context session ready
+                    </div>
+                    {visibleConnectedLmModels.length === 0 && onOpenInferenceSettings && (
+                      <button
+                        type="button"
+                        data-testid="empty-connect-server-button"
+                        onClick={onOpenInferenceSettings}
+                        className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--lc-accent)] px-3 py-1 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+                      >
+                        <Plug className="h-3.5 w-3.5" />
+                        <span>Connect Local Model</span>
+                      </button>
+                    )}
                   </div>
                   <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--lc-surf-ink2)]">
                     Every turn computes prompt tokens, reserves reply space and safety margin first,
