@@ -1,3 +1,4 @@
+import { isValidImageDataUrl } from './imageAttachments';
 import {
   createDefaultProviderEndpoints,
   getLocalProviderMeta,
@@ -15,6 +16,7 @@ import {
   createDefaultTheme,
   DEFAULT_FONT_FAMILY,
   DEFAULT_FONT_SIZE_PX,
+  normalizeAvatarColor,
   normalizeHexColor,
   resolveFontFamilyPreset,
 } from './theme';
@@ -329,6 +331,12 @@ function sanitizeLoadedSettings(
         typeof rawSettings?.userProfile?.customSystemPrompt === 'string'
           ? rawSettings.userProfile.customSystemPrompt
           : '',
+      ...(isValidImageDataUrl(rawSettings?.userProfile?.avatarDataUrl)
+        ? { avatarDataUrl: rawSettings.userProfile.avatarDataUrl }
+        : {}),
+      ...(normalizeAvatarColor(rawSettings?.userProfile?.avatarColor)
+        ? { avatarColor: normalizeAvatarColor(rawSettings?.userProfile?.avatarColor) }
+        : {}),
     },
   };
 }

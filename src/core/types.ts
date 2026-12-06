@@ -317,6 +317,8 @@ export interface ThemeSettings {
 export interface UserProfileSettings {
   username: string;
   customSystemPrompt: string;
+  avatarDataUrl?: string;
+  avatarColor?: string;
 }
 
 export interface TokenUsageHistory {

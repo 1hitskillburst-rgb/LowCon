@@ -351,3 +351,118 @@ test('generateDeterministicMockReply addresses user by profile username and ackn
   assert.ok(reply.includes('Alex'));
   assert.ok(reply.includes('custom system prompt was applied'));
 });
+
+test('ProfileView & SidebarNav support PFP upload, Clear to letter avatar, and letter background color customization', () => {
+  const ws = createDefaultWorkspace();
+  const sampleDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+  // 1. Letter PFP mode: shows letter initial, background color swatches/picker, and omits Clear button
+  const letterProfileHtml = renderToStaticMarkup(
+    React.createElement(ProfileView, {
+      profile: {
+        username: 'Alex',
+        customSystemPrompt: '',
+        avatarColor: '#10B981',
+      },
+      tokenUsage: { totalLifetimeTokens: 0, dailyTokens: {} },
+      onUpdateProfile: () => {},
+    }),
+  );
+  assert.ok(letterProfileHtml.includes('data-testid="profile-avatar-preview"'));
+  assert.ok(letterProfileHtml.includes('data-testid="profile-avatar-upload-button"'));
+  assert.ok(letterProfileHtml.includes('data-testid="profile-avatar-color-controls"'));
+  assert.ok(letterProfileHtml.includes('data-testid="avatar-color-swatch-#10B981"'));
+  assert.ok(letterProfileHtml.includes('data-testid="profile-avatar-color-picker"'));
+  assert.ok(letterProfileHtml.includes('data-testid="profile-avatar-color-reset"'));
+  assert.ok(letterProfileHtml.includes('background-color:#10B981'));
+  assert.equal(letterProfileHtml.includes('data-testid="profile-avatar-clear-button"'), false);
+
+  const letterSidebarHtml = renderToStaticMarkup(
+    React.createElement(SidebarNav, {
+      currentTab: 'chat',
+      onSelectTab: () => {},
+      sessions: ws.sessions,
+      activeSessionId: ws.activeSessionId,
+      generatingSessionId: null,
+      onSelectSession: () => {},
+      onNewSession: () => {},
+      onDeleteSession: () => {},
+      username: 'Alex',
+      avatarColor: '#10B981',
+    }),
+  );
+  assert.ok(letterSidebarHtml.includes('data-testid="sidebar-profile-avatar"'));
+  assert.ok(letterSidebarHtml.includes('background-color:#10B981'));
+
+  // 2. Uploaded photo mode: shows <img> and Clear button, hides letter color controls
+  const photoProfileHtml = renderToStaticMarkup(
+    React.createElement(ProfileView, {
+      profile: {
+        username: 'Alex',
+        customSystemPrompt: '',
+        avatarDataUrl: sampleDataUrl,
+        avatarColor: '#10B981',
+      },
+      tokenUsage: { totalLifetimeTokens: 0, dailyTokens: {} },
+      onUpdateProfile: () => {},
+    }),
+  );
+  assert.ok(photoProfileHtml.includes(`src="${sampleDataUrl}"`));
+  assert.ok(photoProfileHtml.includes('data-testid="profile-avatar-clear-button"'));
+  assert.ok(photoProfileHtml.includes('Change photo'));
+  assert.equal(photoProfileHtml.includes('data-testid="profile-avatar-color-controls"'), false);
+
+  const photoSidebarHtml = renderToStaticMarkup(
+    React.createElement(SidebarNav, {
+      currentTab: 'chat',
+      onSelectTab: () => {},
+      sessions: ws.sessions,
+      activeSessionId: ws.activeSessionId,
+      generatingSessionId: null,
+      onSelectSession: () => {},
+      onNewSession: () => {},
+      onDeleteSession: () => {},
+      username: 'Alex',
+      avatarDataUrl: sampleDataUrl,
+      avatarColor: '#10B981',
+    }),
+  );
+  assert.ok(photoSidebarHtml.includes(`src="${sampleDataUrl}"`));
+});
+
+test('userProfile avatarDataUrl and avatarColor persist across localStorage save/reload', () => {
+  const store = new Map<string, string>();
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, String(v)),
+      removeItem: (k: string) => store.delete(k),
+    },
+  });
+
+  const logger = new DiagnosticLogger('disabled');
+  const sampleDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  try {
+    clearActiveVaultKey();
+    const ws = createDefaultWorkspace();
+    ws.settings.userProfile = {
+      username: 'Alex',
+      customSystemPrompt: '',
+      avatarDataUrl: sampleDataUrl,
+      avatarColor: '#ef4444',
+    };
+    assert.equal(saveUnsealedWorkspace(ws, logger).ok, true);
+    const reloaded = loadUnsealedWorkspace(logger);
+    assert.equal(reloaded.workspace.settings.userProfile?.avatarDataUrl, sampleDataUrl);
+    assert.equal(reloaded.workspace.settings.userProfile?.avatarColor, '#EF4444');
+  } finally {
+    clearActiveVaultKey();
+    if (prevStorage) {
+      Object.defineProperty(globalThis, 'localStorage', prevStorage);
+    }
+  }
+});

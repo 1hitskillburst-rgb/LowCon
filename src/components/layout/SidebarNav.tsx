@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Edit3, Plus, Settings, Trash2, User } from 'lucide-react';
+import { Edit3, Plus, Settings, Trash2 } from 'lucide-react';
 import { safeTruncateChars } from '../../core/privacy';
 import {
   LEFT_SIDEBAR_DEFAULT,
@@ -11,6 +11,7 @@ import type { NavigationTab, Session } from '../../core/types';
 import type { WorkspaceOverlayKind } from '../../core/workspaceOverlay';
 import { LowConBrandLockup } from './LowConBrand';
 import { SidebarResizeHandle } from './SidebarToggleIcons';
+import { UserAvatar } from './UserAvatar';
 
 interface SidebarNavProps {
   currentTab: NavigationTab;
@@ -24,6 +25,8 @@ interface SidebarNavProps {
   onRenameSession?: (sessionId: string, nextTitle: string) => void;
   onDeleteSession: (sessionId: string) => void;
   username?: string;
+  avatarDataUrl?: string;
+  avatarColor?: string;
   totalLifetimeTokens?: number;
   width?: number;
   onResizeWidth?: (width: number) => void;
@@ -41,6 +44,8 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onRenameSession,
   onDeleteSession,
   username,
+  avatarDataUrl,
+  avatarColor,
   totalLifetimeTokens = 0,
   width = LEFT_SIDEBAR_DEFAULT,
   onResizeWidth,
@@ -72,7 +77,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
   const trimmedUsername = username?.trim() ?? '';
   const displayName = trimmedUsername || 'Profile';
-  const displayInitial = trimmedUsername ? Array.from(trimmedUsername)[0].toUpperCase() : null;
   const isProfileActive = activeOverlay === 'profile' || currentTab === 'profile';
   const isSettingsActive = activeOverlay === 'settings' || currentTab === 'settings';
 
@@ -243,12 +247,13 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               : 'border-transparent bg-transparent text-[var(--lc-side-ink)] hover:bg-[var(--lc-hover)]'
           }`}
         >
-          <span
-            aria-hidden="true"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--lc-accent)] text-[12px] font-bold text-[var(--lc-accent-contrast)]"
-          >
-            {displayInitial ?? <User className="h-3.5 w-3.5" />}
-          </span>
+          <UserAvatar
+            username={trimmedUsername}
+            avatarDataUrl={avatarDataUrl}
+            avatarColor={avatarColor}
+            size="sm"
+            testId="sidebar-profile-avatar"
+          />
           <div className="min-w-0 flex-1">
             <div
               className={`truncate text-[13px] leading-tight font-semibold ${

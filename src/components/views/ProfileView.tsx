@@ -1,7 +1,16 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Sparkles, User, X } from 'lucide-react';
+import { RotateCcw, Sparkles, Upload, User, X } from 'lucide-react';
 import { estimateTokensConservative } from '../../core/context';
+import {
+  IMAGE_FILE_UPLOAD_ACCEPT,
+  isValidImageDataUrl,
+  processAvatarImageFile,
+} from '../../core/imageAttachments';
 import { formatNumber } from '../../core/privacy';
+import {
+  AVATAR_BG_PRESETS,
+  normalizeAvatarColor,
+} from '../../core/theme';
 import {
   buildRecentTokenHeatmapGrid,
   computeTokenUsageStats,
@@ -12,6 +21,7 @@ import {
 } from '../../core/tokenUsage';
 import type { TokenUsageHistory, UserProfileSettings } from '../../core/types';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
+import { UserAvatar } from '../layout/UserAvatar';
 
 interface ProfileViewProps {
   profile: UserProfileSettings;
@@ -34,6 +44,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 }) => {
   const now = useMemo(() => new Date(), []);
   const heatmapCardRef = useRef<HTMLDivElement | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
   const [hoveredCell, setHoveredCell] = useState<{
     cell: CalendarDayCell;
     dayIndex: number;
@@ -71,6 +83,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const customPromptTokens = profile.customSystemPrompt.trim()
     ? estimateTokensConservative(profile.customSystemPrompt.trim())
     : 0;
+
+  const hasCustomAvatar = isValidImageDataUrl(profile.avatarDataUrl);
+  const normalizedAvatarColor = normalizeAvatarColor(profile.avatarColor);
+
+  const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setAvatarError(null);
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const res = await processAvatarImageFile(file);
+    if (res.ok) {
+      onUpdateProfile({ avatarDataUrl: res.dataUrl });
+    } else {
+      setAvatarError(res.error);
+    }
+  };
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-bg)] text-[var(--lc-ink)]">
@@ -124,6 +152,136 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </p>
 
             <div className="mt-4 space-y-4">
+              {/* Avatar Upload / Letter PFP & Background Color */}
+              <div className="flex flex-wrap items-start gap-4 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]/55 p-3.5">
+                <UserAvatar
+                  username={profile.username}
+                  avatarDataUrl={profile.avatarDataUrl}
+                  avatarColor={profile.avatarColor}
+                  size="lg"
+                  testId="profile-avatar-preview"
+                />
+
+                <div className="min-w-0 flex-1 space-y-2.5">
+                  <div>
+                    <div className="text-[12.5px] font-semibold text-[var(--lc-surf-ink)]">
+                      Profile Picture
+                    </div>
+                    <p className="mt-0.5 text-[12px] text-[var(--lc-surf-mute)]">
+                      {hasCustomAvatar
+                        ? 'Using an uploaded local photo. Clear it to return to the letter avatar.'
+                        : 'Using your letter avatar. Upload a photo or customize the badge background color.'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={avatarInputRef}
+                      data-testid="profile-avatar-input"
+                      type="file"
+                      accept={IMAGE_FILE_UPLOAD_ACCEPT}
+                      onChange={(e) => void handleAvatarFileChange(e)}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      data-testid="profile-avatar-upload-button"
+                      onClick={() => avatarInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{hasCustomAvatar ? 'Change photo' : 'Upload photo'}</span>
+                    </button>
+
+                    {hasCustomAvatar && (
+                      <button
+                        type="button"
+                        data-testid="profile-avatar-clear-button"
+                        onClick={() => {
+                          setAvatarError(null);
+                          onUpdateProfile({ avatarDataUrl: undefined });
+                        }}
+                        className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>Clear (letter avatar)</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {!hasCustomAvatar && (
+                    <div
+                      data-testid="profile-avatar-color-controls"
+                      className="flex flex-wrap items-center gap-2 pt-0.5"
+                    >
+                      <span className="text-[11.5px] font-medium text-[var(--lc-surf-ink2)]">
+                        Letter background:
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {AVATAR_BG_PRESETS.map((hex) => {
+                          const isSelected = normalizedAvatarColor === hex;
+                          return (
+                            <button
+                              key={hex}
+                              type="button"
+                              data-testid={`avatar-color-swatch-${hex}`}
+                              aria-label={`Set avatar background ${hex}`}
+                              aria-pressed={isSelected}
+                              onClick={() => onUpdateProfile({ avatarColor: hex })}
+                              style={{ backgroundColor: hex }}
+                              className={`h-5 w-5 rounded-full border transition-transform hover:scale-110 ${
+                                isSelected
+                                  ? 'scale-110 border-[var(--lc-ink)] ring-2 ring-[var(--lc-accent)]/40'
+                                  : 'border-black/15 dark:border-white/20'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+
+                      <label
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
+                        title="Pick custom avatar background color"
+                      >
+                        <input
+                          type="color"
+                          data-testid="profile-avatar-color-picker"
+                          aria-label="Custom avatar background color"
+                          value={normalizedAvatarColor ?? '#637BFF'}
+                          onChange={(e) =>
+                            onUpdateProfile({ avatarColor: e.target.value.toUpperCase() })
+                          }
+                          className="h-4 w-4 cursor-pointer rounded border-0 bg-transparent p-0"
+                        />
+                        <span>Custom</span>
+                      </label>
+
+                      {normalizedAvatarColor && (
+                        <button
+                          type="button"
+                          data-testid="profile-avatar-color-reset"
+                          onClick={() => onUpdateProfile({ avatarColor: undefined })}
+                          className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Reset</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {avatarError && (
+                    <div
+                      role="alert"
+                      data-testid="profile-avatar-error"
+                      className="text-[11.5px] font-medium text-[var(--lc-danger)]"
+                    >
+                      {avatarError}
+                    </div>
+                  )}
+                </div>
+              </div>
+
               <div>
                 <label
                   htmlFor="profile-username-input"

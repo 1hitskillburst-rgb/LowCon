@@ -7202,6 +7202,8 @@ export const App: React.FC = () => {
             onRenameSession={handleRenameSession}
             onDeleteSession={handleDeleteSession}
             username={workspace.settings.userProfile?.username}
+            avatarDataUrl={workspace.settings.userProfile?.avatarDataUrl}
+            avatarColor={workspace.settings.userProfile?.avatarColor}
             totalLifetimeTokens={workspace.tokenUsage?.totalLifetimeTokens ?? 0}
             width={isCompactViewport ? compactLeftWidth : sidebarLayout.leftWidth}
             onResizeWidth={isCompactViewport ? undefined : handleResizeLeftSidebar}
@@ -7641,6 +7643,7 @@ export const App: React.FC = () => {
                 userProfile: {
                   username: prev.settings.userProfile?.username ?? '',
                   customSystemPrompt: prev.settings.userProfile?.customSystemPrompt ?? '',
+                  ...(prev.settings.userProfile ?? {}),
                   ...patch,
                 },
               },

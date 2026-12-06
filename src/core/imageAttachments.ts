@@ -305,3 +305,75 @@ export async function processImageFileForAttachment(
     },
   };
 }
+
+const AVATAR_OUTPUT_SIZE_PX = 256;
+
+/**
+ * Validates and center-crops an uploaded image into a compact 256x256 data URL suitable
+ * for storing in the local workspace profile / encrypted vault.
+ */
+export async function processAvatarImageFile(
+  file: File,
+): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
+  if (!isImageFileCandidate(file)) {
+    return {
+      ok: false,
+      error: `Unsupported image type '${file.type || file.name}'. Supported formats: PNG, JPEG, WebP, GIF, BMP.`,
+    };
+  }
+  if (file.size > MAX_RAW_IMAGE_FILE_BYTES) {
+    return {
+      ok: false,
+      error: `Profile photo '${file.name || 'image'}' exceeds the ${Math.round(MAX_RAW_IMAGE_FILE_BYTES / (1024 * 1024))} MB limit.`,
+    };
+  }
+
+  let dataUrl = await readFileAsDataUrl(file);
+  const rawMime = (file.type || '').trim().toLowerCase() || 'image/png';
+  const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined' && mimeType !== 'image/gif') {
+    try {
+      const img = await loadImageElement(dataUrl);
+      const natW = img.naturalWidth || img.width;
+      const natH = img.naturalHeight || img.height;
+      if (natW > 0 && natH > 0) {
+        const target = Math.min(AVATAR_OUTPUT_SIZE_PX, Math.max(natW, natH));
+        const side = Math.min(natW, natH);
+        const sx = Math.max(0, Math.floor((natW - side) / 2));
+        const sy = Math.max(0, Math.floor((natH - side) / 2));
+        const canvas = document.createElement('canvas');
+        canvas.width = target;
+        canvas.height = target;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, target, target);
+          const candidateUrl =
+            mimeType === 'image/png'
+              ? canvas.toDataURL('image/png')
+              : canvas.toDataURL('image/webp', 0.9);
+          const safeCandidate = DATA_URL_IMAGE_RE.test(candidateUrl)
+            ? candidateUrl
+            : canvas.toDataURL('image/jpeg', 0.88);
+          if (DATA_URL_IMAGE_RE.test(safeCandidate)) {
+            dataUrl = safeCandidate;
+          }
+        }
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to decode profile image.',
+      };
+    }
+  }
+
+  if (!isValidImageDataUrl(dataUrl)) {
+    return {
+      ok: false,
+      error: `Profile photo '${file.name || 'image'}' could not be encoded or exceeds size limits.`,
+    };
+  }
+
+  return { ok: true, dataUrl };
+}

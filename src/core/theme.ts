@@ -221,6 +221,38 @@ export function isDarkColor(hex: string): boolean {
   return getRelativeLuminance(hex) < 0.32;
 }
 
+export const AVATAR_BG_PRESETS = [
+  '#637BFF',
+  '#2563EB',
+  '#0EA5E9',
+  '#10B981',
+  '#F59E0B',
+  '#EF4444',
+  '#EC4899',
+  '#8B5CF6',
+  '#475569',
+] as const;
+
+export function normalizeAvatarColor(raw?: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const normalized = normalizeHexColor(trimmed, '');
+  return normalized || undefined;
+}
+
+export function resolveAvatarColorStyle(avatarColor?: string): {
+  backgroundColor?: string;
+  color?: string;
+} {
+  const hex = normalizeAvatarColor(avatarColor);
+  if (!hex) return {};
+  return {
+    backgroundColor: hex,
+    color: isDarkColor(hex) ? '#FFFFFF' : '#0F172A',
+  };
+}
+
 export function computeThemeCssVariables(rawTheme?: Partial<ThemeSettings>): {
   mode: 'light' | 'dark';
   codeMode: 'light' | 'dark';
