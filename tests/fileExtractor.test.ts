@@ -3,13 +3,16 @@ import test from 'node:test';
 import { zipSync, strToU8 } from 'fflate';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ChatView } from '../src/components/chat/ChatView';
 import { FileTypeIcon, resolveFileTypeKind } from '../src/components/chat/FileTypeIcon';
+import { createDefaultModels } from '../src/core/storage';
 import {
   CHAT_COMPOSER_UPLOAD_ACCEPT,
   extractUploadedFileContent,
   FILES_PANEL_UPLOAD_ACCEPT,
   type UploadableFileLike,
 } from '../src/core/fileExtractor';
+import type { Session } from '../src/core/types';
 
 function toUploadable(name: string, bytes: Uint8Array, type = ''): UploadableFileLike {
   return {
@@ -261,4 +264,76 @@ test('accept attributes and FileTypeIcon cover newly supported document types', 
     const html = renderToStaticMarkup(React.createElement(FileTypeIcon, { filename }));
     assert.ok(html.includes(`data-testid="file-type-icon-${expectedKind}"`));
   }
+});
+
+test('ChatView renders multiple composer attachments, Clear all control, and multi-file queued badge', () => {
+  const models = createDefaultModels();
+  const session: Session = {
+    id: 'sess_multi_files',
+    title: 'Multi-file Test',
+    subtitle: 'Local test',
+    createdAt: 1700000000000,
+    updatedAt: 1700000000000,
+    messages: [],
+  };
+
+  const html = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      session,
+      models,
+      activeModelId: models[0].id,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      onChangeEffortLevel: () => {},
+      backendLabel: 'LM Studio',
+      workerStatus: {
+        state: 'loaded',
+        modelId: models[0].id,
+        modelName: models[0].name,
+        backend: 'lmstudio',
+        contextLimit: 8192,
+      },
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFiles: [
+        { name: 'spec.pdf', content: 'Alpha page 1\nBeta page 2' },
+        { name: 'brief.docx', content: 'Docx summary line' },
+      ],
+      onAttachFiles: () => {},
+      queuedRequest: {
+        rawInput: 'Compare both',
+        attachedFiles: [
+          { name: 'one.ts', content: 'export const a = 1;' },
+          { name: 'two.rs', content: 'fn main() {}' },
+        ],
+      },
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      isGenerating: false,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onNewSession: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+    }),
+  );
+
+  assert.ok(html.includes('data-testid="composer-attached-files-strip"'));
+  assert.ok(html.includes('data-testid="composer-attached-file-spec.pdf"'));
+  assert.ok(html.includes('data-testid="composer-attached-file-brief.docx"'));
+  assert.ok(html.includes('data-testid="remove-attached-file-spec.pdf"'));
+  assert.ok(html.includes('data-testid="remove-attached-file-brief.docx"'));
+  assert.ok(html.includes('data-testid="clear-all-attached-files"'));
+  assert.ok(html.includes('Clear all (2 files)'));
+  assert.ok(html.includes('+2 files'));
+  assert.ok(html.includes('data-testid="file-type-icon-pdf"'));
+  assert.ok(html.includes('data-testid="file-type-icon-word"'));
 });

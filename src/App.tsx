@@ -138,6 +138,7 @@ import {
   upsertWorkspaceFile,
   workspaceFileToArtifact,
 } from './core/workspaceFiles';
+import { MAX_ATTACHED_FILES_PER_MESSAGE } from './core/fileExtractor';
 import {
   countLines,
   CREATE_FILE_TOOL_NAME,
@@ -331,13 +332,14 @@ export function buildEffectiveCoreInstruction(
   return parts.join('\n\n');
 }
 
-function formatUserMessageWithAttachment(
+function formatUserMessageWithAttachments(
   rawText: string,
-  attachedFile: AttachedFileAttachment | null,
+  attachedFiles: AttachedFileAttachment[],
 ): string {
-  if (!attachedFile) return rawText;
-  const { promptBlock } = formatAttachedFileForPrompt(attachedFile);
-  return rawText ? `${rawText}\n\n${promptBlock}` : promptBlock;
+  if (attachedFiles.length === 0) return rawText;
+  const promptBlocks = attachedFiles.map((file) => formatAttachedFileForPrompt(file).promptBlock);
+  const joined = promptBlocks.join('\n\n');
+  return rawText ? `${rawText}\n\n${joined}` : joined;
 }
 
 function mapSessionHistoryTurns(messages: ChatMessage[]): ConversationTurnCandidate[] {
@@ -351,7 +353,7 @@ function mapSessionHistoryTurns(messages: ChatMessage[]): ConversationTurnCandid
         m.attachedFiles.length > 0 &&
         !content.includes('[Attached local file')
       ) {
-        content = formatUserMessageWithAttachment(content, m.attachedFiles[0]);
+        content = formatUserMessageWithAttachments(content, m.attachedFiles);
       } else if (m.role === 'assistant') {
         const annotations: string[] = [];
         if (m.toolActivity && m.toolActivity.length > 0) {
@@ -418,7 +420,7 @@ function buildLivePreviewInspection(
   workspaceFiles: WorkspaceFile[],
   settings: AppSettings,
   composerText: string,
-  attachedFile: { name: string; content: string } | null,
+  attachedFiles: AttachedFileAttachment[],
   attachedImages: AttachedImageAttachment[] = [],
 ): { inspection: PromptInspection; previewWarning: string | null } {
   const effectiveLimit = getEffectiveContextLimit(activeModel, settings.contextLimitOverride);
@@ -447,10 +449,11 @@ function buildLivePreviewInspection(
   const historyTurns = mapSessionHistoryTurns(session?.messages ?? []);
 
   const rawDraft = composerText.trim();
-  const previewUserMsg = formatUserMessageWithAttachment(rawDraft, attachedFile);
+  const previewUserMsg = formatUserMessageWithAttachments(rawDraft, attachedFiles);
 
   const hasAttachments =
-    Boolean(attachedFile) || Boolean(session?.messages.some((m) => (m.attachedFiles?.length ?? 0) > 0));
+    attachedFiles.length > 0 ||
+    Boolean(session?.messages.some((m) => (m.attachedFiles?.length ?? 0) > 0));
   const hasGeneratedFiles = Boolean(session?.messages.some((m) => (m.generatedFiles?.length ?? 0) > 0));
   const sessionKind: SessionKind = session?.kind ?? 'chat';
   const hasScopedProjectFolder = Boolean(settings.projectTools?.rootDir?.trim());
@@ -702,7 +705,7 @@ export const App: React.FC = () => {
     }));
   }, []);
   const [composerText, setComposerText] = useState('');
-  const [attachedFile, setAttachedFile] = useState<{ name: string; content: string } | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<AttachedFileAttachment[]>([]);
   const [attachedImages, setAttachedImages] = useState<AttachedImageAttachment[]>([]);
   const [hoveredSegment, setHoveredSegment] = useState<ContextSegmentKey | null>(null);
   const [showPromptInspector, setShowPromptInspector] = useState(false);
@@ -730,7 +733,7 @@ export const App: React.FC = () => {
   const [queuedRequest, setQueuedRequest] = useState<{
     sessionId: string;
     rawInput: string;
-    attachedFile: AttachedFileAttachment | null;
+    attachedFiles: AttachedFileAttachment[];
     attachedImages?: AttachedImageAttachment[];
   } | null>(null);
   const [pendingToolApproval, setPendingToolApproval] = useState<PendingToolApproval | null>(null);
@@ -967,7 +970,7 @@ export const App: React.FC = () => {
     if (
       lastTurnInspection &&
       !composerText.trim() &&
-      !attachedFile &&
+      attachedFiles.length === 0 &&
       attachedImages.length === 0 &&
       activeSession &&
       activeSession.messages.length > 0 &&
@@ -982,13 +985,13 @@ export const App: React.FC = () => {
       workspace.workspaceFiles,
       workspace.settings,
       composerText,
-      attachedFile,
+      attachedFiles,
       attachedImages,
     );
   }, [
     lastTurnInspection,
     composerText,
-    attachedFile,
+    attachedFiles,
     attachedImages,
     activeSession,
     generatingSessionId,
@@ -1359,7 +1362,7 @@ export const App: React.FC = () => {
     async (params: {
       sessionId: string;
       rawInput: string;
-      attachedFile: AttachedFileAttachment | null;
+      attachedFiles: AttachedFileAttachment[];
       attachedImages?: AttachedImageAttachment[];
       truncateFromMessageId?: string;
       continueAssistantMessageId?: string;
@@ -1370,11 +1373,11 @@ export const App: React.FC = () => {
       const currentModel =
         currentWs.models.find((m) => m.id === currentWs.activeModelId) ?? currentWs.models[0];
       const rawInput = params.rawInput.trim();
-      const currentAttachedFile = params.attachedFile;
+      const currentAttachedFiles = params.attachedFiles;
       const currentAttachedImages = params.attachedImages ?? [];
       if (
         (!rawInput &&
-          !currentAttachedFile &&
+          currentAttachedFiles.length === 0 &&
           currentAttachedImages.length === 0 &&
           !params.continueAssistantMessageId) ||
         !targetSession ||
@@ -1407,7 +1410,7 @@ export const App: React.FC = () => {
             ? targetSession.messages.slice(0, truncateIdx)
             : targetSession.messages;
 
-      const userContent = formatUserMessageWithAttachment(rawInput, currentAttachedFile);
+      const userContent = formatUserMessageWithAttachments(rawInput, currentAttachedFiles);
       const existingVisibleText = continueTargetMsg?.content ?? '';
       const existingThinkingText = continueTargetMsg?.thinkingContent ?? '';
       const isThinkingHandoffResume =
@@ -1488,7 +1491,7 @@ export const App: React.FC = () => {
       let turnWorkspaceFiles = [...currentWs.workspaceFiles];
       const baseSelectedTools = selectToolsForPromptBudget(effectiveLimit, {
         hasAttachments:
-          Boolean(currentAttachedFile) ||
+          currentAttachedFiles.length > 0 ||
           priorMessages.some((m) => (m.attachedFiles?.length ?? 0) > 0),
         hasGeneratedFiles:
           sessionKind === 'agent' && hasScopedProjectFolder
@@ -1739,7 +1742,7 @@ export const App: React.FC = () => {
           authorName: currentWs.settings.userProfile?.username?.trim() || 'You',
           createdAt: now,
           content: rawInput,
-          ...(currentAttachedFile ? { attachedFiles: [currentAttachedFile] } : {}),
+          ...(currentAttachedFiles.length > 0 ? { attachedFiles: currentAttachedFiles } : {}),
           ...(currentAttachedImages.length > 0 ? { attachedImages: currentAttachedImages } : {}),
           sources: [],
         };
@@ -1778,7 +1781,7 @@ export const App: React.FC = () => {
               title: shouldRename
                 ? safeTruncateChars(
                     rawInput ||
-                      currentAttachedFile?.name ||
+                      currentAttachedFiles[0]?.name ||
                       currentAttachedImages[0]?.name ||
                       'Attached file',
                     36,
@@ -1796,7 +1799,7 @@ export const App: React.FC = () => {
 
       if (params.clearComposer) {
         setComposerText('');
-        setAttachedFile(null);
+        setAttachedFiles([]);
         setAttachedImages([]);
       }
       setGeneratingSessionId(targetSessionId);
@@ -1836,7 +1839,7 @@ export const App: React.FC = () => {
       };
       const sessionAttachedFiles: AttachedFileAttachment[] = [
         ...priorMessages.flatMap((m) => m.attachedFiles ?? []),
-        ...(currentAttachedFile ? [currentAttachedFile] : []),
+        ...currentAttachedFiles,
       ];
       let sessionMemoryNotes = [...currentWs.memoryNotes];
 
@@ -6649,7 +6652,7 @@ export const App: React.FC = () => {
 
   const handleSendMessage = useCallback(async () => {
     const rawInput = composerText.trim();
-    if ((!rawInput && !attachedFile && attachedImages.length === 0) || !activeSession) {
+    if ((!rawInput && attachedFiles.length === 0 && attachedImages.length === 0) || !activeSession) {
       return;
     }
     if (generatingSessionId) {
@@ -6657,11 +6660,11 @@ export const App: React.FC = () => {
         setQueuedRequest({
           sessionId: activeSession.id,
           rawInput,
-          attachedFile,
+          attachedFiles,
           attachedImages,
         });
         setComposerText('');
-        setAttachedFile(null);
+        setAttachedFiles([]);
         setAttachedImages([]);
       }
       return;
@@ -6669,13 +6672,13 @@ export const App: React.FC = () => {
     await dispatchChatTurn({
       sessionId: activeSession.id,
       rawInput,
-      attachedFile,
+      attachedFiles,
       attachedImages,
       clearComposer: true,
     });
   }, [
     composerText,
-    attachedFile,
+    attachedFiles,
     attachedImages,
     activeSession,
     generatingSessionId,
@@ -6693,7 +6696,7 @@ export const App: React.FC = () => {
     void dispatchChatTurn({
       sessionId: next.sessionId,
       rawInput: next.rawInput,
-      attachedFile: next.attachedFile,
+      attachedFiles: next.attachedFiles,
       attachedImages: next.attachedImages,
       clearComposer: false,
     });
@@ -6711,7 +6714,7 @@ export const App: React.FC = () => {
     void dispatchChatTurn({
       sessionId: next.sessionId,
       rawInput: next.rawInput,
-      attachedFile: next.attachedFile,
+      attachedFiles: next.attachedFiles,
       attachedImages: next.attachedImages,
       clearComposer: false,
     });
@@ -6728,13 +6731,13 @@ export const App: React.FC = () => {
         targetMsg.attachedFiles && targetMsg.attachedFiles.length > 0
           ? targetMsg.content.replace(/\n\n\[Attached local file[\s\S]*$/, '').trim()
           : targetMsg.content.trim();
-      const targetAttachment = targetMsg.attachedFiles?.[0] ?? null;
+      const targetAttachments = targetMsg.attachedFiles ?? [];
       const targetImages = targetMsg.attachedImages ?? [];
-      if (!cleanPrompt && !targetAttachment && targetImages.length === 0) return;
+      if (!cleanPrompt && targetAttachments.length === 0 && targetImages.length === 0) return;
       await dispatchChatTurn({
         sessionId: activeSession.id,
         rawInput: cleanPrompt,
-        attachedFile: targetAttachment,
+        attachedFiles: targetAttachments,
         attachedImages: targetImages,
         truncateFromMessageId: messageId,
         clearComposer: false,
@@ -6749,7 +6752,7 @@ export const App: React.FC = () => {
       await dispatchChatTurn({
         sessionId: activeSession.id,
         rawInput: '',
-        attachedFile: null,
+        attachedFiles: [],
         continueAssistantMessageId: messageId,
         clearComposer: false,
       });
@@ -7284,8 +7287,8 @@ export const App: React.FC = () => {
                 onToggleRightSidebar={handleToggleRightSidebar}
                 composerText={composerText}
                 onComposerTextChange={setComposerText}
-                attachedFile={attachedFile}
-                onAttachFile={setAttachedFile}
+                attachedFiles={attachedFiles}
+                onAttachFiles={setAttachedFiles}
                 attachedImages={attachedImages}
                 onAttachImages={setAttachedImages}
                 memoryRetrievalEnabled={workspace.settings.memoryRetrievalEnabled}
@@ -7464,7 +7467,10 @@ export const App: React.FC = () => {
                     );
                   }}
                   onAttachProjectFile={(att) => {
-                    setAttachedFile(att);
+                    setAttachedFiles((prev) => {
+                      const withoutDup = prev.filter((item) => item.name !== att.name);
+                      return [...withoutDup, att].slice(0, MAX_ATTACHED_FILES_PER_MESSAGE);
+                    });
                   }}
                   budget={activeTurnBudget}
                   previewWarning={previewWarning}

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookmarkPlus,
@@ -38,6 +38,7 @@ import {
 import {
   CHAT_COMPOSER_UPLOAD_ACCEPT,
   extractUploadedFileContent,
+  MAX_ATTACHED_FILES_PER_MESSAGE,
 } from '../../core/fileExtractor';
 import {
   extractClipboardImageFiles,
@@ -68,6 +69,7 @@ import { countLines, getFileExtensionBadge } from '../../core/tools';
 import {
   getEffectiveContextLimit,
   type AgentPlanStep,
+  type AttachedFileAttachment,
   type AttachedImageAttachment,
   type ChatWidthPreset,
   type ContextSegmentKey,
@@ -397,8 +399,10 @@ interface ChatViewProps {
   onToggleRightSidebar?: () => void;
   composerText: string;
   onComposerTextChange: (text: string) => void;
-  attachedFile: { name: string; content: string } | null;
-  onAttachFile: (file: { name: string; content: string } | null) => void;
+  attachedFiles?: AttachedFileAttachment[];
+  onAttachFiles?: React.Dispatch<React.SetStateAction<AttachedFileAttachment[]>>;
+  attachedFile?: { name: string; content: string } | null;
+  onAttachFile?: (file: { name: string; content: string } | null) => void;
   attachedImages?: AttachedImageAttachment[];
   onAttachImages?: React.Dispatch<React.SetStateAction<AttachedImageAttachment[]>>;
   memoryRetrievalEnabled: boolean;
@@ -428,7 +432,8 @@ interface ChatViewProps {
   onResolveToolApproval?: (decision: 'allow' | 'deny') => void;
   queuedRequest?: {
     rawInput: string;
-    attachedFile: { name: string; content: string } | null;
+    attachedFiles?: AttachedFileAttachment[];
+    attachedFile?: { name: string; content: string } | null;
     attachedImages?: AttachedImageAttachment[];
   } | null;
   hasQueuedRequestAnywhere?: boolean;
@@ -466,6 +471,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onToggleRightSidebar,
   composerText,
   onComposerTextChange,
+  attachedFiles,
+  onAttachFiles,
   attachedFile,
   onAttachFile,
   attachedImages = [],
@@ -679,6 +686,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  const resolvedAttachedFiles = useMemo(
+    () => attachedFiles ?? (attachedFile ? [attachedFile] : []),
+    [attachedFiles, attachedFile],
+  );
+
+  const applyAttachedFilesUpdate = (
+    updater: (prev: AttachedFileAttachment[]) => AttachedFileAttachment[],
+  ) => {
+    if (onAttachFiles) {
+      onAttachFiles(updater);
+    } else if (onAttachFile) {
+      const next = updater(resolvedAttachedFiles);
+      onAttachFile(next[0] ?? null);
+    }
+  };
+
   const handleIncomingFileList = async (files: File[]) => {
     if (files.length === 0) return;
     const imageFiles = files.filter((f) => isImageFileCandidate(f));
@@ -689,12 +712,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
 
     if (docOrTextFiles.length > 0) {
-      const file = docOrTextFiles[0];
-      const extracted = await extractUploadedFileContent(file);
-      if (extracted.ok) {
-        onAttachFile({ name: extracted.filename, content: extracted.content });
-      } else {
-        setFileError(extracted.error);
+      const existingNames = new Set(resolvedAttachedFiles.map((f) => f.name));
+      const newFileCount = docOrTextFiles.filter((f) => !existingNames.has(f.name)).length;
+      const availableSlots = Math.max(0, MAX_ATTACHED_FILES_PER_MESSAGE - resolvedAttachedFiles.length);
+      if (newFileCount > 0 && availableSlots <= 0) {
+        setFileError(`You can attach up to ${MAX_ATTACHED_FILES_PER_MESSAGE} files per message.`);
+        return;
+      }
+
+      const accepted: AttachedFileAttachment[] = [];
+      const errors: string[] = [];
+      let usedNewSlots = 0;
+
+      for (const file of docOrTextFiles) {
+        const isReplacement = existingNames.has(file.name);
+        if (!isReplacement && usedNewSlots >= availableSlots) {
+          errors.push(`Max ${MAX_ATTACHED_FILES_PER_MESSAGE} files per message (extras skipped).`);
+          break;
+        }
+        const extracted = await extractUploadedFileContent(file);
+        if (extracted.ok) {
+          accepted.push({ name: extracted.filename, content: extracted.content });
+          if (!isReplacement && !accepted.slice(0, -1).some((a) => a.name === extracted.filename)) {
+            usedNewSlots += 1;
+          }
+        } else {
+          errors.push(extracted.error);
+        }
+      }
+
+      if (accepted.length > 0) {
+        applyAttachedFilesUpdate((prev) => {
+          const merged = [...prev];
+          for (const nextFile of accepted) {
+            const idx = merged.findIndex((item) => item.name === nextFile.name);
+            if (idx >= 0) {
+              merged[idx] = nextFile;
+            } else if (merged.length < MAX_ATTACHED_FILES_PER_MESSAGE) {
+              merged.push(nextFile);
+            }
+          }
+          return merged;
+        });
+      }
+      if (errors.length > 0) {
+        setFileError(errors[0]);
       }
     }
   };
@@ -741,7 +803,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (
-        (composerText.trim() || attachedFile || attachedImages.length > 0) &&
+        (composerText.trim() || resolvedAttachedFiles.length > 0 || attachedImages.length > 0) &&
         (!isGenerating || !hasQueuedRequestAnywhere)
       ) {
         onSendMessage();
@@ -1575,88 +1637,122 @@ export const ChatView: React.FC<ChatViewProps> = ({
             isComposerDragOver ? 'border-[var(--lc-accent)] ring-2 ring-[var(--lc-accent)]/20' : 'border-[var(--lc-surf-line)]'
           }`}
         >
-          {queuedRequest && (
-            <div
-              data-testid="queued-request-banner"
-              className="mb-2 flex items-center justify-between gap-2 rounded-[7px] border border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/8 px-3 py-1.5 text-[12px] text-[var(--lc-surf-ink)]"
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />
-                <span className="shrink-0 font-semibold text-[var(--lc-accent)]">
-                  {isGenerating ? 'Queued (runs next):' : 'Queued (paused):'}
-                </span>
-                <span className="truncate text-[var(--lc-surf-ink2)]">
-                  {queuedRequest.rawInput ||
-                    queuedRequest.attachedFile?.name ||
-                    (queuedRequest.attachedImages?.length
-                      ? `${queuedRequest.attachedImages.length} image(s)`
-                      : '')}
-                </span>
-                {queuedRequest.attachedFile && queuedRequest.rawInput && (
-                  <span className="shrink-0 rounded border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-panel-ink2)]">
-                    +{queuedRequest.attachedFile.name}
-                  </span>
-                )}
-                {queuedRequest.attachedImages && queuedRequest.attachedImages.length > 0 && (
-                  <span className="shrink-0 rounded border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-panel-ink2)]">
-                    +{queuedRequest.attachedImages.length} image
-                    {queuedRequest.attachedImages.length === 1 ? '' : 's'}
-                  </span>
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {!isGenerating && onSendQueuedNow && (
-                  <button
-                    type="button"
-                    data-testid="send-queued-now"
-                    onClick={onSendQueuedNow}
-                    className="rounded-[5px] bg-[var(--lc-accent)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-                  >
-                    Send now
-                  </button>
-                )}
-                {onCancelQueuedRequest && (
-                  <button
-                    type="button"
-                    data-testid="cancel-queued-request"
-                    onClick={onCancelQueuedRequest}
-                    aria-label="Cancel queued request"
-                    className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
-                  >
-                    <X className="h-3 w-3" />
-                    <span>Cancel</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {attachedFile && (
-            <div className="mb-2 flex items-center justify-between gap-2 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2.5 py-1 text-[12px] text-[var(--lc-panel-ink)]">
-              <span className="flex min-w-0 items-center gap-1.5 truncate">
-                <FileTypeIcon filename={attachedFile.name} size={14} />
-                <span className="truncate">
-                  Attached local file: <strong>{attachedFile.name}</strong> (
-                  {formatNumber(countLines(attachedFile.content))} lines ·{' '}
-                  {formatNumber(attachedFile.content.length)} chars)
-                </span>
-                {shouldIndexAttachedFile(attachedFile.content) && (
-                  <span
-                    data-testid="attached-file-indexed-badge"
-                    className="shrink-0 rounded-[4px] border border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/10 px-1.5 py-[1px] text-[10.5px] font-semibold text-[var(--lc-accent)]"
-                  >
-                    Indexed · chunked read
-                  </span>
-                )}
-              </span>
-              <button
-                type="button"
-                onClick={() => onAttachFile(null)}
-                aria-label="Remove attached file"
-                className="ml-2 shrink-0 text-[var(--lc-panel-mute)] hover:text-[var(--lc-danger)]"
+          {queuedRequest && (() => {
+            const queuedFiles =
+              queuedRequest.attachedFiles ??
+              (queuedRequest.attachedFile ? [queuedRequest.attachedFile] : []);
+            return (
+              <div
+                data-testid="queued-request-banner"
+                className="mb-2 flex items-center justify-between gap-2 rounded-[7px] border border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/8 px-3 py-1.5 text-[12px] text-[var(--lc-surf-ink)]"
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />
+                  <span className="shrink-0 font-semibold text-[var(--lc-accent)]">
+                    {isGenerating ? 'Queued (runs next):' : 'Queued (paused):'}
+                  </span>
+                  <span className="truncate text-[var(--lc-surf-ink2)]">
+                    {queuedRequest.rawInput ||
+                      (queuedFiles.length > 0
+                        ? queuedFiles.map((f) => f.name).join(', ')
+                        : '') ||
+                      (queuedRequest.attachedImages?.length
+                        ? `${queuedRequest.attachedImages.length} image(s)`
+                        : '')}
+                  </span>
+                  {queuedFiles.length > 0 && queuedRequest.rawInput && (
+                    <span className="shrink-0 rounded border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-panel-ink2)]">
+                      {queuedFiles.length === 1
+                        ? `+${queuedFiles[0].name}`
+                        : `+${queuedFiles.length} files`}
+                    </span>
+                  )}
+                  {queuedRequest.attachedImages && queuedRequest.attachedImages.length > 0 && (
+                    <span className="shrink-0 rounded border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-panel-ink2)]">
+                      +{queuedRequest.attachedImages.length} image
+                      {queuedRequest.attachedImages.length === 1 ? '' : 's'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {!isGenerating && onSendQueuedNow && (
+                    <button
+                      type="button"
+                      data-testid="send-queued-now"
+                      onClick={onSendQueuedNow}
+                      className="rounded-[5px] bg-[var(--lc-accent)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+                    >
+                      Send now
+                    </button>
+                  )}
+                  {onCancelQueuedRequest && (
+                    <button
+                      type="button"
+                      data-testid="cancel-queued-request"
+                      onClick={onCancelQueuedRequest}
+                      aria-label="Cancel queued request"
+                      className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>Cancel</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {resolvedAttachedFiles.length > 0 && (
+            <div data-testid="composer-attached-files-strip" className="mb-2 space-y-1.5">
+              {resolvedAttachedFiles.map((file) => (
+                <div
+                  key={file.name}
+                  data-testid={`composer-attached-file-${file.name}`}
+                  className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2.5 py-1 text-[12px] text-[var(--lc-panel-ink)]"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5 truncate">
+                    <FileTypeIcon filename={file.name} size={14} />
+                    <span className="truncate">
+                      Attached local file: <strong>{file.name}</strong> (
+                      {formatNumber(countLines(file.content))} lines ·{' '}
+                      {formatNumber(file.content.length)} chars)
+                    </span>
+                    {shouldIndexAttachedFile(file.content) && (
+                      <span
+                        data-testid="attached-file-indexed-badge"
+                        className="shrink-0 rounded-[4px] border border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/10 px-1.5 py-[1px] text-[10.5px] font-semibold text-[var(--lc-accent)]"
+                      >
+                        Indexed · chunked read
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`remove-attached-file-${file.name}`}
+                    onClick={() =>
+                      applyAttachedFilesUpdate((prev) =>
+                        prev.filter((item) => item.name !== file.name),
+                      )
+                    }
+                    aria-label={`Remove attached file ${file.name}`}
+                    className="ml-2 shrink-0 text-[var(--lc-panel-mute)] hover:text-[var(--lc-danger)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+              {resolvedAttachedFiles.length > 1 && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    data-testid="clear-all-attached-files"
+                    onClick={() => applyAttachedFilesUpdate(() => [])}
+                    className="text-[11px] font-medium text-[var(--lc-panel-mute)] hover:text-[var(--lc-danger)]"
+                  >
+                    Clear all ({resolvedAttachedFiles.length} files)
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1745,8 +1841,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 data-testid="attach-file-button"
                 onClick={() => fileInputRef.current?.click()}
-                aria-label="Attach local file, document, or image"
-                title="Attach file, document (PDF, DOCX, XLSX, PPTX, RTF, IPYNB), or image"
+                aria-label="Attach local files, documents, or images"
+                title="Attach files, documents (PDF, DOCX, XLSX, PPTX, RTF, IPYNB), or images"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
               >
                 <Paperclip className="h-3.5 w-3.5" />
@@ -2048,7 +2144,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     onClick={onSendMessage}
                     disabled={
                       hasQueuedRequestAnywhere ||
-                      (!composerText.trim() && !attachedFile && attachedImages.length === 0)
+                      (!composerText.trim() &&
+                        resolvedAttachedFiles.length === 0 &&
+                        attachedImages.length === 0)
                     }
                     title={
                       hasQueuedRequestAnywhere
@@ -2073,7 +2171,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={onSendMessage}
-                  disabled={!composerText.trim() && !attachedFile && attachedImages.length === 0}
+                  disabled={
+                    !composerText.trim() &&
+                    resolvedAttachedFiles.length === 0 &&
+                    attachedImages.length === 0
+                  }
                   className="rounded-[8px] bg-[var(--lc-accent)] px-4 py-1.5 text-[13px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Send

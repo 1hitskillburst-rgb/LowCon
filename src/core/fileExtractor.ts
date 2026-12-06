@@ -3,6 +3,7 @@ import { IMAGE_FILE_UPLOAD_ACCEPT } from './imageAttachments';
 
 export const MAX_BINARY_DOCUMENT_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_EXTRACTED_TEXT_ATTACHMENT_BYTES = 256 * 1024;
+export const MAX_ATTACHED_FILES_PER_MESSAGE = 10;
 
 export interface UploadableFileLike {
   name: string;
