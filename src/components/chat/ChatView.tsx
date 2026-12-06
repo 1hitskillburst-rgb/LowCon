@@ -79,6 +79,7 @@ import {
 import { AgentActionsDropdown } from './AgentActionsDropdown';
 import { ContextStrip } from './ContextBudgetViz';
 import { DiffReviewBar } from './DiffReviewBar';
+import { FileTypeIcon } from './FileTypeIcon';
 import {
   LeftSidebarToggleButton,
   RightSidebarToggleButton,
@@ -1063,7 +1064,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                     key={`${msg.id}-att-${att.name}`}
                                     className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2.5 py-1 text-[12px] text-[var(--lc-panel-ink)]"
                                   >
-                                    <Paperclip className="h-3 w-3 shrink-0 text-[var(--lc-panel-mute)]" />
+                                    <FileTypeIcon filename={att.name} size={14} />
                                     <span className="font-medium">{att.name}</span>
                                     <span className="text-[var(--lc-panel-mute)]">
                                       ({countLines(att.content)} lines)
@@ -1277,7 +1278,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                             : 'border-[var(--lc-surf-line)] bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink2)] group-hover:text-[var(--lc-surf-ink)]'
                                         }`}
                                       >
-                                        {kindMeta.icon}
+                                        <FileTypeIcon
+                                          filename={file.filename}
+                                          language={file.language}
+                                          size={19}
+                                        />
                                       </div>
                                       <div className="min-w-0">
                                         <div className="flex items-center gap-1.5">
@@ -1628,6 +1633,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {attachedFile && (
             <div className="mb-2 flex items-center justify-between gap-2 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2.5 py-1 text-[12px] text-[var(--lc-panel-ink)]">
               <span className="flex min-w-0 items-center gap-1.5 truncate">
+                <FileTypeIcon filename={attachedFile.name} size={14} />
                 <span className="truncate">
                   Attached local file: <strong>{attachedFile.name}</strong> (
                   {formatNumber(countLines(attachedFile.content))} lines ·{' '}

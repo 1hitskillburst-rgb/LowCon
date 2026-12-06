@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
-  FileCode2,
   Folder,
   FolderOpen,
   Paperclip,
@@ -25,6 +24,7 @@ import {
 } from '../../core/projectTree';
 import { getFileExtensionBadge } from '../../core/tools';
 import { formatWorkspaceFileSize } from '../../core/workspaceFiles';
+import { FileTypeIcon } from '../chat/FileTypeIcon';
 
 interface ProjectExplorerPanelProps {
   rootDir: string;
@@ -238,11 +238,7 @@ export const ProjectExplorerPanel: React.FC<ProjectExplorerPanelProps> = ({
           title={node.path}
           className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-1.5 text-left text-[12.5px]"
         >
-          <FileCode2
-            className={`h-3.5 w-3.5 shrink-0 ${
-              isActive ? 'text-[var(--lc-accent)]' : 'text-[var(--lc-panel-mute)]'
-            }`}
-          />
+          <FileTypeIcon filename={node.name} size={15} />
           <span className={`truncate ${isActive ? 'font-semibold' : ''}`}>{node.name}</span>
           <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--lc-panel-mute)]">
             {isBusy

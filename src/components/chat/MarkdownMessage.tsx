@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import katex from 'katex';
+import { FileTypeIcon } from './FileTypeIcon';
 import hljs from 'highlight.js/lib/common';
 import {
   AlertCircle,
@@ -107,6 +108,7 @@ const CodeBlockView: React.FC<{ lang: string; code: string; closed: boolean; com
     <div className="my-2 overflow-hidden rounded-[8px] border border-[var(--lc-code-border)] bg-[var(--lc-code-bg)] text-[var(--lc-code-text)]">
       <div className="flex items-center justify-between gap-2 border-b border-[var(--lc-code-border)] bg-[var(--lc-code-header)] px-3 py-1.5">
         <div className="flex items-center gap-2">
+          <FileTypeIcon language={detectedLang} size={14} />
           <span className="font-mono text-[11.5px] font-semibold tracking-wide text-[var(--lc-code-mute)] uppercase">
             {detectedLang}
           </span>

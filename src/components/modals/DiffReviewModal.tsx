@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, ExternalLink, FileDiff, X } from 'lucide-react';
 import {
   getDisplayBasename,
-  getFileExtMeta,
   summarizeFileChanges,
 } from '../../core/agentActions';
 import type { MessageFileChange } from '../../core/types';
+import { FileTypeIcon } from '../chat/FileTypeIcon';
 
 interface DiffReviewModalProps {
   isOpen: boolean;
@@ -111,7 +111,6 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
             <div className="space-y-0.5">
               {fileChanges.map((change) => {
                 const isSelected = change.path === activeChange.path;
-                const extMeta = getFileExtMeta(change.path);
                 const basename = getDisplayBasename(change.path);
                 const dirPart = change.path.includes('/')
                   ? change.path.slice(0, change.path.lastIndexOf('/'))
@@ -129,14 +128,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        {extMeta && (
-                          <span
-                            style={{ color: extMeta.color }}
-                            className="shrink-0 font-mono text-[10px] font-bold"
-                          >
-                            {extMeta.tag}
-                          </span>
-                        )}
+                        <FileTypeIcon filename={change.path} size={14} />
                         <span className="truncate font-mono text-[12.5px]">{basename}</span>
                       </div>
                       {dirPart && (

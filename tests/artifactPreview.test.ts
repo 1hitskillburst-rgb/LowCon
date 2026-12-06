@@ -14,6 +14,8 @@ import {
   supportsRichPreview,
 } from '../src/core/artifactPreview';
 import { FilePreviewPanel } from '../src/components/chat/FilePreviewPanel';
+import { FileTypeIcon, resolveFileTypeKind } from '../src/components/chat/FileTypeIcon';
+import { MarkdownMessage } from '../src/components/chat/MarkdownMessage';
 import { RichArtifactPreview } from '../src/components/chat/RichArtifactPreview';
 import { ChatView } from '../src/components/chat/ChatView';
 import { createDefaultModels } from '../src/core/storage';
@@ -441,4 +443,48 @@ test('ChatView renders rich artifact card badges, edit badges, tool activity pil
   assert.ok(html.includes('data-testid="diff-review-bar-m_ast"'));
   assert.ok(html.includes('1 file changed'));
   assert.ok(html.includes('data-testid="attached-file-indexed-badge"'));
+});
+
+test('FileTypeIcon resolves Python snakes, Rust R gear, TypeScript, React, JS, SQL, Docker, Git, and Markdown logos cleanly', () => {
+  const cases: Array<[Parameters<typeof resolveFileTypeKind>[0], string]> = [
+    [{ filename: 'train.py' }, 'python'],
+    [{ filename: 'lib.rs' }, 'rust'],
+    [{ filename: 'Cargo.toml' }, 'rust'],
+    [{ filename: 'server.ts' }, 'typescript'],
+    [{ filename: 'ChatView.tsx' }, 'react'],
+    [{ filename: 'app.js' }, 'javascript'],
+    [{ filename: 'index.html' }, 'html'],
+    [{ filename: 'styles.css' }, 'css'],
+    [{ filename: 'theme.scss' }, 'scss'],
+    [{ filename: 'package.json' }, 'json'],
+    [{ filename: 'README.md' }, 'markdown'],
+    [{ filename: 'build.sh' }, 'shell'],
+    [{ filename: 'main.go' }, 'go'],
+    [{ filename: 'engine.cpp' }, 'cpp'],
+    [{ filename: 'Main.java' }, 'java'],
+    [{ filename: 'schema.sql' }, 'sql'],
+    [{ filename: 'Dockerfile' }, 'docker'],
+    [{ filename: '.gitignore' }, 'git'],
+    [{ filename: 'config.yaml' }, 'config'],
+    [{ filename: 'diagram.svg' }, 'svg'],
+    [{ filename: 'stats.csv' }, 'csv'],
+    [{ filename: 'preview.png' }, 'image'],
+    [{ filename: 'notes.txt' }, 'text'],
+  ];
+
+  for (const [input, expectedKind] of cases) {
+    assert.equal(resolveFileTypeKind(input), expectedKind);
+    const svgHtml = renderToStaticMarkup(React.createElement(FileTypeIcon, input));
+    assert.ok(svgHtml.includes(`data-testid="file-type-icon-${expectedKind}"`));
+    assert.ok(svgHtml.includes('<svg'));
+  }
+
+  // Verify MarkdownMessage code blocks render matching language SVG icons (Python, Rust)
+  const mdHtml = renderToStaticMarkup(
+    React.createElement(MarkdownMessage, {
+      content: '```python\nprint("hi")\n```\n\n```rust\nfn main() {}\n```',
+    }),
+  );
+  assert.ok(mdHtml.includes('data-testid="file-type-icon-python"'));
+  assert.ok(mdHtml.includes('data-testid="file-type-icon-rust"'));
 });

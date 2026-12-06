@@ -2,10 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, FileDiff } from 'lucide-react';
 import {
   getDisplayBasename,
-  getFileExtMeta,
   summarizeFileChanges,
 } from '../../core/agentActions';
 import type { MessageFileChange } from '../../core/types';
+import { FileTypeIcon } from './FileTypeIcon';
 
 interface DiffReviewBarProps {
   messageId: string;
@@ -68,7 +68,6 @@ export const DiffReviewBar: React.FC<DiffReviewBarProps> = ({
           className="divide-y divide-[var(--lc-surf-line)]/70 border-t border-[var(--lc-surf-line)]"
         >
           {fileChanges.map((change) => {
-            const extMeta = getFileExtMeta(change.path);
             const basename = getDisplayBasename(change.path);
             const dirPart =
               change.path.includes('/') ? change.path.slice(0, change.path.lastIndexOf('/')) : '';
@@ -80,14 +79,7 @@ export const DiffReviewBar: React.FC<DiffReviewBarProps> = ({
                 className="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--lc-surf-hover)]/70"
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  {extMeta && (
-                    <span
-                      style={{ color: extMeta.color }}
-                      className="w-8 shrink-0 font-mono text-[10.5px] font-bold"
-                    >
-                      {extMeta.tag}
-                    </span>
-                  )}
+                  <FileTypeIcon filename={change.path} size={15} />
                   <span className="truncate font-mono font-medium text-[var(--lc-surf-ink)]">
                     {basename}
                   </span>

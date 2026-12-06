@@ -6,19 +6,16 @@ import {
   Copy,
   Download,
   Eye,
-  FileText,
-  Globe,
-  Image,
   Lock,
   LockOpen,
-  Table2,
   WrapText,
   X,
 } from 'lucide-react';
-import { detectArtifactPreviewKind, type ArtifactPreviewKind } from '../../core/artifactPreview';
+import { detectArtifactPreviewKind } from '../../core/artifactPreview';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import type { GeneratedFileArtifact } from '../../core/types';
 import { SidebarResizeHandle } from '../layout/SidebarToggleIcons';
+import { FileTypeIcon } from './FileTypeIcon';
 import { highlightCodeHtml } from './MarkdownMessage';
 import { RichArtifactPreview } from './RichArtifactPreview';
 
@@ -37,21 +34,6 @@ interface FilePreviewPanelProps {
   onResizeWidth?: (width: number) => void;
   fullWidth?: boolean;
   latexEnabled?: boolean;
-}
-
-function renderKindIcon(kind: ArtifactPreviewKind): React.ReactNode {
-  switch (kind) {
-    case 'markdown':
-      return <FileText className="h-4 w-4 shrink-0 text-[var(--lc-accent)]" />;
-    case 'csv':
-      return <Table2 className="h-4 w-4 shrink-0 text-[var(--lc-accent)]" />;
-    case 'svg':
-      return <Image className="h-4 w-4 shrink-0 text-[var(--lc-accent)]" />;
-    case 'html':
-      return <Globe className="h-4 w-4 shrink-0 text-[var(--lc-accent)]" />;
-    case 'code':
-      return <Code2 className="h-4 w-4 shrink-0 text-[var(--lc-accent)]" />;
-  }
 }
 
 export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
@@ -134,7 +116,7 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
       <div className="shrink-0 border-b border-[var(--lc-code-border)] bg-[var(--lc-code-header)] px-3.5 py-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            {renderKindIcon(previewKind)}
+            <FileTypeIcon filename={file.filename} language={file.language} size={18} />
             <span
               data-testid="file-preview-filename"
               title={file.filename}

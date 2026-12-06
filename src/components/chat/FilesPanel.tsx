@@ -25,6 +25,7 @@ import {
   type SortDirection,
   type WorkspaceFileSortField,
 } from '../../core/workspaceFiles';
+import { FileTypeIcon } from './FileTypeIcon';
 
 interface FilesPanelProps {
   files: WorkspaceFile[];
@@ -303,11 +304,12 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
                     className="flex min-w-0 flex-1 items-center gap-2 text-left hover:opacity-85"
                     title={`Open ${file.filename}`}
                   >
-                    <span className="shrink-0 rounded-[4px] border border-[var(--lc-surf-line)] bg-[var(--lc-surf-hover)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--lc-surf-ink2)]">
-                      {ext}
-                    </span>
+                    <FileTypeIcon filename={file.filename} extension={ext} size={16} />
                     <span className="truncate font-mono text-[12.5px] font-semibold text-[var(--lc-surf-ink)]">
                       {file.filename}
+                    </span>
+                    <span className="shrink-0 rounded-[4px] border border-[var(--lc-surf-line)] bg-[var(--lc-surf-hover)] px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-[var(--lc-surf-ink2)]">
+                      {ext}
                     </span>
                   </button>
 
