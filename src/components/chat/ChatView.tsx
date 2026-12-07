@@ -71,6 +71,7 @@ import {
   type AgentPlanStep,
   type AttachedFileAttachment,
   type AttachedImageAttachment,
+  type ChatMessageAlignment,
   type ChatWidthPreset,
   type ContextSegmentKey,
   type EffortLevel,
@@ -388,6 +389,7 @@ interface ChatViewProps {
   onSelectLmModel: (modelName: string) => void;
   effortLevel: EffortLevel;
   chatWidth?: ChatWidthPreset;
+  chatMessageAlignment?: ChatMessageAlignment;
   latexEnabled?: boolean;
   inlineContextBarEnabled?: boolean;
   onChangeEffortLevel: (level: EffortLevel) => void;
@@ -462,6 +464,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSelectLmModel,
   effortLevel,
   chatWidth = 'default',
+  chatMessageAlignment = 'left',
   latexEnabled = true,
   inlineContextBarEnabled = true,
   onChangeEffortLevel,
@@ -1091,9 +1094,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ? resolveModelOrigin({ profileName: msgModelName }, modelIconOverrides)
                     : activeModelOrigin);
 
+                const isUserRightAligned = msg.role === 'user' && chatMessageAlignment === 'right';
+
                 return (
-                  <article key={msg.id} className="space-y-1.5">
-                    <div className="flex flex-wrap items-baseline gap-2">
+                  <article
+                    key={msg.id}
+                    data-testid={`chat-message-${msg.id}`}
+                    data-user-align={msg.role === 'user' ? chatMessageAlignment : undefined}
+                    className="space-y-1.5"
+                  >
+                    <div
+                      className={`flex flex-wrap items-baseline gap-2 ${
+                        isUserRightAligned ? 'justify-end' : ''
+                      }`}
+                    >
                       <span className="text-[13px] font-bold text-[var(--lc-ink)]">{msg.authorName}</span>
                       <span className="text-[12px] text-[var(--lc-mute)]">
                         {formatRelativeTime(msg.createdAt)}
@@ -1118,8 +1132,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           ? msg.content.replace(/\n\n\[Attached local file[\s\S]*$/, '')
                           : msg.content;
                       return (
-                        <div className="space-y-1.5">
-                          <div className="space-y-2 border-l-[3px] border-[var(--lc-quote-bar)] py-0.5 pl-4 text-[length:calc(15px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-ink)]">
+                        <div
+                          className={`space-y-1.5 ${
+                            isUserRightAligned ? 'flex flex-col items-end' : ''
+                          }`}
+                        >
+                          <div
+                            data-testid={
+                              isUserRightAligned ? `user-bubble-right-${msg.id}` : undefined
+                            }
+                            className={`space-y-2 text-[length:calc(15px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-ink)] ${
+                              isUserRightAligned
+                                ? 'max-w-[85%] rounded-[14px] rounded-tr-[4px] border border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/12 px-4 py-2.5 sm:max-w-[78%]'
+                                : 'border-l-[3px] border-[var(--lc-quote-bar)] py-0.5 pl-4'
+                            }`}
+                          >
                             {msg.attachedFiles && msg.attachedFiles.length > 0 && (
                               <div className="flex flex-wrap gap-1.5">
                                 {msg.attachedFiles.map((att) => (
@@ -1169,7 +1196,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 pl-4">
+                          <div
+                            className={`flex flex-wrap items-center gap-2 ${
+                              isUserRightAligned ? 'justify-end' : 'pl-4'
+                            }`}
+                          >
                             <button
                               type="button"
                               data-testid={`copy-user-message-${msg.id}`}

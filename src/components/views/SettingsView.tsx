@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
+  Clock,
   Cpu,
   EyeOff,
   FolderLock,
@@ -40,7 +41,14 @@ import {
 } from '../../core/modelNames';
 import { formatNumber, isLocalEndpoint } from '../../core/privacy';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
-import { createUuid, DEFAULT_PROMPT_EFFORT_PROMPTS } from '../../core/storage';
+import {
+  CHAT_RETENTION_OPTIONS,
+  countExpiredSessions,
+  createUuid,
+  DEFAULT_PROMPT_EFFORT_PROMPTS,
+  resolveChatMessageAlignment,
+  resolveChatRetentionPeriod,
+} from '../../core/storage';
 import {
   getAdjacentSettingsCategory,
   getSettingsCategoryMeta,
@@ -66,22 +74,28 @@ import {
   getEffectiveContextLimit,
   type AppSettings,
   type BackendType,
+  type ChatMessageAlignment,
+  type ChatRetentionPeriod,
   type ChatWidthPreset,
   type DiagnosticEntry,
   type DiagnosticLevel,
   type EffortLevel,
   type McpServerConfig,
   type ModelProfile,
+  type Session,
   type ThemeSettings,
 } from '../../core/types';
 
 interface SettingsViewProps {
   settings: AppSettings;
+  sessions?: Session[];
+  generatingSessionId?: string | null;
   models?: ModelProfile[];
   activeModel?: ModelProfile;
   diagnosticEntries: DiagnosticEntry[];
   isTestingConnection: boolean;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onPruneExpiredChatsNow?: (period: ChatRetentionPeriod) => number;
   onSwitchBackend: (backend: BackendType) => void;
   onTestLmStudioConnection: () => Promise<void>;
   onSelectLmModel: (modelName: string) => void;
@@ -122,13 +136,25 @@ const CHAT_WIDTH_OPTIONS: Array<{ id: ChatWidthPreset; label: string; hint: stri
   { id: 'fill', label: 'Fill', hint: 'Edge to edge' },
 ];
 
+const CHAT_ALIGNMENT_OPTIONS: Array<{
+  id: ChatMessageAlignment;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'left', label: 'Classic (Left)', hint: 'All turns left-aligned' },
+  { id: 'right', label: 'Texting Style (Right)', hint: 'Your messages align right' },
+];
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  sessions = [],
+  generatingSessionId = null,
   models = [],
   activeModel,
   diagnosticEntries,
   isTestingConnection,
   onUpdateSettings,
+  onPruneExpiredChatsNow,
   onSwitchBackend,
   onTestLmStudioConnection,
   onSelectLmModel,
@@ -184,6 +210,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [mcpEndpointDraft, setMcpEndpointDraft] = useState('http://127.0.0.1:8000/mcp');
   const [mcpNotice, setMcpNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [discoveringMcpId, setDiscoveringMcpId] = useState<string | null>(null);
+  const [pruneNotice, setPruneNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!requestedCategory) return;
@@ -608,6 +635,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="button"
                       data-testid={`chat-width-${opt.id}`}
                       onClick={() => onUpdateSettings({ chatWidth: opt.id })}
+                      className={`rounded-[6px] border px-3 py-2 text-left transition-colors ${
+                        isActive
+                          ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
+                          : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]'
+                      }`}
+                    >
+                      <div className="text-[12.5px] font-semibold">{opt.label}</div>
+                      <div
+                        className={`text-[11px] ${
+                          isActive ? 'opacity-85' : 'text-[var(--lc-surf-mute)]'
+                        }`}
+                      >
+                        {opt.hint}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mt-4 border-t border-[var(--lc-surf-line)] pt-4">
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                  User Message Alignment
+                </div>
+                <p className="text-[12px] text-[var(--lc-surf-mute)]">
+                  Keep your prompts left-aligned in document flow or move your messages to the right
+                  side in texting bubble style.
+                </p>
+              </div>
+              <div
+                className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2"
+                role="group"
+                aria-label="User message alignment"
+              >
+                {CHAT_ALIGNMENT_OPTIONS.map((opt) => {
+                  const activeAlignment = resolveChatMessageAlignment(settings.chatMessageAlignment);
+                  const isActive = activeAlignment === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`chat-alignment-${opt.id}`}
+                      aria-pressed={isActive}
+                      onClick={() => onUpdateSettings({ chatMessageAlignment: opt.id })}
                       className={`rounded-[6px] border px-3 py-2 text-left transition-colors ${
                         isActive
                           ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)]'
@@ -2171,6 +2243,91 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {activeCategory === 'security' && (
               <>
+          {/* Chat History Retention Policy */}
+          {(() => {
+            const activeRetention = resolveChatRetentionPeriod(settings.chatRetentionPeriod);
+            const activeRetentionMeta =
+              CHAT_RETENTION_OPTIONS.find((opt) => opt.id === activeRetention) ??
+              CHAT_RETENTION_OPTIONS[0];
+            const expiredCount = countExpiredSessions(
+              sessions,
+              activeRetention,
+              Date.now(),
+              generatingSessionId,
+            );
+            return (
+              <section className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <Clock className="h-4 w-4 text-[var(--lc-surf-ink)]" />
+                      <h2 className="text-[15px] font-bold text-[var(--lc-surf-ink)]">
+                        Chat Auto-Delete (Keep Chats)
+                      </h2>
+                    </div>
+                    <p className="mt-1 text-[12.5px] text-[var(--lc-surf-mute)]">
+                      {activeRetentionMeta.description}. Expired chats are automatically pruned on
+                      startup and periodically while running.
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <label htmlFor="chat-retention-select" className="sr-only">
+                      Keep chats duration
+                    </label>
+                    <select
+                      id="chat-retention-select"
+                      data-testid="chat-retention-select"
+                      value={activeRetention}
+                      onChange={(e) => {
+                        setPruneNotice(null);
+                        onUpdateSettings({
+                          chatRetentionPeriod: e.target.value as ChatRetentionPeriod,
+                        });
+                      }}
+                      className="rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                    >
+                      {CHAT_RETENTION_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {(expiredCount > 0 || pruneNotice) && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]/60 px-3 py-2 text-[12px]">
+                    <span className="text-[var(--lc-surf-ink2)]">
+                      {pruneNotice ??
+                        `${expiredCount} inactive ${
+                          expiredCount === 1 ? 'chat is' : 'chats are'
+                        } older than ${activeRetentionMeta.label.toLowerCase()}.`}
+                    </span>
+                    {expiredCount > 0 && onPruneExpiredChatsNow && (
+                      <button
+                        type="button"
+                        data-testid="prune-expired-chats-now"
+                        onClick={() => {
+                          const removed = onPruneExpiredChatsNow(activeRetention);
+                          setPruneNotice(
+                            removed > 0
+                              ? `Deleted ${removed} expired ${removed === 1 ? 'chat' : 'chats'}.`
+                              : 'No expired chats to delete.',
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--lc-danger)]/40 bg-[var(--lc-danger)]/10 px-2.5 py-1 text-[11.5px] font-semibold text-[var(--lc-danger)] hover:bg-[var(--lc-danger)]/18"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Delete {expiredCount} expired now</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
           {/* 4. Encrypted Local Storage Vault */}
           <section className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]">
             <div className="flex flex-wrap items-center justify-between gap-2">

@@ -24,6 +24,8 @@ import { createEmptyTokenUsage, sanitizeTokenUsageHistory } from './tokenUsage';
 import type {
   AppSettings,
   BackendType,
+  ChatMessageAlignment,
+  ChatRetentionPeriod,
   FontFamilyPresetId,
   LocalPermissionMode,
   MemoryNote,
@@ -154,6 +156,100 @@ export function createUuid(): string {
   return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export const CHAT_RETENTION_OPTIONS: Array<{
+  id: ChatRetentionPeriod;
+  label: string;
+  days: number | null;
+  description: string;
+}> = [
+  { id: 'forever', label: 'Forever', days: null, description: 'Never automatically delete chats' },
+  { id: '365d', label: '1 year', days: 365, description: 'Delete chats inactive for over 1 year' },
+  { id: '180d', label: '6 months', days: 180, description: 'Delete chats inactive for over 6 months' },
+  { id: '90d', label: '3 months', days: 90, description: 'Delete chats inactive for over 3 months' },
+  { id: '30d', label: '30 days', days: 30, description: 'Delete chats inactive for over 30 days' },
+  { id: '7d', label: '7 days', days: 7, description: 'Delete chats inactive for over 7 days' },
+  { id: '1d', label: '24 hours', days: 1, description: 'Delete chats inactive for over 24 hours' },
+];
+
+const CHAT_RETENTION_DAYS: Record<ChatRetentionPeriod, number | null> = {
+  forever: null,
+  '365d': 365,
+  '180d': 180,
+  '90d': 90,
+  '30d': 30,
+  '7d': 7,
+  '1d': 1,
+};
+
+export function resolveChatRetentionPeriod(raw?: unknown): ChatRetentionPeriod {
+  if (typeof raw === 'string' && raw in CHAT_RETENTION_DAYS) {
+    return raw as ChatRetentionPeriod;
+  }
+  return 'forever';
+}
+
+export function resolveChatMessageAlignment(raw?: unknown): ChatMessageAlignment {
+  return raw === 'right' ? 'right' : 'left';
+}
+
+export function getChatRetentionMaxAgeMs(period?: ChatRetentionPeriod): number | null {
+  const days = CHAT_RETENTION_DAYS[resolveChatRetentionPeriod(period)];
+  return days === null ? null : days * 24 * 60 * 60 * 1000;
+}
+
+export function countExpiredSessions(
+  sessions: Session[],
+  period: ChatRetentionPeriod,
+  nowMs = Date.now(),
+  protectedSessionId?: string | null,
+): number {
+  const maxAgeMs = getChatRetentionMaxAgeMs(period);
+  if (maxAgeMs === null) return 0;
+  const cutoff = nowMs - maxAgeMs;
+  return sessions.filter(
+    (s) => s.id !== protectedSessionId && (s.updatedAt || s.createdAt || 0) < cutoff,
+  ).length;
+}
+
+/**
+ * Removes sessions inactive longer than the configured retention period while ensuring at
+ * least one active session always remains (creating a fresh default session if all expired).
+ */
+export function pruneExpiredSessions(
+  sessions: Session[],
+  activeSessionId: string,
+  period: ChatRetentionPeriod,
+  createId: () => string = () => `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+  options?: { nowMs?: number; protectedSessionId?: string | null },
+): { sessions: Session[]; activeSessionId: string; removedCount: number } {
+  const maxAgeMs = getChatRetentionMaxAgeMs(period);
+  if (maxAgeMs === null) {
+    return { sessions, activeSessionId, removedCount: 0 };
+  }
+  const nowMs = options?.nowMs ?? Date.now();
+  const cutoff = nowMs - maxAgeMs;
+  const kept = sessions.filter(
+    (s) => s.id === options?.protectedSessionId || (s.updatedAt || s.createdAt || 0) >= cutoff,
+  );
+  const removedCount = sessions.length - kept.length;
+  if (removedCount === 0) {
+    return { sessions, activeSessionId, removedCount: 0 };
+  }
+  if (kept.length === 0) {
+    const fresh: Session = {
+      id: createId(),
+      title: 'New local session',
+      subtitle: 'Focused local session. History and settings persist locally on this device.',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+      messages: [],
+    };
+    return { sessions: [fresh], activeSessionId: fresh.id, removedCount };
+  }
+  const nextActiveId = kept.some((s) => s.id === activeSessionId) ? activeSessionId : kept[0].id;
+  return { sessions: kept, activeSessionId: nextActiveId, removedCount };
+}
+
 export function createDefaultSettings(): AppSettings {
   return {
     outputReservePct: 20,
@@ -179,6 +275,8 @@ export function createDefaultSettings(): AppSettings {
     fontFamily: DEFAULT_FONT_FAMILY,
     fontSize: DEFAULT_FONT_SIZE_PX,
     chatWidth: 'default',
+    chatMessageAlignment: 'left',
+    chatRetentionPeriod: 'forever',
     latexRenderingEnabled: true,
     inlineContextBarEnabled: true,
     effortLevel: 'medium',
@@ -318,6 +416,8 @@ function sanitizeLoadedSettings(
     theme: mergedTheme,
     fontFamily: resolveFontFamilyPreset(rawSettings?.fontFamily),
     fontSize: clampFontSizePx(rawSettings?.fontSize),
+    chatMessageAlignment: resolveChatMessageAlignment(rawSettings?.chatMessageAlignment),
+    chatRetentionPeriod: resolveChatRetentionPeriod(rawSettings?.chatRetentionPeriod),
     promptEffortPrompts: {
       ...DEFAULT_PROMPT_EFFORT_PROMPTS,
       ...(rawSettings?.promptEffortPrompts ?? {}),
@@ -455,19 +555,34 @@ export function loadUnsealedWorkspace(logger: DiagnosticLogger): {
       fontSize: parsed.settings?.fontSize,
     });
 
-    return {
-      workspace: {
-        version: 1,
-        sessions: parsed.sessions,
-        activeSessionId,
-        models,
-        activeModelId,
-        memoryNotes: Array.isArray(parsed.memoryNotes) ? parsed.memoryNotes : defaults.memoryNotes,
-        workspaceFiles: Array.isArray(parsed.workspaceFiles) ? parsed.workspaceFiles : [],
-        settings: sanitizeLoadedSettings(defaults.settings, parsed.settings, mergedTheme),
-        tokenUsage: sanitizeTokenUsageHistory(parsed.tokenUsage, parsed.sessions),
-      },
+    const sanitizedSettings = sanitizeLoadedSettings(defaults.settings, parsed.settings, mergedTheme);
+    const pruned = pruneExpiredSessions(
+      parsed.sessions,
+      activeSessionId,
+      sanitizedSettings.chatRetentionPeriod ?? 'forever',
+    );
+    if (pruned.removedCount > 0) {
+      logger.info(
+        'storage',
+        `Pruned ${pruned.removedCount} expired chat session(s) older than ${sanitizedSettings.chatRetentionPeriod}.`,
+      );
+    }
+
+    const loadedWorkspace: PersistedWorkspace = {
+      version: 1,
+      sessions: pruned.sessions,
+      activeSessionId: pruned.activeSessionId,
+      models,
+      activeModelId,
+      memoryNotes: Array.isArray(parsed.memoryNotes) ? parsed.memoryNotes : defaults.memoryNotes,
+      workspaceFiles: Array.isArray(parsed.workspaceFiles) ? parsed.workspaceFiles : [],
+      settings: sanitizedSettings,
+      tokenUsage: sanitizeTokenUsageHistory(parsed.tokenUsage, pruned.sessions),
     };
+    if (pruned.removedCount > 0) {
+      saveUnsealedWorkspace(loadedWorkspace, logger);
+    }
+    return { workspace: loadedWorkspace };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.error('storage', `Failed to load persisted workspace: ${msg}`);
@@ -606,21 +721,33 @@ export async function unsealWorkspaceVault(
       fontSize: rawWorkspace.settings?.fontSize,
     });
 
+    const sanitizedSettings = sanitizeLoadedSettings(
+      defaults,
+      rawWorkspace.settings,
+      mergedTheme,
+      'localStorage://lowcon.vault.sealed.v1 (AES-256-GCM encrypted at rest)',
+    );
+    const rawSessions = Array.isArray(rawWorkspace.sessions) ? rawWorkspace.sessions : [];
+    const pruned = pruneExpiredSessions(
+      rawSessions,
+      typeof rawWorkspace.activeSessionId === 'string'
+        ? rawWorkspace.activeSessionId
+        : rawSessions[0]?.id ?? '',
+      sanitizedSettings.chatRetentionPeriod ?? 'forever',
+    );
+
     const workspace: PersistedWorkspace = {
       ...rawWorkspace,
+      sessions: pruned.sessions,
+      activeSessionId: pruned.activeSessionId,
       models: Array.isArray(rawWorkspace.models)
         ? upgradeBuiltinModelLimits(rawWorkspace.models)
         : createDefaultModels(),
       workspaceFiles: Array.isArray(rawWorkspace.workspaceFiles)
         ? rawWorkspace.workspaceFiles
         : [],
-      settings: sanitizeLoadedSettings(
-        defaults,
-        rawWorkspace.settings,
-        mergedTheme,
-        'localStorage://lowcon.vault.sealed.v1 (AES-256-GCM encrypted at rest)',
-      ),
-      tokenUsage: sanitizeTokenUsageHistory(rawWorkspace.tokenUsage, rawWorkspace.sessions),
+      settings: sanitizedSettings,
+      tokenUsage: sanitizeTokenUsageHistory(rawWorkspace.tokenUsage, pruned.sessions),
     };
 
     activeVaultSessionKey = sessionKey;

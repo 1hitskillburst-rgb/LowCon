@@ -21,6 +21,8 @@ export type DiagnosticLevel = 'disabled' | 'minimal_redacted' | 'debug_redacted'
 export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh';
 
 export type ChatWidthPreset = 'default' | 'medium' | 'wide' | 'fill';
+export type ChatMessageAlignment = 'left' | 'right';
+export type ChatRetentionPeriod = 'forever' | '365d' | '180d' | '90d' | '30d' | '7d' | '1d';
 
 export type PromptEffortPrompts = Record<EffortLevel, string>;
 
@@ -406,6 +408,8 @@ export interface AppSettings {
   fontFamily?: FontFamilyPresetId;
   fontSize?: number;
   chatWidth?: ChatWidthPreset;
+  chatMessageAlignment?: ChatMessageAlignment;
+  chatRetentionPeriod?: ChatRetentionPeriod;
   latexRenderingEnabled?: boolean;
   inlineContextBarEnabled?: boolean;
   effortLevel: EffortLevel;

@@ -96,6 +96,7 @@ import {
   loadUnsealedWorkspace,
   lockActiveVaultNow,
   persistActiveWorkspace,
+  pruneExpiredSessions,
   resetAndWipeVault,
   saveThemePreference,
   saveTypographyPreference,
@@ -244,6 +245,7 @@ import {
   type AttachedImageAttachment,
   type BackendType,
   type ChatMessage,
+  type ChatRetentionPeriod,
   type ContextSegmentKey,
   type DiagnosticEntry,
   type GeneratedFileArtifact,
@@ -964,6 +966,32 @@ export const App: React.FC = () => {
       cancelled = true;
     };
   }, [workspace, vaultLocked, logger]);
+
+  // Periodically prune expired chats when a timed retention policy is active
+  useEffect(() => {
+    const period: ChatRetentionPeriod = workspace.settings.chatRetentionPeriod ?? 'forever';
+    if (vaultLocked || period === 'forever') return;
+    const sweep = () => {
+      setWorkspace((prev) => {
+        const res = pruneExpiredSessions(
+          prev.sessions,
+          prev.activeSessionId,
+          prev.settings.chatRetentionPeriod ?? 'forever',
+          createUuid,
+          { protectedSessionId: generatingSessionId },
+        );
+        if (res.removedCount === 0) return prev;
+        logger.info('storage', `Auto-deleted ${res.removedCount} expired chat session(s).`);
+        return {
+          ...prev,
+          sessions: res.sessions,
+          activeSessionId: res.activeSessionId,
+        };
+      });
+    };
+    const timer = window.setInterval(sweep, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [vaultLocked, workspace.settings.chatRetentionPeriod, generatingSessionId, logger]);
 
   // Compute live preview inspection when composer/memory/settings change so ContextPanel & Inspector are NEVER stale/fake
   const { inspection: activeInspection, previewWarning } = useMemo(() => {
@@ -7272,6 +7300,7 @@ export const App: React.FC = () => {
                 onSelectLmModel={handleSelectLmModel}
                 effortLevel={workspace.settings.effortLevel}
                 chatWidth={workspace.settings.chatWidth ?? 'default'}
+                chatMessageAlignment={workspace.settings.chatMessageAlignment ?? 'left'}
                 latexEnabled={workspace.settings.latexRenderingEnabled ?? true}
                 inlineContextBarEnabled={workspace.settings.inlineContextBarEnabled ?? true}
                 onChangeEffortLevel={(level) => {
@@ -7594,6 +7623,8 @@ export const App: React.FC = () => {
       >
         <SettingsView
           settings={workspace.settings}
+          sessions={workspace.sessions}
+          generatingSessionId={generatingSessionId}
           models={workspace.models}
           activeModel={activeModel}
           diagnosticEntries={diagnosticEntries}
@@ -7606,6 +7637,38 @@ export const App: React.FC = () => {
               ...prev,
               settings: { ...prev.settings, ...patch },
             }));
+          }}
+          onPruneExpiredChatsNow={(period) => {
+            const currentWs = workspaceRef.current;
+            const res = pruneExpiredSessions(
+              currentWs.sessions,
+              currentWs.activeSessionId,
+              period,
+              createUuid,
+              { protectedSessionId: generatingSessionId },
+            );
+            if (res.removedCount > 0) {
+              setWorkspace((prev) => {
+                const applied = pruneExpiredSessions(
+                  prev.sessions,
+                  prev.activeSessionId,
+                  period,
+                  createUuid,
+                  { protectedSessionId: generatingSessionId },
+                );
+                if (applied.removedCount === 0) return prev;
+                return {
+                  ...prev,
+                  sessions: applied.sessions,
+                  activeSessionId: applied.activeSessionId,
+                };
+              });
+              logger.info(
+                'storage',
+                `Deleted ${res.removedCount} expired chat session(s) under retention policy '${period}'.`,
+              );
+            }
+            return res.removedCount;
           }}
           onSwitchBackend={handleSwitchBackend}
           onTestLmStudioConnection={handleTestLmStudioConnection}

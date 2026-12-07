@@ -20,8 +20,11 @@ import {
   resolveNavigationTransition,
 } from '../src/core/workspaceOverlay';
 import {
+  CHAT_RETENTION_OPTIONS,
+  countExpiredSessions,
   createDefaultWorkspace,
   formatSessionAsMarkdown,
+  pruneExpiredSessions,
   toSessionMarkdownFilename,
 } from '../src/core/storage';
 import { createEmptyTokenUsage } from '../src/core/tokenUsage';
@@ -446,4 +449,172 @@ test('inlineContextBarEnabled setting defaults true, toggles in SettingsView, an
     }),
   );
   assert.match(navHtml, new RegExp(`data-testid="rename-session-${ws.sessions[0].id}"`));
+});
+
+test('chatRetentionPeriod prunes inactive sessions cleanly and SettingsView renders retention and alignment controls', () => {
+  const ws = createDefaultWorkspace();
+  const now = new Date('2026-12-06T12:00:00Z').getTime();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const recentSession = { ...ws.sessions[0], id: 'sess_recent', updatedAt: now - 5 * dayMs };
+  const monthOldSession = {
+    ...ws.sessions[0],
+    id: 'sess_40d',
+    title: 'Old 40d chat',
+    updatedAt: now - 40 * dayMs,
+  };
+  const yearOldSession = {
+    ...ws.sessions[0],
+    id: 'sess_400d',
+    title: 'Ancient chat',
+    updatedAt: now - 400 * dayMs,
+  };
+  const sessions = [recentSession, monthOldSession, yearOldSession];
+
+  // Forever keeps all
+  assert.equal(countExpiredSessions(sessions, 'forever', now), 0);
+  const keepForever = pruneExpiredSessions(sessions, 'sess_40d', 'forever', () => 'sess_new', {
+    nowMs: now,
+  });
+  assert.equal(keepForever.removedCount, 0);
+  assert.equal(keepForever.sessions.length, 3);
+
+  // 3 months drops 400d only
+  assert.equal(countExpiredSessions(sessions, '90d', now), 1);
+  const keep90 = pruneExpiredSessions(sessions, 'sess_400d', '90d', () => 'sess_new', {
+    nowMs: now,
+  });
+  assert.equal(keep90.removedCount, 1);
+  assert.deepEqual(
+    keep90.sessions.map((s) => s.id),
+    ['sess_recent', 'sess_40d'],
+  );
+  assert.equal(keep90.activeSessionId, 'sess_recent');
+
+  // 30 days drops 40d & 400d unless protectedSessionId keeps active stream alive
+  const keep30 = pruneExpiredSessions(sessions, 'sess_recent', '30d', () => 'sess_new', {
+    nowMs: now,
+    protectedSessionId: 'sess_40d',
+  });
+  assert.equal(keep30.removedCount, 1);
+  assert.deepEqual(
+    keep30.sessions.map((s) => s.id),
+    ['sess_recent', 'sess_40d'],
+  );
+
+  // If every session expired, creates one fresh session so workspace is never empty
+  const pruneAll = pruneExpiredSessions(sessions, 'sess_400d', '1d', () => 'sess_fallback', {
+    nowMs: now,
+  });
+  assert.equal(pruneAll.removedCount, 3);
+  assert.equal(pruneAll.sessions.length, 1);
+  assert.equal(pruneAll.activeSessionId, 'sess_fallback');
+
+  // Security SettingsView renders Keep Chats retention dropdown & Delete expired button
+  const securityHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      settings: { ...ws.settings, chatRetentionPeriod: '90d' },
+      sessions: [
+        { ...ws.sessions[0], id: 'old_one', updatedAt: Date.now() - 120 * dayMs },
+        { ...ws.sessions[0], id: 'fresh_one', updatedAt: Date.now() },
+      ],
+      models: ws.models,
+      activeModel: ws.models[0],
+      diagnosticEntries: [],
+      isTestingConnection: false,
+      onUpdateSettings: () => {},
+      onPruneExpiredChatsNow: () => 1,
+      onSwitchBackend: () => {},
+      onTestLmStudioConnection: async () => {},
+      onSelectLmModel: () => {},
+      onLockVault: async () => ({ ok: true }),
+      onClearDiagnostics: () => {},
+      initialCategory: 'security',
+    }),
+  );
+  assert.ok(securityHtml.includes('data-testid="chat-retention-select"'));
+  assert.ok(securityHtml.includes('data-testid="prune-expired-chats-now"'));
+  for (const opt of CHAT_RETENTION_OPTIONS) {
+    assert.ok(securityHtml.includes(opt.label));
+  }
+
+  // Appearance SettingsView renders Classic vs Texting Style alignment controls
+  const appearanceHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      settings: { ...ws.settings, chatMessageAlignment: 'right' },
+      models: ws.models,
+      activeModel: ws.models[0],
+      diagnosticEntries: [],
+      isTestingConnection: false,
+      onUpdateSettings: () => {},
+      onSwitchBackend: () => {},
+      onTestLmStudioConnection: async () => {},
+      onSelectLmModel: () => {},
+      onLockVault: async () => ({ ok: true }),
+      onClearDiagnostics: () => {},
+      initialCategory: 'appearance',
+    }),
+  );
+  assert.ok(appearanceHtml.includes('data-testid="chat-alignment-left"'));
+  assert.ok(appearanceHtml.includes('data-testid="chat-alignment-right"'));
+
+  // ChatView renders right-side texting bubble for user messages when chatMessageAlignment='right'
+  const rightChatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      session: {
+        ...ws.sessions[0],
+        messages: [
+          {
+            id: 'u_msg_1',
+            role: 'user',
+            authorName: 'Alex',
+            createdAt: Date.now(),
+            content: 'Hello from right side',
+            sources: [],
+          },
+          {
+            id: 'a_msg_1',
+            role: 'assistant',
+            authorName: 'LowCon',
+            createdAt: Date.now(),
+            content: 'Hello back!',
+            sources: [],
+          },
+        ],
+      },
+      models: ws.models,
+      activeModelId: ws.activeModelId,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      chatMessageAlignment: 'right',
+      onChangeEffortLevel: () => {},
+      workerStatus: {
+        state: 'loaded',
+        modelId: ws.activeModelId,
+        modelName: ws.models[0].name,
+        backend: 'lm_studio',
+        contextLimit: 8192,
+      },
+      composerText: '',
+      onComposerTextChange: () => {},
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      isGenerating: false,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onNewSession: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+    }),
+  );
+  assert.ok(rightChatHtml.includes('data-user-align="right"'));
+  assert.ok(rightChatHtml.includes('data-testid="user-bubble-right-u_msg_1"'));
+  assert.ok(rightChatHtml.includes('justify-end'));
 });
