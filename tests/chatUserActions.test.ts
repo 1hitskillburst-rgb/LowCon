@@ -282,3 +282,86 @@ test('Sidebar resize clamping and resizer handles behave accurately on left and 
   assert.ok(rightHtml.includes('data-testid="right-sidebar-resizer"'));
   assert.ok(rightHtml.includes('width:390px'));
 });
+
+test('ChatView renders tools only in the dropdown and shows Continue notice when max_tokens cuts off before visible text', () => {
+  const ws = createDefaultWorkspace();
+  const session = {
+    ...ws.sessions[0],
+    messages: [
+      {
+        id: 'u_cutoff',
+        role: 'user' as const,
+        authorName: 'You',
+        createdAt: Date.now() - 2000,
+        content: 'Inspect src/App.tsx',
+        sources: [],
+      },
+      {
+        id: 'a_cutoff',
+        role: 'assistant' as const,
+        authorName: 'LowCon',
+        createdAt: Date.now() - 1000,
+        content: '',
+        thinkingContent: 'Long chain of thought analyzing the tool outputs...',
+        stopReason: 'max_tokens' as const,
+        actionEntries: [
+          {
+            id: 'act_1',
+            kind: 'read' as const,
+            verb: 'Read',
+            label: 'src/App.tsx',
+            path: 'src/App.tsx',
+            status: 'ok' as const,
+          },
+        ],
+        toolActivity: ['Read src/App.tsx'],
+        sources: [],
+      },
+    ],
+  };
+
+  const html = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      session,
+      models: ws.models,
+      activeModelId: ws.activeModelId,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      onChangeEffortLevel: () => {},
+      backendLabel: 'Offline Mock',
+      workerStatus: {
+        state: 'loaded',
+        modelId: ws.models[0].id,
+        modelName: ws.models[0].name,
+        backend: 'mock',
+        contextLimit: 8192,
+      },
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFile: null,
+      onAttachFile: () => {},
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      isGenerating: false,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onNewSession: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+      onContinueMessage: () => {},
+    }),
+  );
+
+  assert.ok(html.includes('data-testid="tool-activity-a_cutoff"'));
+  assert.ok(html.includes('data-testid="empty-response-notice"'));
+  assert.ok(html.includes('data-testid="continue-message-a_cutoff"'));
+  assert.ok(!html.includes('Completed: Read src/App.tsx'));
+});

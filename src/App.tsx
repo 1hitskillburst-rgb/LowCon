@@ -1501,7 +1501,11 @@ export const App: React.FC = () => {
               {
                 id: `cont_handoff_${continueTargetMsg.id}`,
                 role: 'user',
-                content: buildThinkingHandoffInstruction(existingThinkingText),
+                content: buildThinkingHandoffInstruction(
+                  existingThinkingText,
+                  false,
+                  continueTargetMsg.toolActivity,
+                ),
               },
             ]
         : [];
@@ -1948,7 +1952,14 @@ export const App: React.FC = () => {
           ? Math.max(100, (thinkingFinishedAt ?? performance.now()) - thinkingStartedAt)
           : undefined;
       updateAssistantMessage((m) => {
-        const cleaned = m.content.replace(/\n{3,}/g, '\n\n').trim();
+        const rawStripped =
+          selectedTools.length > 0
+            ? stripFallbackToolCallMarkup(
+                m.content,
+                new Set(selectedTools.map((t) => t.function.name)),
+              )
+            : m.content;
+        const cleaned = rawStripped.replace(/\n{3,}/g, '\n\n').trim();
         const fallbackSummary =
           cleaned || buildEmptyReplyFallbackSummary(collectedFiles, toolActivityLabels);
         return {
@@ -2508,8 +2519,44 @@ export const App: React.FC = () => {
       if (outcome.tokensPerSecond > 0) {
         latestTps = outcome.tokensPerSecond;
       }
-      if (outcome.dedupedText) {
-        accumulatedVisibleText += outcome.dedupedText;
+
+      const activeToolNameSet = new Set(selectedTools.map((t) => t.function.name));
+      const normalizedRawText = outcome.rawText.replace(/\n{3,}/g, '\n\n').trim();
+      const cleanedStepRaw =
+        selectedTools.length > 0
+          ? stripFallbackToolCallMarkup(outcome.rawText, activeToolNameSet)
+          : normalizedRawText;
+      const hadStrippedMarkup = selectedTools.length > 0 && cleanedStepRaw !== normalizedRawText;
+      const cleanedStepDeduped = hadStrippedMarkup
+        ? stripFallbackToolCallMarkup(outcome.dedupedText, activeToolNameSet)
+        : outcome.dedupedText;
+
+      if (cleanedStepDeduped) {
+        if (
+          hadStrippedMarkup &&
+          accumulatedVisibleText.trim().length > 0 &&
+          !/\s$/.test(accumulatedVisibleText) &&
+          !/^\s/.test(cleanedStepDeduped)
+        ) {
+          accumulatedVisibleText += `\n\n${cleanedStepDeduped}`;
+        } else {
+          accumulatedVisibleText += cleanedStepDeduped;
+        }
+      }
+
+      // Strip any leaked complete or truncated fallback tool-call markup from both
+      // the pending drip queue and chat bubble on EVERY step outcome (including max_tokens).
+      if (hadStrippedMarkup && outcome.dedupedText) {
+        const bufferedTail = pendingWordQueue;
+        pendingWordQueue = '';
+        accumulatedVisibleText = stripFallbackToolCallMarkup(
+          accumulatedVisibleText,
+          activeToolNameSet,
+        );
+        updateAssistantMessage((m) => ({
+          ...m,
+          content: stripFallbackToolCallMarkup(m.content + bufferedTail, activeToolNameSet),
+        }));
       }
 
       const stepTokensUsed = currentInspection.totalTokens + outcome.totalTokens;
@@ -2549,7 +2596,7 @@ export const App: React.FC = () => {
               {
                 id: `cont_partial_${round}_${createUuid().slice(0, 6)}`,
                 role: 'assistant',
-                content: outcome.dedupedText.trim() || accumulatedVisibleText,
+                content: cleanedStepDeduped.trim() || accumulatedVisibleText,
               },
               {
                 id: `cont_inst_${round}_${createUuid().slice(0, 6)}`,
@@ -2570,6 +2617,7 @@ export const App: React.FC = () => {
               content: buildThinkingHandoffInstruction(
                 currentTurnThinkingText,
                 !forceFinalTextRound && !hasNonPlanToolWork,
+                toolActivityLabels,
               ),
             });
             currentStepOverlapPrefix = undefined;
@@ -2656,22 +2704,6 @@ export const App: React.FC = () => {
       toolRoundsCompleted += 1;
       currentStepOverlapPrefix = undefined;
       currentStepReasoningOverride = undefined;
-
-      // Strip any leaked raw fallback tool-call markup (fenced JSON / [TOOL_CALLS] / call:...)
-      // from the visible assistant bubble so users never see raw tool JSON in chat.
-      const activeToolNameSet = new Set(selectedTools.map((t) => t.function.name));
-      const cleanedStepRaw = stripFallbackToolCallMarkup(outcome.rawText, activeToolNameSet);
-      if (outcome.dedupedText && cleanedStepRaw !== outcome.rawText.trim()) {
-        pendingWordQueue = '';
-        accumulatedVisibleText = stripFallbackToolCallMarkup(
-          accumulatedVisibleText,
-          activeToolNameSet,
-        );
-        updateAssistantMessage((m) => ({
-          ...m,
-          content: stripFallbackToolCallMarkup(m.content, activeToolNameSet),
-        }));
-      }
 
       const roundToolCalls = outcome.toolCalls!;
       // Re-serialize tool_call arguments to guaranteed-valid JSON strings before echoing

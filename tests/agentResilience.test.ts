@@ -245,6 +245,20 @@ test('extractFallbackToolCallsFromText and stripFallbackToolCallMarkup handle pr
   // 6. Regular code example for non-tool JSON must NOT be mistaken for a tool call
   const normalCode = 'Here is sample config:\n```json\n{"name":"my-app","version":"1.0.0"}\n```';
   assert.equal(extractFallbackToolCallsFromText(normalCode, active).length, 0);
+  assert.equal(stripFallbackToolCallMarkup(normalCode, active), normalCode);
+
+  // 7. Truncated / cut-off tool calls on max_tokens across formats must be stripped cleanly
+  const truncatedFence = '```json\n{"name":"read_file_lines","arguments":{"path":"src/App.tsx"';
+  assert.equal(stripFallbackToolCallMarkup(truncatedFence, active), '');
+
+  const truncatedBareAfterProse = 'Checking that now.\n{"name":"search_in_files","arguments":{"query":"ChatView';
+  assert.equal(stripFallbackToolCallMarkup(truncatedBareAfterProse, active), 'Checking that now.');
+
+  const truncatedDeepSeek = '<｜tool▁call▁begin｜>function<｜tool▁sep｜>list_files\n{"subdir":"src"';
+  assert.equal(stripFallbackToolCallMarkup(truncatedDeepSeek, active), '');
+
+  const truncatedGemma = '<|call:search_in_files{query:<|"|>Chat';
+  assert.equal(stripFallbackToolCallMarkup(truncatedGemma, active), '');
 });
 
 test('isToolPayloadRejectionError catches real LM Studio / llama.cpp Jinja template errors without misclassifying context overflow', () => {

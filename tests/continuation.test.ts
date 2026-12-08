@@ -250,7 +250,7 @@ test('SettingsView renders anti-stopping budget toggles with expected defaults',
   assert.match(html, /aria-checked="false"[^>]*data-testid="toggle-thinking-guard"/);
 });
 
-test('buildEmptyVisibleAnswerNudge and buildEmptyReplyFallbackSummary prevent empty replies after tool runs', () => {
+test('buildEmptyVisibleAnswerNudge, buildThinkingHandoffInstruction, and buildEmptyReplyFallbackSummary keep tools in dropdown instead of echoing tool text in chat', () => {
   const nudge = buildEmptyVisibleAnswerNudge(
     ['Wrote inventory_manager.py (created)'],
     'Checked requirements and wrote the CLI module.',
@@ -260,6 +260,14 @@ test('buildEmptyVisibleAnswerNudge and buildEmptyReplyFallbackSummary prevent em
   assert.match(nudge, /remain intact in context above/i);
   assert.match(nudge, /do NOT call any tools/i);
 
+  const handoff = buildThinkingHandoffInstruction(
+    'Inspected project layout.',
+    false,
+    ['Listed files in src', 'Read src/App.tsx'],
+  );
+  assert.match(handoff, /\[Completed Tool Actions\]/);
+  assert.match(handoff, /Read src\/App\.tsx/);
+
   assert.equal(
     buildEmptyReplyFallbackSummary(
       [{ filename: 'inventory_manager.py', isEdited: false }],
@@ -268,9 +276,10 @@ test('buildEmptyVisibleAnswerNudge and buildEmptyReplyFallbackSummary prevent em
     'Created `inventory_manager.py`. Open the file card below to preview, copy, or download.',
   );
 
+  // Executed tools belong exclusively in the tool-use dropdown, never duplicated as chat text
   assert.equal(
     buildEmptyReplyFallbackSummary([], ['Wrote inventory_manager.py (created)']),
-    'Completed: Wrote inventory_manager.py (created).',
+    '',
   );
 
   assert.equal(buildEmptyReplyFallbackSummary([], []), '');

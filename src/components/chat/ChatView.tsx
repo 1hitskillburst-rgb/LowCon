@@ -1304,8 +1304,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-3.5 py-2.5 text-[13px] text-[var(--lc-panel-ink2)]"
                           >
                             <span>
-                              {msg.stopReason === 'max_tokens' && hasThinking
-                                ? `Output reply limit (${outputReserveTokens ?? 'current'} tokens) was reached during thinking before visible answer text started.`
+                              {msg.stopReason === 'max_tokens'
+                                ? hasThinking
+                                  ? `Output reply limit (${outputReserveTokens ?? 'current'} tokens) was reached during thinking before visible answer text started.`
+                                  : `Output reply limit (${outputReserveTokens ?? 'current'} tokens) was reached before visible answer text completed.`
                                 : 'Model finished without returning visible answer text.'}
                             </span>
                             {msg.stopReason === 'max_tokens' && !isMsgStreaming && onContinueMessage && (

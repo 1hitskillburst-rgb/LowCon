@@ -44,13 +44,22 @@ export function summarizeThinkingForHandoff(thinkingContent: string, maxChars = 
 export function buildThinkingHandoffInstruction(
   thinkingContent: string,
   allowToolCalls = false,
+  completedToolLabels?: string[],
 ): string {
   const summary = summarizeThinkingForHandoff(thinkingContent);
-  const base = `[Reasoning Notes — same conversation context]\n${summary}\n\nAll prior messages and tool outputs earlier in this conversation are still directly in your context above.`;
-  if (allowToolCalls) {
-    return `${base} Continue immediately without re-opening <think> and without re-reading files you already inspected above—emit your answer or the next unexecuted tool call now.`;
+  const parts: string[] = [];
+  if (summary) {
+    parts.push(`[Reasoning Notes — same conversation context]\n${summary}`);
   }
-  return `${base} Your analysis is ready—do NOT re-open <think> and do NOT call any tools. Write your complete final answer for the user directly now.`;
+  if (completedToolLabels && completedToolLabels.length > 0) {
+    parts.push(`[Completed Tool Actions]\n- ${completedToolLabels.join('\n- ')}`);
+  }
+  parts.push(
+    allowToolCalls
+      ? 'All prior messages and tool outputs earlier in this conversation are still directly in your context above. Continue immediately without re-opening <think> and without re-reading files you already inspected above—emit your answer or the next unexecuted tool call now.'
+      : 'All prior messages and tool outputs earlier in this conversation are still directly in your context above. Your analysis is ready—do NOT re-open <think> and do NOT call any tools. Write your complete final answer for the user directly now.',
+  );
+  return parts.join('\n\n');
 }
 
 const READ_ONLY_TOOL_NAMES = new Set([
@@ -248,19 +257,18 @@ export function buildEmptyVisibleAnswerNudge(
 }
 
 /**
- * Synthesizes a clean fallback summary if the model still returns empty visible text
- * after finishing generated files or agent/workspace tool actions.
+ * Synthesizes a clean fallback note only when downloadable file artifacts were
+ * created and no prose accompanied them. Executed tool actions stay exclusively
+ * in the collapsible tool-use dropdown (`AgentActionsDropdown`) instead of being
+ * echoed as plain-text chat output.
  */
 export function buildEmptyReplyFallbackSummary(
   collectedFiles: Array<Pick<GeneratedFileArtifact, 'filename' | 'isEdited'>>,
-  toolActivityLabels: string[],
+  _toolActivityLabels: string[],
 ): string {
   if (collectedFiles.length > 0) {
     const verb = collectedFiles.every((f) => f.isEdited) ? 'Updated' : 'Created';
     return `${verb} ${collectedFiles.map((f) => `\`${f.filename}\``).join(', ')}. Open the file card below to preview, copy, or download.`;
-  }
-  if (toolActivityLabels.length > 0) {
-    return `Completed: ${toolActivityLabels.join('; ')}.`;
   }
   return '';
 }

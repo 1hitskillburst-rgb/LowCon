@@ -601,9 +601,21 @@ function parseDeepSeekToolBlocks(text: string, baseIdx: number): ToolCallRecord[
   return out;
 }
 
+function extractTruncatedToolCallName(rawSnippet: string): string | null {
+  const trimmed = rawSnippet.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return null;
+  }
+  const match =
+    /"(?:name|tool)"\s*:\s*"([a-zA-Z0-9_.-]+)"/.exec(trimmed) ||
+    /"function"\s*:\s*\{\s*"name"\s*:\s*"([a-zA-Z0-9_.-]+)"/.exec(trimmed);
+  return match?.[1]?.trim() || null;
+}
+
 /**
  * Strips raw fallback tool-call markup from visible assistant text when a round's
- * tool calls were extracted from plain text (preventing raw JSON/XML from showing in chat).
+ * tool calls were emitted as plain text — including partial/truncated tool calls cut
+ * off by `max_tokens` — so raw tool JSON/XML never leaks into the chat bubble.
  */
 export function stripFallbackToolCallMarkup(
   text: string,
@@ -611,31 +623,54 @@ export function stripFallbackToolCallMarkup(
 ): string {
   if (!text) return '';
   let cleaned = text
-    .replace(/<(?:tool_call|function_call)>[\s\S]*?(?:<\/(?:tool_call|function_call)>|$)/gi, '')
+    .replace(/<(?:tool_call|function_call)\b[\s\S]*?(?:<\/(?:tool_call|function_call)>|$)/gi, '')
     .replace(/<function=[a-zA-Z0-9_.-]+\s*>[\s\S]*?(?:<\/function>|$)/gi, '')
     .replace(/\[TOOL_CALLS\][\s\S]*$/i, '')
     .replace(/<\|python_tag\|>[\s\S]*$/i, '')
-    .replace(/<[｜|]tool[▁_]call[▁_]begin[｜|]>[\s\S]*?<[｜|]tool[▁_]call[▁_]end[｜|]>/gi, '')
-    .replace(/(?:<\|)?call:[a-zA-Z0-9_.-]+\s*\{[\s\S]*?\}(?:\s*<\|>|\s*\|>)?/g, '');
+    .replace(
+      /<[｜|]tool[▁_]call[▁_]begin[｜|]>[\s\S]*?(?:<[｜|]tool[▁_]call[▁_]end[｜|]>|$)/gi,
+      '',
+    )
+    .replace(/(?:<\|)?call:[a-zA-Z0-9_.-]+\s*\{[\s\S]*?\}(?:\s*<\|>|\s*\|>)?/g, '')
+    .replace(/(?:<\|)call:[a-zA-Z0-9_.-]+\s*\{[\s\S]*$/g, '')
+    .replace(/\bcall:([a-zA-Z0-9_.-]+)\s*\{[\s\S]*$/g, (full, name: string) =>
+      isRecognizedToolName(name.trim(), activeToolNames) ? '' : full,
+    );
 
-  // Strip fenced JSON code blocks that represent recognized tool calls
+  // Strip closed fenced JSON code blocks that represent complete or truncated recognized tool calls
   cleaned = cleaned.replace(/```(?:json)?\s*([\s\S]*?)```/gi, (full, body: string) => {
-    const calls = parseTagToolCallPayloads(body.trim(), 0).filter((c) =>
+    const trimmedBody = body.trim();
+    const calls = parseTagToolCallPayloads(trimmedBody, 0).filter((c) =>
       isRecognizedToolName(c.function.name, activeToolNames),
     );
-    return calls.length > 0 ? '' : full;
+    if (calls.length > 0) return '';
+    const truncatedName = extractTruncatedToolCallName(trimmedBody);
+    return truncatedName && isRecognizedToolName(truncatedName, activeToolNames) ? '' : full;
   });
 
-  const trimmed = cleaned.trim();
-  if (
-    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
-    (trimmed.startsWith('[') && trimmed.endsWith(']'))
-  ) {
-    const bare = parseTagToolCallPayloads(trimmed, 0).filter((c) =>
+  // Strip unclosed trailing fenced JSON block if it starts a recognized tool call (cut off by max_tokens)
+  cleaned = cleaned.replace(/```(?:json)?\s*([\s\S]+)$/i, (full, body: string) => {
+    const trimmedBody = body.trim();
+    const calls = parseTagToolCallPayloads(trimmedBody, 0).filter((c) =>
       isRecognizedToolName(c.function.name, activeToolNames),
     );
-    if (bare.length > 0) return '';
-  }
+    if (calls.length > 0) return '';
+    const truncatedName = extractTruncatedToolCallName(trimmedBody);
+    return truncatedName && isRecognizedToolName(truncatedName, activeToolNames) ? '' : full;
+  });
+
+  // Strip trailing bare JSON (complete or truncated at max_tokens) on its own line if it invokes a recognized tool
+  cleaned = cleaned.replace(
+    /(?:^|\r?\n)((?:\{|\[)[\s\S]*"(?:name|tool|function)"\s*:[\s\S]*)$/,
+    (full, jsonCandidate: string) => {
+      const bare = parseTagToolCallPayloads(jsonCandidate.trim(), 0).filter((c) =>
+        isRecognizedToolName(c.function.name, activeToolNames),
+      );
+      if (bare.length > 0) return '';
+      const truncatedName = extractTruncatedToolCallName(jsonCandidate);
+      return truncatedName && isRecognizedToolName(truncatedName, activeToolNames) ? '' : full;
+    },
+  );
 
   return cleaned.replace(/\n{3,}/g, '\n\n').trim();
 }
