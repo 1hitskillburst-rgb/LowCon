@@ -10,7 +10,9 @@ let embeddedServer = null;
 let isUnloadingOnQuit = false;
 let quitUnloadDone = false;
 
-app.setAppUserModelId('com.lowcon.workbench');
+const DESKTOP_APP_ID = app.isPackaged ? 'com.lowcon.workbench' : 'com.lowcon.workbench.workspace';
+
+app.setAppUserModelId(DESKTOP_APP_ID);
 
 function resolveWindowIcon() {
   const buildDir = path.join(__dirname, 'build');
@@ -154,6 +156,29 @@ async function createMainWindow() {
       webSecurity: true,
     },
   });
+
+  if (process.platform === 'win32') {
+    if (iconPath) {
+      try {
+        mainWindow.setIcon(iconPath);
+      } catch {
+        // Ignore if native icon load fails
+      }
+    }
+    const appIconPath = app.isPackaged ? process.execPath : iconPath;
+    if (appIconPath && typeof mainWindow.setAppDetails === 'function') {
+      try {
+        mainWindow.setAppDetails({
+          appId: DESKTOP_APP_ID,
+          appIconPath,
+          appIconIndex: 0,
+          relaunchDisplayName: 'LowCon',
+        });
+      } catch {
+        // Ignore optional Windows shell registration errors
+      }
+    }
+  }
 
   // Block untrusted external navigations inside the desktop window
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
