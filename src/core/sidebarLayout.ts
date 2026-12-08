@@ -1,9 +1,9 @@
 export const LEFT_SIDEBAR_MIN = 176;
-export const LEFT_SIDEBAR_MAX = 380;
+export const LEFT_SIDEBAR_MAX = 440;
 export const LEFT_SIDEBAR_DEFAULT = 216;
 
 export const RIGHT_SIDEBAR_MIN = 260;
-export const RIGHT_SIDEBAR_MAX = 560;
+export const RIGHT_SIDEBAR_MAX = 1040;
 export const RIGHT_SIDEBAR_DEFAULT = 344;
 
 export const SIDEBAR_LAYOUT_STORAGE_KEY = 'lowcon_sidebar_layout_v1';

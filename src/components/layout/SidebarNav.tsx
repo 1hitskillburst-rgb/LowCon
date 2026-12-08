@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { Edit3, Plus, Settings, Trash2 } from 'lucide-react';
-import { safeTruncateChars } from '../../core/privacy';
 import {
   LEFT_SIDEBAR_DEFAULT,
   LEFT_SIDEBAR_MAX,
@@ -188,12 +187,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                       setEditingSessionId(session.id);
                       setTitleDraft(session.title);
                     }}
-                    className={`flex h-8 flex-1 items-center gap-1.5 truncate pr-2 pl-2.5 text-left text-[13px] ${
+                    className={`flex h-8 min-w-0 flex-1 items-center gap-1.5 pr-2 pl-2.5 text-left text-[13px] ${
                       isActive ? 'font-medium text-[var(--lc-surf-ink)]' : 'text-[var(--lc-side-ink2)]'
                     }`}
                     title={session.title}
                   >
-                    <span className="truncate">{safeTruncateChars(session.title, 22)}</span>
+                    <span className="min-w-0 flex-1 truncate">{session.title}</span>
                     {isGeneratingHere && (
                       <span
                         aria-label="Generating response"

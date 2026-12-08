@@ -212,26 +212,29 @@ test('Sidebar resize clamping and resizer handles behave accurately on left and 
   assert.equal(clampLeftSidebarWidth(Number.NaN), LEFT_SIDEBAR_DEFAULT);
 
   assert.equal(clampRightSidebarWidth(100), RIGHT_SIDEBAR_MIN);
-  assert.equal(clampRightSidebarWidth(999), RIGHT_SIDEBAR_MAX);
+  assert.equal(clampRightSidebarWidth(2000), RIGHT_SIDEBAR_MAX);
+  assert.ok(RIGHT_SIDEBAR_MAX >= 960);
   assert.equal(clampRightSidebarWidth(Number.POSITIVE_INFINITY), RIGHT_SIDEBAR_DEFAULT);
 
   const ws = createDefaultWorkspace();
+  const longTitle = 'A very long session title that expands smoothly when sidebar is widened';
   const leftHtml = renderToStaticMarkup(
     React.createElement(SidebarNav, {
       currentTab: 'chat',
       onSelectTab: () => {},
-      sessions: ws.sessions,
+      sessions: [{ ...ws.sessions[0], title: longTitle }],
       activeSessionId: ws.activeSessionId,
       generatingSessionId: null,
       onSelectSession: () => {},
       onNewSession: () => {},
       onDeleteSession: () => {},
-      width: 260,
+      width: 360,
       onResizeWidth: () => {},
     }),
   );
   assert.ok(leftHtml.includes('data-testid="left-sidebar-resizer"'));
-  assert.ok(leftHtml.includes('width:260px'));
+  assert.ok(leftHtml.includes('width:360px'));
+  assert.ok(leftHtml.includes(longTitle));
 
   const assembled = assembleContext(
     {

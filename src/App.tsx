@@ -84,6 +84,7 @@ import {
   clampLeftSidebarWidth,
   clampRightSidebarWidth,
   loadSidebarLayoutState,
+  RIGHT_SIDEBAR_MIN,
   saveSidebarLayoutState,
   type SidebarLayoutState,
 } from './core/sidebarLayout';
@@ -7408,7 +7409,7 @@ export const App: React.FC = () => {
                     : previewFile.file;
                   const effectiveDesktopPreviewWidth = Math.min(
                     filePreviewWidth,
-                    Math.max(FILE_PREVIEW_MIN_WIDTH, Math.floor(viewportWidth * 0.56)),
+                    Math.max(FILE_PREVIEW_MIN_WIDTH, Math.floor(viewportWidth * 0.72)),
                   );
                   const previewPanelNode = (
                     <FilePreviewPanel
@@ -7539,7 +7540,14 @@ export const App: React.FC = () => {
                     }));
                     setActiveOverlay('settings');
                   }}
-                  width={isCompactViewport ? compactRightWidth : sidebarLayout.rightWidth}
+                  width={
+                    isCompactViewport
+                      ? compactRightWidth
+                      : Math.min(
+                          sidebarLayout.rightWidth,
+                          Math.max(RIGHT_SIDEBAR_MIN, Math.floor(viewportWidth * 0.68)),
+                        )
+                  }
                   onResizeWidth={isCompactViewport ? undefined : handleResizeRightSidebar}
                 />
                 </div>

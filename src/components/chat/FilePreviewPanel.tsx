@@ -20,7 +20,7 @@ import { highlightCodeHtml } from './MarkdownMessage';
 import { RichArtifactPreview } from './RichArtifactPreview';
 
 export const FILE_PREVIEW_MIN_WIDTH = 380;
-export const FILE_PREVIEW_MAX_WIDTH = 960;
+export const FILE_PREVIEW_MAX_WIDTH = 1280;
 export const FILE_PREVIEW_DEFAULT_WIDTH = 560;
 
 interface FilePreviewPanelProps {
