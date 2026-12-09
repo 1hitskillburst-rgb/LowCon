@@ -7658,7 +7658,7 @@ export const App: React.FC = () => {
         isOpen={activeOverlay === 'settings'}
         ariaLabel="Settings"
         testId="settings-overlay-dialog"
-        maxWidthClass="max-w-[1040px]"
+        maxWidthClass="max-w-[1260px]"
         onClose={() => setActiveOverlay(null)}
       >
         <SettingsView
@@ -7725,7 +7725,7 @@ export const App: React.FC = () => {
         isOpen={activeOverlay === 'profile'}
         ariaLabel="Profile"
         testId="profile-overlay-dialog"
-        maxWidthClass="max-w-[940px]"
+        maxWidthClass="max-w-[1160px]"
         onClose={() => setActiveOverlay(null)}
       >
         <ProfileView

@@ -133,7 +133,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6">
-        <div className="mx-auto max-w-[900px] space-y-5 pb-8">
+        <div className="mx-auto max-w-[1060px] space-y-5 pb-8">
           <div>
             <h1 className="text-[22px] font-bold tracking-tight text-[var(--lc-ink)]">
               Profile &amp; Token Usage

@@ -471,7 +471,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <aside
           aria-label="Settings categories"
           data-testid="settings-category-sidebar"
-          className="shrink-0 border-b border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-3 py-2.5 text-[var(--lc-panel-ink)] md:w-[224px] md:overflow-y-auto md:border-r md:border-b-0 md:px-3 md:py-5"
+          className="shrink-0 border-b border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-3 py-2.5 text-[var(--lc-panel-ink)] md:w-[244px] md:overflow-y-auto md:border-r md:border-b-0 md:px-3.5 md:py-5"
         >
           <div className="mb-2 hidden px-2.5 text-[12px] font-semibold text-[var(--lc-panel-mute)] md:block">
             Categories
@@ -523,7 +523,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           data-testid={`settings-panel-${activeCategory}`}
           className="min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-8"
         >
-          <div className="mx-auto max-w-[780px] space-y-5 pb-10">
+          <div className="mx-auto max-w-[960px] space-y-5 pb-10">
             <div>
               <h1 className="text-[22px] font-bold tracking-tight text-[var(--lc-ink)]">
                 {activeCategoryMeta.title}

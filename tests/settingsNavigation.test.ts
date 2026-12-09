@@ -204,6 +204,8 @@ test('WorkspaceOverlayModal renders blurred backdrop and curved dialog box with 
   assert.ok(settingsOverlayHtml.includes('data-testid="workspace-overlay-backdrop"'));
   assert.ok(settingsOverlayHtml.includes('backdrop-blur-[5px]'));
   assert.ok(settingsOverlayHtml.includes('data-testid="settings-overlay-dialog"'));
+  assert.ok(settingsOverlayHtml.includes('max-w-[1260px]'));
+  assert.ok(settingsOverlayHtml.includes('h-[min(92vh,920px)]'));
   assert.ok(settingsOverlayHtml.includes('role="dialog"'));
   assert.ok(settingsOverlayHtml.includes('aria-modal="true"'));
   assert.ok(settingsOverlayHtml.includes('rounded-[18px]'));
@@ -216,7 +218,7 @@ test('WorkspaceOverlayModal renders blurred backdrop and curved dialog box with 
         isOpen: true,
         ariaLabel: 'Profile',
         testId: 'profile-overlay-dialog',
-        maxWidthClass: 'max-w-[940px]',
+        maxWidthClass: 'max-w-[1160px]',
         onClose: () => {},
       },
       React.createElement(ProfileView, {
@@ -229,6 +231,7 @@ test('WorkspaceOverlayModal renders blurred backdrop and curved dialog box with 
   );
 
   assert.ok(profileOverlayHtml.includes('data-testid="profile-overlay-dialog"'));
+  assert.ok(profileOverlayHtml.includes('max-w-[1160px]'));
   assert.ok(profileOverlayHtml.includes('data-testid="close-profile-overlay"'));
 });
 
