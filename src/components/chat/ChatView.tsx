@@ -42,7 +42,6 @@ import {
 } from '../../core/fileExtractor';
 import {
   extractClipboardImageFiles,
-  IMAGE_FILE_UPLOAD_ACCEPT,
   isImageFileCandidate,
   MAX_ATTACHED_IMAGES_PER_MESSAGE,
   processImageFileForAttachment,
@@ -510,7 +509,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendQueuedNow,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
   const permissionMenuRef = useRef<HTMLDivElement | null>(null);
   const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
@@ -769,15 +767,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
     await handleIncomingFileList(files);
-  };
-
-  const handleImageInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    setFileError(null);
-    const files = e.target.files ? Array.from(e.target.files).filter((f) => isImageFileCandidate(f)) : [];
-    e.target.value = '';
-    if (files.length > 0) {
-      await attachIncomingImages(files);
-    }
   };
 
   const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1874,31 +1863,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 data-testid="attach-file-button"
                 onClick={() => fileInputRef.current?.click()}
-                aria-label="Attach local files, documents, or images"
-                title="Attach files, documents (PDF, DOCX, XLSX, PPTX, RTF, IPYNB), or images"
+                aria-label="Attach files, documents, or photos"
+                title="Attach files, documents (PDF, DOCX, XLSX, PPTX, RTF, IPYNB), or photos (or paste/drop images)"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
               >
                 <Paperclip className="h-3.5 w-3.5" />
-              </button>
-
-              <input
-                ref={imageInputRef}
-                data-testid="image-file-input"
-                type="file"
-                multiple
-                accept={IMAGE_FILE_UPLOAD_ACCEPT}
-                onChange={(e) => void handleImageInputChange(e)}
-                className="hidden"
-              />
-              <button
-                type="button"
-                data-testid="attach-image-button"
-                onClick={() => imageInputRef.current?.click()}
-                aria-label="Upload image"
-                title="Upload image (or paste into box)"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
-              >
-                <Image className="h-3.5 w-3.5" />
               </button>
 
               {/* Model & Effort Popover Selector */}

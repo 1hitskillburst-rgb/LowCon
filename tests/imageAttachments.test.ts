@@ -247,7 +247,9 @@ test('ChatView renders composer image upload button, attached image thumbnails, 
     }),
   );
 
-  assert.match(html, /data-testid="attach-image-button"/);
+  assert.match(html, /data-testid="attach-file-button"/);
+  assert.match(html, /data-testid="chat-file-upload-input"[^>]*accept="[^"]*image\/png[^"]*\.webp/);
+  assert.ok(!html.includes('data-testid="attach-image-button"'));
   assert.match(html, /data-testid="composer-image-strip"/);
   assert.match(html, /data-testid="composer-attached-image"/);
   assert.match(html, /data-testid="message-attached-image"/);
