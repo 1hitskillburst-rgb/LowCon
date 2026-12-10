@@ -107,22 +107,22 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
     <aside
       aria-label={`File preview: ${file.filename}`}
       data-testid="file-preview-panel"
-      style={fullWidth ? undefined : { width: `${width}px` }}
-      className={`relative flex h-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--lc-code-bg)] text-[var(--lc-code-text)] ${
+      style={fullWidth ? undefined : { width: `${width}px`, maxWidth: '58%' }}
+      className={`relative flex h-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--lc-panel)] text-[var(--lc-panel-ink)] ${
         fullWidth
           ? 'w-full'
-          : 'rounded-[14px] border border-[var(--lc-line)]/80 shadow-xs'
+          : 'rounded-[14px] border border-[var(--lc-panel-line)]/80 shadow-xs'
       }`}
     >
-      {/* Top Preview Header — Row 1: Always-visible filename + Close; Row 2: Metadata + Actions */}
-      <div className="shrink-0 border-b border-[var(--lc-code-border)] bg-[var(--lc-code-header)] px-3.5 py-2.5">
+      {/* Top Preview Header — Row 1: Filename + Close; Row 2: Metadata + Themed Actions */}
+      <div className="shrink-0 border-b border-[var(--lc-panel-line)]/75 bg-[var(--lc-panel)] px-3.5 py-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <FileTypeIcon filename={file.filename} language={file.language} size={18} />
+            <FileTypeIcon filename={file.filename} language={file.language} size={17} />
             <span
               data-testid="file-preview-filename"
               title={file.filename}
-              className="min-w-0 truncate font-mono text-[13px] font-semibold text-[var(--lc-code-text)]"
+              className="min-w-0 truncate font-mono text-[13px] font-semibold text-[var(--lc-panel-ink)]"
             >
               {file.filename}
             </span>
@@ -134,15 +134,15 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
             title="Close file preview"
             aria-label="Close file preview"
             data-testid="file-preview-close"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-[var(--lc-code-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-code-text)]"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-[var(--lc-panel-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-panel-ink)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-[11.5px] text-[var(--lc-code-mute)] tabular-nums">
-            <span className="font-mono font-semibold text-[var(--lc-code-text)]/85">
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+          <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--lc-panel-mute)] tabular-nums">
+            <span className="font-mono font-semibold text-[var(--lc-panel-ink2)]">
               {extBadge}
             </span>
             <span aria-hidden="true">·</span>
@@ -162,7 +162,7 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1">
             {activeViewMode === 'code' && (
               <button
                 type="button"
@@ -170,13 +170,13 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
                 aria-pressed={wordWrap}
                 data-testid="file-preview-wrap-toggle"
                 title={wordWrap ? 'Disable word wrap (horizontal scroll)' : 'Wrap long lines'}
-                className={`inline-flex items-center gap-1 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium transition-colors ${
                   wordWrap
-                    ? 'border-[var(--lc-accent)]/45 bg-[var(--lc-accent)]/12 text-[var(--lc-accent)]'
-                    : 'border-[var(--lc-code-border)] bg-[var(--lc-code-bg)] text-[var(--lc-code-mute)] hover:text-[var(--lc-code-text)]'
+                    ? 'bg-[var(--lc-accent)]/14 text-[var(--lc-accent)]'
+                    : 'text-[var(--lc-panel-ink2)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-panel-ink)]'
                 }`}
               >
-                <WrapText className="h-3 w-3" />
+                <WrapText className="h-3.5 w-3.5" />
                 <span>Wrap</span>
               </button>
             )}
@@ -186,10 +186,10 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
                 type="button"
                 onClick={onToggleWorkspaceLock}
                 data-testid="file-preview-lock-toggle"
-                className={`inline-flex items-center gap-1 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium transition-colors ${
                   isLockedInWorkspace
-                    ? 'border-[var(--lc-warn)]/45 bg-[var(--lc-warn)]/12 text-[var(--lc-warn)]'
-                    : 'border-[var(--lc-code-border)] bg-[var(--lc-code-bg)] text-[var(--lc-code-mute)] hover:text-[var(--lc-code-text)]'
+                    ? 'bg-[var(--lc-warn)]/14 text-[var(--lc-warn)]'
+                    : 'text-[var(--lc-panel-ink2)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-panel-ink)]'
                 }`}
                 title={
                   isLockedInWorkspace
@@ -199,12 +199,12 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
               >
                 {isLockedInWorkspace ? (
                   <>
-                    <Lock className="h-3 w-3" />
+                    <Lock className="h-3.5 w-3.5" />
                     <span>Locked</span>
                   </>
                 ) : (
                   <>
-                    <LockOpen className="h-3 w-3" />
+                    <LockOpen className="h-3.5 w-3.5" />
                     <span>Editable</span>
                   </>
                 )}
@@ -215,21 +215,21 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
                   type="button"
                   onClick={onSaveToWorkspaceFiles}
                   data-testid="file-preview-save-workspace"
-                  className={`inline-flex items-center gap-1 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium transition-colors ${
                     isInWorkspaceFiles
-                      ? 'border-[var(--lc-success)]/40 bg-[var(--lc-success)]/12 text-[var(--lc-success)]'
-                      : 'border-[var(--lc-code-border)] bg-[var(--lc-code-bg)] text-[var(--lc-code-text)] hover:bg-[var(--lc-hover)]'
+                      ? 'bg-[var(--lc-success)]/14 text-[var(--lc-success)]'
+                      : 'text-[var(--lc-panel-ink2)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-panel-ink)]'
                   }`}
                   title="Store in the persistent Files tab across chats"
                 >
                   {isInWorkspaceFiles ? (
                     <>
-                      <Check className="h-3 w-3" />
+                      <Check className="h-3.5 w-3.5" />
                       <span>In Files</span>
                     </>
                   ) : (
                     <>
-                      <BookmarkPlus className="h-3 w-3" />
+                      <BookmarkPlus className="h-3.5 w-3.5" />
                       <span>Save to Files</span>
                     </>
                   )}
@@ -242,17 +242,17 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
                 role="group"
                 aria-label="Preview mode"
                 data-testid="file-preview-mode-toggle"
-                className="inline-flex items-center rounded-[6px] border border-[var(--lc-code-border)] bg-[var(--lc-code-bg)] p-0.5"
+                className="inline-flex items-center rounded-[8px] border border-[var(--lc-panel-line)]/70 bg-[var(--lc-bg)]/55 p-0.5"
               >
                 <button
                   type="button"
                   data-testid="file-preview-mode-preview"
                   aria-pressed={activeViewMode === 'preview'}
                   onClick={() => setViewModeOverride({ fileId: file.id, mode: 'preview' })}
-                  className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
                     activeViewMode === 'preview'
                       ? 'bg-[var(--lc-active-pill-bg)] text-[var(--lc-active-pill-fg)]'
-                      : 'text-[var(--lc-code-mute)] hover:text-[var(--lc-code-text)]'
+                      : 'text-[var(--lc-panel-mute)] hover:text-[var(--lc-panel-ink)]'
                   }`}
                 >
                   <Eye className="h-3 w-3" />
@@ -263,10 +263,10 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
                   data-testid="file-preview-mode-code"
                   aria-pressed={activeViewMode === 'code'}
                   onClick={() => setViewModeOverride({ fileId: file.id, mode: 'code' })}
-                  className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
                     activeViewMode === 'code'
                       ? 'bg-[var(--lc-active-pill-bg)] text-[var(--lc-active-pill-fg)]'
-                      : 'text-[var(--lc-code-mute)] hover:text-[var(--lc-code-text)]'
+                      : 'text-[var(--lc-panel-mute)] hover:text-[var(--lc-panel-ink)]'
                   }`}
                 >
                   <Code2 className="h-3 w-3" />
@@ -279,16 +279,16 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
               type="button"
               onClick={handleCopy}
               data-testid="file-preview-copy"
-              className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--lc-code-border)] bg-[var(--lc-code-bg)] px-2 py-1 text-[11.5px] font-medium text-[var(--lc-code-text)] transition-colors hover:bg-[var(--lc-hover)]"
+              className="inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium text-[var(--lc-panel-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-panel-ink)]"
             >
               {copied ? (
                 <>
-                  <Check className="h-3 w-3 text-[var(--lc-success)]" />
-                  <span>Copied</span>
+                  <Check className="h-3.5 w-3.5 text-[var(--lc-success)]" />
+                  <span className="text-[var(--lc-success)]">Copied</span>
                 </>
               ) : (
                 <>
-                  <Copy className="h-3 w-3 text-[var(--lc-code-mute)]" />
+                  <Copy className="h-3.5 w-3.5" />
                   <span>Copy</span>
                 </>
               )}
@@ -300,7 +300,7 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
               title={`Download ${file.filename}`}
               aria-label={`Download ${file.filename}`}
               data-testid="file-preview-download"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-[var(--lc-code-border)] bg-[var(--lc-code-bg)] text-[var(--lc-code-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-code-text)]"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--lc-panel-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-panel-ink)]"
             >
               <Download className="h-3.5 w-3.5" />
             </button>
@@ -310,19 +310,19 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
 
       {/* Rich Preview or Line-numbered Syntax-Highlighted Code */}
       {isRichFormat && activeViewMode === 'preview' ? (
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="min-h-0 flex-1 overflow-hidden bg-[var(--lc-bg)]/45">
           <RichArtifactPreview file={file} kind={previewKind} latexEnabled={latexEnabled} />
         </div>
       ) : wordWrap ? (
         <div
           data-testid="file-preview-code-view"
-          className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden py-3 font-mono text-[12.5px] leading-[20px]"
+          className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden bg-[var(--lc-bg)]/50 py-3 font-mono text-[12.5px] leading-[20px] text-[var(--lc-code-text)]"
         >
           {codeLines.map((line, idx) => (
             <div key={idx} className="flex items-start">
               <span
                 aria-hidden="true"
-                className="w-12 shrink-0 select-none border-r border-[var(--lc-code-border)]/70 pr-3 text-right text-[var(--lc-code-mute)] tabular-nums"
+                className="w-12 shrink-0 select-none border-r border-[var(--lc-panel-line)]/55 pr-3 text-right text-[var(--lc-panel-mute)] tabular-nums"
               >
                 {idx + 1}
               </span>
@@ -335,12 +335,12 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
       ) : (
         <div
           data-testid="file-preview-code-view"
-          className="min-h-0 w-full flex-1 overflow-x-auto overflow-y-auto"
+          className="min-h-0 w-full flex-1 overflow-x-auto overflow-y-auto bg-[var(--lc-bg)]/50 text-[var(--lc-code-text)]"
         >
           <div className="flex min-h-full min-w-max items-stretch">
             <div
               aria-hidden="true"
-              className="sticky left-0 z-10 select-none border-r border-[var(--lc-code-border)] bg-[var(--lc-code-header)] px-3 py-3 text-right font-mono text-[12.5px] leading-[20px] text-[var(--lc-code-mute)] tabular-nums"
+              className="sticky left-0 z-10 select-none border-r border-[var(--lc-panel-line)]/55 bg-[var(--lc-panel)] px-3 py-3 text-right font-mono text-[12.5px] leading-[20px] text-[var(--lc-panel-mute)] tabular-nums"
             >
               {lineNumbers.map((num) => (
                 <div key={num}>{num}</div>

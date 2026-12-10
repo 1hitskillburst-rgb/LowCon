@@ -189,7 +189,7 @@ test('sortAndPinLmModels keeps pinned models on top and sorts remainder by provi
   assert.equal(sortedProfiles[0].id, ws.models[ws.models.length - 1].id);
 });
 
-test('SettingsView prefills editable model rename value and renders sort/pin controls', () => {
+test('SettingsView prefills editable model rename value and omits redundant pin/hide clutter', () => {
   const ws = createDefaultWorkspace();
   const rawModel = 'qwen-3.5-qweqw-qweqwe-qweqwe';
   const html = renderToStaticMarkup(
@@ -219,14 +219,13 @@ test('SettingsView prefills editable model rename value and renders sort/pin con
   assert.match(html, /data-testid="lm-model-alias-input"[^>]*value="Qwen 3\.5 Qweqw Qweqwe Qweqwe"/);
   assert.equal(html.includes('placeholder="Qwen 3.5 Qweqw Qweqwe Qweqwe"'), false);
 
-  // Renders sort order controls with Best Fit active and Settings pin chips/buttons
+  // Renders sort order controls with Best Fit active, without Settings pin/hide clutter
   assert.match(html, /data-testid="model-sort-best_fit"[^>]*aria-pressed="true"/);
   assert.match(html, /data-testid="model-sort-provider"/);
   assert.match(html, /data-testid="model-sort-size_asc"/);
-  assert.match(html, /data-testid="settings-pin-selected-model"/);
-  assert.match(html, /data-testid="settings-hide-selected-model"/);
-  assert.match(html, /data-testid="settings-pin-list"/);
-  assert.match(html, /data-testid="settings-pin-model-lowcon1\.2-4b"[^>]*aria-pressed="true"/);
+  assert.equal(html.includes('data-testid="settings-pin-selected-model"'), false);
+  assert.equal(html.includes('data-testid="settings-hide-selected-model"'), false);
+  assert.equal(html.includes('data-testid="settings-pin-list"'), false);
 
   // Offline Mock is completely removed; all 6 local non-API providers appear instead
   assert.equal(html.includes('Offline Mock'), false);

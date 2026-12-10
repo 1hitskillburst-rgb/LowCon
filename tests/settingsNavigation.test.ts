@@ -258,6 +258,8 @@ test('SettingsView renders internal category sidebar and isolates panels per cat
   }
   assert.ok(appearanceHtml.includes('data-testid="settings-panel-appearance"'));
   assert.ok(appearanceHtml.includes('data-testid="theme-preset-white"'));
+  assert.match(appearanceHtml, /role="switch"[^>]*data-testid="toggle-latex-rendering"/);
+  assert.equal(appearanceHtml.includes('rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5'), false);
   assert.equal(appearanceHtml.includes('data-testid="settings-mcp-section"'), false);
   assert.equal(appearanceHtml.includes('data-testid="diagnostic-log-viewer"'), false);
 

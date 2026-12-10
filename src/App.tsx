@@ -2775,6 +2775,7 @@ export const App: React.FC = () => {
         },
       }));
       const compactCallsForBudget: ToolCallRecord[] = [];
+      const seenFailedSigsThisRound = new Set<string>();
 
       inTurnToolTurns.push({
         id: `tool_req_${round}_${createUuid().slice(0, 6)}`,
@@ -3315,9 +3316,13 @@ export const App: React.FC = () => {
           } else {
             hadUnresolvedToolError = true;
             const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
-            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
-            failedCallCounts.set(sig, repeatCount);
-            if (repeatCount >= 2) {
+            let repeatCount = failedCallCounts.get(sig) ?? 0;
+            if (!seenFailedSigsThisRound.has(sig)) {
+              seenFailedSigsThisRound.add(sig);
+              repeatCount += 1;
+              failedCallCounts.set(sig, repeatCount);
+            }
+            if (repeatCount >= 3) {
               forceFinalTextRound = true;
             }
             pushActionEntry({
@@ -3337,10 +3342,10 @@ export const App: React.FC = () => {
               },
             });
             const errorPayload =
-              repeatCount >= 2
+              repeatCount >= 3
                 ? JSON.stringify({
                     status: 'error',
-                    error: `${exec.error} STOP repeating the exact same arguments—use read_attached_chunk first, fix your JSON parameters, or reply to the user directly.`,
+                    error: `${exec.error} STOP repeating the exact same arguments—pass {"filename": "...", "content": "<full file>"} or {"filename": "...", "old_text": "<exact lines>", "new_text": "<new lines>"}, or reply to the user directly.`,
                   })
                 : exec.toolResultJson;
             inTurnToolTurns.push({
@@ -7632,9 +7637,14 @@ export const App: React.FC = () => {
                   const displayedPreviewFile = matchedWorkspaceFile
                     ? workspaceFileToArtifact(matchedWorkspaceFile)
                     : previewFile.file;
+                  const leftOccupiedWidth = effectiveLeftOpen ? sidebarLayout.leftWidth + 28 : 24;
+                  const availableMainWidth = Math.max(
+                    FILE_PREVIEW_MIN_WIDTH,
+                    viewportWidth - leftOccupiedWidth,
+                  );
                   const effectiveDesktopPreviewWidth = Math.min(
                     filePreviewWidth,
-                    Math.max(FILE_PREVIEW_MIN_WIDTH, Math.floor(viewportWidth * 0.72)),
+                    Math.max(FILE_PREVIEW_MIN_WIDTH, Math.floor(availableMainWidth * 0.56)),
                   );
                   const previewPanelNode = (
                     <FilePreviewPanel

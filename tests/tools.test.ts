@@ -548,9 +548,18 @@ test('assembleContext packs ALL_FILE_AND_TIER1_TOOLS and indexed large attachmen
   const editProps = (
     EDIT_FILE_TOOL_DEFINITION.function.parameters as { properties?: Record<string, unknown> }
   ).properties;
-  for (const key of ['filename', 'edits', 'start_line', 'end_line', 'replacement', 'old_text', 'new_text', 'replace_all']) {
+  for (const key of ['filename', 'edits', 'start_line', 'end_line', 'replacement', 'old_text', 'new_text', 'replace_all', 'content']) {
     assert.ok(editProps && key in editProps, `Expected '${key}' in edit_file schema properties`);
   }
+  const compactEditTool = selectToolsForPromptBudget(4096, {
+    hasAttachments: true,
+    hasGeneratedFiles: false,
+  }).find((t) => t.function.name === EDIT_FILE_TOOL_NAME);
+  const compactProps = (
+    compactEditTool?.function.parameters as { properties?: Record<string, unknown> } | undefined
+  )?.properties;
+  assert.ok(compactProps && 'content' in compactProps, 'Expected content in compacted edit_file schema');
+  assert.ok(compactProps && 'replace_all' in compactProps, 'Expected replace_all in compacted edit_file schema');
 
   // Verify 2K (2048) budget fits default pinned rule + indexed 120-line attachment + scoped Tier 1 tools
   const indexed120 = formatAttachedFileForPrompt({

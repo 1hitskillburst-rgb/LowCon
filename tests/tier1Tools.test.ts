@@ -1645,3 +1645,79 @@ test('executeSearchAttachedFileTool searches large attached/session files by key
     }).some((t) => t.function.name === SEARCH_ATTACHED_FILE_TOOL_NAME),
   );
 });
+
+test('edit_file accepts new_text + replace_all=true and omitted old_text for full-file replacement without failing', () => {
+  const existing = makeFileArtifact({
+    id: 'py_1',
+    filename: 'complexity_analyzer.py',
+    language: 'python',
+    content: [
+      'import ast',
+      '',
+      'def analyze_code_complexity(code):',
+      '    tree = ast.parse(code)',
+      '    def count_loops(node, depth=0):',
+      '        if isinstance(node, (ast.For, ast.While)):',
+      '            return 1 + sum(count_loops(c, depth + 1) for c in ast.iter_child_nodes(node))',
+      '        return 0',
+      '    return f"O(n^{count_loops(tree)})"',
+    ].join('\n'),
+  });
+
+  const refactored = [
+    'import ast',
+    '',
+    'def analyze_code_complexity(code):',
+    '    tree = ast.parse(code)',
+    '    def get_max_depth(node, depth=0):',
+    '        best = depth',
+    '        for child in ast.iter_child_nodes(node):',
+    '            if isinstance(child, (ast.For, ast.While)):',
+    '                best = max(best, get_max_depth(child, depth + 1))',
+    '            else:',
+    '                best = max(best, get_max_depth(child, depth))',
+    '        return best',
+    '    d = get_max_depth(tree)',
+    '    if d == 0:',
+    '        return "O(1)"',
+    '    return "O(n)" if d == 1 else f"O(n^{d})"',
+  ].join('\n');
+
+  // Reproduces Gemma 4 call: { filename, new_text: "<full file>", replace_all: true }
+  const viaReplaceAllNewText = executeEditFileTool(
+    JSON.stringify({
+      filename: 'complexity_analyzer.py',
+      new_text: refactored,
+      replace_all: true,
+    }),
+    [existing],
+  );
+  assert.equal(
+    viaReplaceAllNewText.ok,
+    true,
+    viaReplaceAllNewText.ok ? '' : viaReplaceAllNewText.error,
+  );
+  if (viaReplaceAllNewText.ok) {
+    assert.ok(viaReplaceAllNewText.artifact.content.includes('get_max_depth'));
+  }
+
+  // Omitted old_text with full-file new_text also succeeds
+  const viaOmittedOldText = executeEditFileTool(
+    JSON.stringify({
+      filename: 'complexity_analyzer.py',
+      new_text: refactored,
+    }),
+    [existing],
+  );
+  assert.equal(viaOmittedOldText.ok, true, viaOmittedOldText.ok ? '' : viaOmittedOldText.error);
+
+  // Partial 1-line snippet without old_text is still rejected safely (prevents accidental file wipe)
+  const partialSnippet = executeEditFileTool(
+    JSON.stringify({
+      filename: 'complexity_analyzer.py',
+      new_text: 'return "O(1)"',
+    }),
+    [existing],
+  );
+  assert.equal(partialSnippet.ok, false);
+});

@@ -332,6 +332,8 @@ test('FilePreviewPanel defaults rich formats to Preview mode with 1-click Code t
   );
   assert.equal(codePanel.includes('data-testid="file-preview-mode-toggle"'), false);
   assert.ok(codePanel.includes('data-testid="file-preview-code-view"'));
+  assert.ok(codePanel.includes('bg-[var(--lc-panel)] text-[var(--lc-panel-ink)]'));
+  assert.ok(codePanel.includes('max-width:58%'));
 });
 
 test('ChatView renders rich artifact card badges, edit badges, tool activity pills, and indexed attachment badge', () => {

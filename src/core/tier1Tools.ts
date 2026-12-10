@@ -298,7 +298,7 @@ export const EDIT_FILE_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: EDIT_FILE_TOOL_NAME,
     description:
-      'Patch or rename an existing file (attached, Files-tab, or generated). Preferred: {filename, old_text, new_text} (never include "12: " line prefixes). Also supports {filename, start_line, end_line, replacement}, edits[], {filename, content}, or optional new_filename to rename (with or without edits).',
+      'Patch or rename an existing file: {filename, old_text, new_text}, {start_line, end_line, replacement}, edits[], or {filename, content} (add new_filename to rename).',
     parameters: {
       type: 'object',
       properties: {
@@ -307,6 +307,7 @@ export const EDIT_FILE_TOOL_DEFINITION: ToolDefinition = {
         old_text: { type: 'string' },
         new_text: { type: 'string' },
         replace_all: { type: 'boolean' },
+        content: { type: 'string' },
         edits: {
           type: 'array',
           items: {
@@ -517,7 +518,7 @@ export const ALL_WORKSPACE_TOOLS: ToolDefinition[] = [
 
 export const TIER1_TOOL_POLICY_INSTRUCTION = `[Tier 1 Tools]
 - \`${CALCULATE_TOOL_NAME}\`: Exact scientific math (log/log10/log2/ln/trig/exp/roots/factorial), stats, unit_convert, base_convert, json_validate, regex_test, or date_diff.
-- \`${EDIT_FILE_TOOL_NAME}\`: Patch or rename existing session or Files-tab files (pass \`new_filename\` to rename; inspect lines with \`${READ_ATTACHED_CHUNK_TOOL_NAME}\` first if needed); never echo the full file.
+- \`${EDIT_FILE_TOOL_NAME}\`: Edit an existing session/Files-tab file via \`{filename, old_text, new_text}\`, \`{filename, start_line, end_line, replacement}\`, or \`{filename, content}\` for a full rewrite (pass \`new_filename\` to rename).
 - \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`: Read attached, Files-tab, or generated session files in <=${MAX_ATTACHED_CHUNK_LINES}-line chunks.
 - \`${SEARCH_MEMORY_TOOL_NAME}\` / \`${SAVE_MEMORY_TOOL_NAME}\`: Recall prior facts or save durable rules/decisions.`;
 
@@ -527,7 +528,7 @@ export const FULL_TOOL_CALL_POLICY_INSTRUCTION = buildToolPolicyInstruction(
 
 const TIER1_POLICY_BULLETS: Record<string, string> = {
   [CALCULATE_TOOL_NAME]: `- \`${CALCULATE_TOOL_NAME}\`: Exact scientific math (log/log10/log2/ln/trig/exp/roots/factorial), stats, unit_convert, base_convert, json_validate, regex_test, or date_diff.`,
-  [EDIT_FILE_TOOL_NAME]: `- \`${EDIT_FILE_TOOL_NAME}\`: Patch or rename existing session or Files-tab files (pass \`new_filename\` to rename; inspect with \`${READ_ATTACHED_CHUNK_TOOL_NAME}\` first if needed); never echo the full file.`,
+  [EDIT_FILE_TOOL_NAME]: `- \`${EDIT_FILE_TOOL_NAME}\`: Edit an existing session/attached/Files-tab file via \`{filename, old_text, new_text}\`, \`{filename, start_line, end_line, replacement}\`, or \`{filename, content}\` for a full rewrite (pass \`new_filename\` to rename).`,
   [READ_ATTACHED_CHUNK_TOOL_NAME]: `- \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`: Read attached, Files-tab, or generated session files in <=${MAX_ATTACHED_CHUNK_LINES}-line chunks.`,
   [SEARCH_ATTACHED_FILE_TOOL_NAME]: `- \`${SEARCH_ATTACHED_FILE_TOOL_NAME}\`: Search keywords or regex across large attached, Files-tab, or generated files before calling \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`.`,
   [SEARCH_MEMORY_TOOL_NAME]: `- \`${SEARCH_MEMORY_TOOL_NAME}\`: Search saved local memory notes.`,
@@ -2869,6 +2870,23 @@ function parseSingleEditOp(raw: unknown, indexLabel: string): ParsedEditOp | str
     pickFirstDefinedField(rec, OLD_TEXT_ALIAS_KEYS) !== null ||
     pickFirstDefinedField(rec, NEW_TEXT_ALIAS_KEYS) !== null
   ) {
+    const rawOldField = pickFirstDefinedField(rec, OLD_TEXT_ALIAS_KEYS);
+    const replaceAllVal = pickFirstDefinedField(rec, REPLACE_ALL_ALIAS_KEYS);
+    const isExplicitReplaceAll =
+      replaceAllVal !== null && parseBooleanLike(replaceAllVal.value) === true;
+    const oldWasOmitted = rawOldField === null;
+    if (
+      newTextHit &&
+      newTextHit.value.length > 0 &&
+      parsedStartLine === null &&
+      (isExplicitReplaceAll || (oldWasOmitted && startLineField === null && endLineField === null))
+    ) {
+      return {
+        kind: 'replacement_only',
+        replacement: newTextHit.value,
+        indexLabel,
+      };
+    }
     return `${indexLabel} "old_text" cannot be empty. Copy exact existing lines into "old_text" with "new_text", or pass "content" for full-file replacement.`;
   }
 

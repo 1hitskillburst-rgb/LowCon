@@ -527,7 +527,8 @@ export function stripVerboseSchemaFields(schema: unknown): unknown {
 
 const COMPACT_TIER1_DESCRIPTIONS: Record<string, string> = {
   calculate: 'Math/log/stats/convert/regex/json/date.',
-  edit_file: 'Patch/rename file.',
+  edit_file:
+    'Edit file: {filename, old_text, new_text}, {start_line, end_line, replacement}, or {filename, content}.',
   delete_file: 'Delete Files-tab file.',
   read_attached_chunk: 'Read lines.',
   search_attached_file: 'Search keywords in file.',
@@ -569,6 +570,8 @@ export function compactTier1ToolDefinition(def: ToolDefinition): ToolDefinition 
         new_filename: { type: 'string' },
         old_text: { type: 'string' },
         new_text: { type: 'string' },
+        replace_all: { type: 'boolean' },
+        content: { type: 'string' },
         start_line: { type: 'integer' },
         end_line: { type: 'integer' },
         replacement: { type: 'string' },
