@@ -33,6 +33,18 @@ function resolveWindowIcon() {
       return candidate;
     }
   }
+  if (!app.isPackaged) {
+    try {
+      require('./ensureIcons.cjs').ensureDesktopIcons(buildDir);
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) {
+          return candidate;
+        }
+      }
+    } catch {
+      // Ignore if icon auto-generation fails
+    }
+  }
   return undefined;
 }
 
