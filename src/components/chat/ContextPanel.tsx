@@ -42,8 +42,8 @@ const MetricBarRow: React.FC<{
         ? 'bg-[var(--lc-warn)]'
         : 'bg-[var(--lc-panel-ink2)]/75';
   return (
-    <div data-testid={testId} title={title} className="flex items-center gap-2">
-      <span className="w-[68px] shrink-0 whitespace-nowrap text-[11.5px] text-[var(--lc-panel-mute)]">
+    <div data-testid={testId} title={title} className="flex items-center gap-2.5">
+      <span className="w-[52px] shrink-0 whitespace-nowrap text-[12px] text-[var(--lc-panel-mute)]">
         {label}
       </span>
       <div
@@ -340,7 +340,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
         testId="metric-row-cpu"
       />
       <MetricBarRow
-        label="System RAM"
+        label="Memory"
         value={
           metrics
             ? formatCapacityPair(metrics.memory.usedBytes, metrics.memory.totalBytes)
@@ -351,7 +351,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
         testId="metric-row-memory"
       />
       <MetricBarRow
-        label="VRAM"
+        label="Vram"
         value={
           metrics?.vram
             ? formatCapacityPair(metrics.vram.usedBytes, metrics.vram.totalBytes)

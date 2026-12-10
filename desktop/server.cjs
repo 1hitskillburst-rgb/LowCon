@@ -318,12 +318,15 @@ function validateProxyRequestOrigin(req, res) {
     }
   }
 
-  const contentType = String(req.headers['content-type'] || '').trim().toLowerCase();
-  if (!contentType.startsWith('application/json')) {
-    sendJson(res, 415, {
-      error: 'Unsupported Content-Type: expected application/json.',
-    });
-    return false;
+  const method = String(req.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    const contentType = String(req.headers['content-type'] || '').trim().toLowerCase();
+    if (!contentType.startsWith('application/json')) {
+      sendJson(res, 415, {
+        error: 'Unsupported Content-Type: expected application/json.',
+      });
+      return false;
+    }
   }
 
   return true;

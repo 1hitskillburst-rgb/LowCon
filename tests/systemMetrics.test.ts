@@ -88,7 +88,7 @@ test('systemMetrics parses NVIDIA CSV, Windows GPU JSON, Linux DRM sysfs, disk u
   assert.ok(snap.memory.totalBytes > 0);
 });
 
-test('ContextPanel renders System RAM followed immediately by VRAM bar with live GPU metrics', () => {
+test('ContextPanel renders Memory followed immediately by Vram bar with live GPU metrics', () => {
   const html = renderToStaticMarkup(
     React.createElement(ContextPanel, {
       embedded: true,
@@ -119,10 +119,10 @@ test('ContextPanel renders System RAM followed immediately by VRAM bar with live
   assert.ok(html.includes('data-testid="metric-row-cpu"'));
   assert.ok(html.includes('14%'));
   assert.ok(html.includes('data-testid="metric-row-memory"'));
-  assert.ok(html.includes('>System RAM<'));
+  assert.ok(html.includes('>Memory<'));
   assert.ok(html.includes('24.7 GB / 62.4 GB'));
   assert.ok(html.includes('data-testid="metric-row-vram"'));
-  assert.ok(html.includes('>VRAM<'));
+  assert.ok(html.includes('>Vram<'));
   assert.ok(html.includes('2.3 GB / 11.9 GB'));
   assert.ok(html.includes('NVIDIA GeForce RTX 5070'));
   assert.ok(html.includes('data-testid="metric-row-disk"'));
@@ -135,7 +135,7 @@ test('ContextPanel renders System RAM followed immediately by VRAM bar with live
   assert.ok(cpuIdx < ramIdx && ramIdx < vramIdx && vramIdx < diskIdx);
 });
 
-test('ContextPanel still renders VRAM bar below System RAM with N/A when no GPU sensor is present', () => {
+test('ContextPanel still renders Vram bar below Memory with N/A when no GPU sensor is present', () => {
   const html = renderToStaticMarkup(
     React.createElement(ContextPanel, {
       embedded: true,
@@ -156,9 +156,40 @@ test('ContextPanel still renders VRAM bar below System RAM with N/A when no GPU 
   );
 
   assert.ok(html.includes('data-testid="metric-row-memory"'));
-  assert.ok(html.includes('>System RAM<'));
+  assert.ok(html.includes('>Memory<'));
   assert.ok(html.includes('data-testid="metric-row-vram"'));
-  assert.ok(html.includes('>VRAM<'));
+  assert.ok(html.includes('>Vram<'));
   assert.ok(html.includes('>N/A<'));
   assert.ok(html.indexOf('metric-row-memory') < html.indexOf('metric-row-vram'));
+});
+
+test('desktop embedded server serves GET /api/system/metrics without Content-Type header and blocks cross-site requests', async () => {
+  const desktopServer = require('../desktop/server.cjs') as {
+    startDesktopServer: (
+      distDir: string,
+      options?: { ports?: number[] },
+    ) => Promise<{ server: { close: () => void }; url: string }>;
+  };
+
+  const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-desktop-dist-'));
+  fs.writeFileSync(path.join(tmpDist, 'index.html'), '<!doctype html><title>LowCon</title>');
+  const started = await desktopServer.startDesktopServer(tmpDist, { ports: [0] });
+  try {
+    const resp = await fetch(`${started.url}/api/system/metrics`, { cache: 'no-store' });
+    assert.equal(resp.status, 200);
+    const body = (await resp.json()) as { ok?: boolean; metrics?: SystemMetricsSnapshot };
+    assert.equal(body.ok, true);
+    assert.ok(body.metrics && body.metrics.memory.totalBytes > 0);
+
+    const accountsResp = await fetch(`${started.url}/api/accounts`, { cache: 'no-store' });
+    assert.equal(accountsResp.status, 200);
+
+    const blockedResp = await fetch(`${started.url}/api/system/metrics`, {
+      headers: { 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(blockedResp.status, 403);
+  } finally {
+    started.server.close();
+    fs.rmSync(tmpDist, { recursive: true, force: true });
+  }
 });
