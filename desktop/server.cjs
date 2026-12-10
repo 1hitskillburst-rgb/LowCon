@@ -7,6 +7,7 @@ const projectTools = require('./projectTools.cjs');
 const mcpBridge = require('./mcpBridge.cjs');
 const lmStudioContext = require('./lmStudioContext.cjs');
 const workspaceSync = require('./workspaceSync.cjs');
+const systemMetrics = require('./systemMetrics.cjs');
 
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const DEFAULT_DESKTOP_PORTS = [41735, 41736, 41737, 41738, 41739, 0];
@@ -1193,6 +1194,20 @@ function startDesktopServer(distDir, options = {}) {
       parsedReqUrl.searchParams.get('account') || '',
     );
 
+    if (urlPath === '/api/system/metrics' && req.method === 'GET') {
+      if (validateProxyRequestOrigin(req, res)) {
+        systemMetrics
+          .collectSystemMetrics()
+          .then((metrics) => sendJson(res, 200, { ok: true, metrics }))
+          .catch((err) =>
+            sendJson(res, 500, {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
+      }
+      return;
+    }
     if (urlPath === '/api/accounts' && req.method === 'GET') {
       if (validateProxyRequestOrigin(req, res)) {
         const reg = workspaceSync.readAccountsRegistry();

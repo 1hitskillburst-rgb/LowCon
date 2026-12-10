@@ -48,6 +48,9 @@ const workspaceSync = require('./desktop/workspaceSync.cjs') as {
     error?: string;
   };
 };
+const systemMetrics = require('./desktop/systemMetrics.cjs') as {
+  collectSystemMetrics: () => Promise<unknown>;
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 3000);
@@ -61,6 +64,18 @@ export function createApiApp(): express.Express {
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', app: 'LowCon' });
+  });
+
+  app.get('/api/system/metrics', async (_req, res) => {
+    try {
+      const metrics = await systemMetrics.collectSystemMetrics();
+      res.json({ ok: true, metrics });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   });
 
   app.get('/api/accounts', (_req, res) => {

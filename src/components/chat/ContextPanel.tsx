@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { getFreeTokens, getPackedPercentage, getPackedTokens } from '../../core/context';
 import { formatNumber } from '../../core/privacy';
+import {
+  fetchSystemMetricsApi,
+  formatCapacityPair,
+  type SystemMetricsSnapshot,
+} from '../../core/systemMetrics';
 import type { ContextSegmentKey, MemoryNote, TurnContextBudget } from '../../core/types';
 import { ContextSegmentRow, VerticalContextStack } from './ContextBudgetViz';
 
@@ -12,12 +17,43 @@ interface ContextPanelProps {
   onUpdateTaskGoal: (goal: string) => void;
   memoryNotes: MemoryNote[];
   includedMemoryIds: string[];
-  memoryRetrievalEnabled: boolean;
-  onToggleMemoryRetrieval: (enabled: boolean) => void;
+  memoryRetrievalEnabled?: boolean;
+  onToggleMemoryRetrieval?: (enabled: boolean) => void;
+  initialMetrics?: SystemMetricsSnapshot | null;
   hoveredSegment: ContextSegmentKey | null;
   onHoverSegment: (key: ContextSegmentKey | null) => void;
   onOpenPromptInspector: () => void;
 }
+
+const MetricBarRow: React.FC<{
+  label: string;
+  value: string;
+  pct: number;
+  title?: string;
+  testId: string;
+}> = ({ label, value, pct, title, testId }) => {
+  const clamped = Math.max(0, Math.min(100, pct));
+  const fillClass =
+    clamped >= 95
+      ? 'bg-[var(--lc-danger)]'
+      : clamped >= 85
+        ? 'bg-[var(--lc-warn)]'
+        : 'bg-[var(--lc-panel-ink2)]/75';
+  return (
+    <div data-testid={testId} title={title} className="flex items-center gap-3">
+      <span className="w-14 shrink-0 text-[12px] text-[var(--lc-panel-mute)]">{label}</span>
+      <div className="h-[5px] min-w-[36px] flex-1 overflow-hidden rounded-full bg-[var(--lc-seg-free)]">
+        <div
+          style={{ width: `${clamped}%` }}
+          className={`h-full rounded-full transition-[width] duration-300 ${fillClass}`}
+        />
+      </div>
+      <span className="shrink-0 text-right font-mono text-[11.5px] text-[var(--lc-panel-ink2)] tabular-nums">
+        {value}
+      </span>
+    </div>
+  );
+};
 
 export const ContextPanel: React.FC<ContextPanelProps> = ({
   embedded = false,
@@ -27,19 +63,54 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   onUpdateTaskGoal,
   memoryNotes,
   includedMemoryIds,
-  memoryRetrievalEnabled,
-  onToggleMemoryRetrieval,
+  initialMetrics = null,
   hoveredSegment,
   onHoverSegment,
   onOpenPromptInspector,
 }) => {
   const [isEditingGoal, setIsEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(taskGoal ?? '');
+  const [metrics, setMetrics] = useState<SystemMetricsSnapshot | null>(initialMetrics);
 
   useEffect(() => {
     setIsEditingGoal(false);
     setGoalDraft(taskGoal ?? '');
   }, [taskGoal]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+    let active = true;
+    let inflightController: AbortController | null = null;
+
+    const poll = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      inflightController?.abort();
+      inflightController = new AbortController();
+      const snap = await fetchSystemMetricsApi(inflightController.signal);
+      if (active && snap) {
+        setMetrics(snap);
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 3000);
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        void poll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      active = false;
+      inflightController?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   const packed = getPackedTokens(budget);
   const free = getFreeTokens(budget);
@@ -235,27 +306,49 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
         </div>
       </div>
 
-      {/* Memory Retrieval Toggle */}
-      <div className="mt-5 flex items-center justify-between border-t border-[var(--lc-panel-line)] pt-4">
-        <span className="text-[13px] text-[var(--lc-panel-ink2)]">Memory retrieval</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={memoryRetrievalEnabled}
-          aria-label="Toggle automatic memory retrieval"
-          onClick={() => onToggleMemoryRetrieval(!memoryRetrievalEnabled)}
-          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-            memoryRetrievalEnabled ? 'bg-[var(--lc-accent)]' : 'bg-[var(--lc-seg-tpl)]'
-          }`}
-        >
-          <span
-            className={`pointer-events-none absolute left-[0.1875rem] inline-block h-3.5 w-3.5 transform rounded-full shadow-sm transition-transform ${
-              memoryRetrievalEnabled
-                ? 'translate-x-4 bg-[var(--lc-accent-contrast)]'
-                : 'translate-x-0 bg-[var(--lc-surface)]'
-            }`}
+      {/* System Performance Telemetry (CPU, Memory, VRAM, Disk) */}
+      <div
+        data-testid="system-performance-metrics"
+        aria-label="System performance metrics"
+        className="mt-5 space-y-2 border-t border-[var(--lc-panel-line)] pt-4"
+      >
+        <MetricBarRow
+          label="CPU"
+          value={metrics ? `${metrics.cpuPct}%` : '0%'}
+          pct={metrics?.cpuPct ?? 0}
+          testId="metric-row-cpu"
+        />
+        <MetricBarRow
+          label="Memory"
+          value={
+            metrics
+              ? formatCapacityPair(metrics.memory.usedBytes, metrics.memory.totalBytes)
+              : '-- / --'
+          }
+          pct={metrics?.memory.pct ?? 0}
+          testId="metric-row-memory"
+        />
+        {metrics?.vram && (
+          <MetricBarRow
+            label="VRAM"
+            value={formatCapacityPair(metrics.vram.usedBytes, metrics.vram.totalBytes)}
+            pct={metrics.vram.pct}
+            title={metrics.vram.gpuName}
+            testId="metric-row-vram"
           />
-        </button>
+        )}
+        {(!metrics || metrics.disk) && (
+          <MetricBarRow
+            label="Disk"
+            value={
+              metrics?.disk
+                ? formatCapacityPair(metrics.disk.usedBytes, metrics.disk.totalBytes)
+                : '-- / --'
+            }
+            pct={metrics?.disk?.pct ?? 0}
+            testId="metric-row-disk"
+          />
+        )}
       </div>
     </>
   );
