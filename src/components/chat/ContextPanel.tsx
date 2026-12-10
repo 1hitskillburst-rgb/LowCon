@@ -4,6 +4,7 @@ import { formatNumber } from '../../core/privacy';
 import {
   fetchSystemMetricsApi,
   formatCapacityPair,
+  getCachedSystemMetrics,
   type SystemMetricsSnapshot,
 } from '../../core/systemMetrics';
 import type { ContextSegmentKey, MemoryNote, TurnContextBudget } from '../../core/types';
@@ -30,8 +31,9 @@ const MetricBarRow: React.FC<{
   value: string;
   pct: number;
   title?: string;
+  mutedValue?: boolean;
   testId: string;
-}> = ({ label, value, pct, title, testId }) => {
+}> = ({ label, value, pct, title, mutedValue = false, testId }) => {
   const clamped = Math.max(0, Math.min(100, pct));
   const fillClass =
     clamped >= 95
@@ -40,15 +42,29 @@ const MetricBarRow: React.FC<{
         ? 'bg-[var(--lc-warn)]'
         : 'bg-[var(--lc-panel-ink2)]/75';
   return (
-    <div data-testid={testId} title={title} className="flex items-center gap-3">
-      <span className="w-14 shrink-0 text-[12px] text-[var(--lc-panel-mute)]">{label}</span>
-      <div className="h-[5px] min-w-[36px] flex-1 overflow-hidden rounded-full bg-[var(--lc-seg-free)]">
+    <div data-testid={testId} title={title} className="flex items-center gap-2">
+      <span className="w-[68px] shrink-0 whitespace-nowrap text-[11.5px] text-[var(--lc-panel-mute)]">
+        {label}
+      </span>
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuenow={clamped}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuetext={value}
+        className="h-[5px] min-w-[20px] flex-1 overflow-hidden rounded-full bg-[var(--lc-seg-free)]"
+      >
         <div
           style={{ width: `${clamped}%` }}
           className={`h-full rounded-full transition-[width] duration-300 ${fillClass}`}
         />
       </div>
-      <span className="shrink-0 text-right font-mono text-[11.5px] text-[var(--lc-panel-ink2)] tabular-nums">
+      <span
+        className={`w-[108px] shrink-0 whitespace-nowrap text-right font-mono text-[11px] tabular-nums ${
+          mutedValue ? 'text-[var(--lc-panel-mute)]' : 'text-[var(--lc-panel-ink2)]'
+        }`}
+      >
         {value}
       </span>
     </div>
@@ -63,14 +79,16 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   onUpdateTaskGoal,
   memoryNotes,
   includedMemoryIds,
-  initialMetrics = null,
+  initialMetrics,
   hoveredSegment,
   onHoverSegment,
   onOpenPromptInspector,
 }) => {
   const [isEditingGoal, setIsEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(taskGoal ?? '');
-  const [metrics, setMetrics] = useState<SystemMetricsSnapshot | null>(initialMetrics);
+  const [metrics, setMetrics] = useState<SystemMetricsSnapshot | null>(() =>
+    initialMetrics !== undefined ? initialMetrics : getCachedSystemMetrics(),
+  );
 
   useEffect(() => {
     setIsEditingGoal(false);
@@ -305,58 +323,73 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
           )}
         </div>
       </div>
-
-      {/* System Performance Telemetry (CPU, Memory, VRAM, Disk) */}
-      <div
-        data-testid="system-performance-metrics"
-        aria-label="System performance metrics"
-        className="mt-5 space-y-2 border-t border-[var(--lc-panel-line)] pt-4"
-      >
-        <MetricBarRow
-          label="CPU"
-          value={metrics ? `${metrics.cpuPct}%` : '0%'}
-          pct={metrics?.cpuPct ?? 0}
-          testId="metric-row-cpu"
-        />
-        <MetricBarRow
-          label="Memory"
-          value={
-            metrics
-              ? formatCapacityPair(metrics.memory.usedBytes, metrics.memory.totalBytes)
-              : '-- / --'
-          }
-          pct={metrics?.memory.pct ?? 0}
-          testId="metric-row-memory"
-        />
-        {metrics?.vram && (
-          <MetricBarRow
-            label="VRAM"
-            value={formatCapacityPair(metrics.vram.usedBytes, metrics.vram.totalBytes)}
-            pct={metrics.vram.pct}
-            title={metrics.vram.gpuName}
-            testId="metric-row-vram"
-          />
-        )}
-        {(!metrics || metrics.disk) && (
-          <MetricBarRow
-            label="Disk"
-            value={
-              metrics?.disk
-                ? formatCapacityPair(metrics.disk.usedBytes, metrics.disk.totalBytes)
-                : '-- / --'
-            }
-            pct={metrics?.disk?.pct ?? 0}
-            testId="metric-row-disk"
-          />
-        )}
-      </div>
     </>
+  );
+
+  const metricsFooter = (
+    <div
+      data-testid="system-performance-metrics"
+      aria-label="System performance metrics"
+      className="shrink-0 space-y-2 border-t border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-[22px] py-3.5"
+    >
+      <MetricBarRow
+        label="CPU"
+        value={metrics ? `${metrics.cpuPct}%` : '--%'}
+        pct={metrics?.cpuPct ?? 0}
+        mutedValue={!metrics}
+        testId="metric-row-cpu"
+      />
+      <MetricBarRow
+        label="System RAM"
+        value={
+          metrics
+            ? formatCapacityPair(metrics.memory.usedBytes, metrics.memory.totalBytes)
+            : '-- / --'
+        }
+        pct={metrics?.memory.pct ?? 0}
+        mutedValue={!metrics}
+        testId="metric-row-memory"
+      />
+      <MetricBarRow
+        label="VRAM"
+        value={
+          metrics?.vram
+            ? formatCapacityPair(metrics.vram.usedBytes, metrics.vram.totalBytes)
+            : metrics
+              ? 'N/A'
+              : '-- / --'
+        }
+        pct={metrics?.vram?.pct ?? 0}
+        title={
+          metrics?.vram?.gpuName ??
+          (metrics && !metrics.vram
+            ? 'No compatible GPU VRAM sensor detected on this host'
+            : undefined)
+        }
+        mutedValue={!metrics?.vram}
+        testId="metric-row-vram"
+      />
+      <MetricBarRow
+        label="Disk"
+        value={
+          metrics?.disk
+            ? formatCapacityPair(metrics.disk.usedBytes, metrics.disk.totalBytes)
+            : metrics
+              ? 'N/A'
+              : '-- / --'
+        }
+        pct={metrics?.disk?.pct ?? 0}
+        mutedValue={!metrics?.disk}
+        testId="metric-row-disk"
+      />
+    </div>
   );
 
   if (embedded) {
     return (
-      <div className="min-h-0 flex-1 overflow-y-auto px-[22px] pt-4 pb-7 text-[var(--lc-panel-ink)]">
-        {content}
+      <div className="flex min-h-0 flex-1 flex-col text-[var(--lc-panel-ink)]">
+        <div className="min-h-0 flex-1 overflow-y-auto px-[22px] pt-4 pb-5">{content}</div>
+        {metricsFooter}
       </div>
     );
   }
@@ -364,9 +397,10 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   return (
     <aside
       aria-label="Context window and active memory"
-      className="flex h-full w-[344px] shrink-0 flex-col overflow-y-auto border-l border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-[22px] pt-[22px] pb-7 text-[var(--lc-panel-ink)]"
+      className="flex h-full w-[344px] shrink-0 flex-col overflow-hidden border-l border-[var(--lc-panel-line)] bg-[var(--lc-panel)] text-[var(--lc-panel-ink)]"
     >
-      {content}
+      <div className="min-h-0 flex-1 overflow-y-auto px-[22px] pt-[22px] pb-5">{content}</div>
+      {metricsFooter}
     </aside>
   );
 };

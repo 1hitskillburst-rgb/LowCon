@@ -5,13 +5,7 @@ const path = require('node:path');
 
 const CACHE_TTL_MS = 2500;
 
-let prevCpuTimes = null;
-let lastSnapshot = null;
-let lastSnapshotAt = 0;
-let inflightSnapshotPromise = null;
-let nvidiaUnavailable = false;
-
-function sampleCpuPercent() {
+function readCpuTotals() {
   const cpus = os.cpus();
   let idle = 0;
   let total = 0;
@@ -20,13 +14,26 @@ function sampleCpuPercent() {
     idle += t.idle;
     total += t.user + t.nice + t.sys + t.irq + t.idle;
   }
+  return { idle, total };
+}
+
+let prevCpuTimes = readCpuTotals();
+let lastSnapshot = null;
+let lastSnapshotAt = 0;
+let inflightSnapshotPromise = null;
+let nvidiaCommand = null;
+let nvidiaUnavailable = false;
+let windowsGpuUnavailable = false;
+
+function sampleCpuPercent() {
+  const current = readCpuTotals();
   if (!prevCpuTimes) {
-    prevCpuTimes = { idle, total };
+    prevCpuTimes = current;
     return 0;
   }
-  const idleDelta = idle - prevCpuTimes.idle;
-  const totalDelta = total - prevCpuTimes.total;
-  prevCpuTimes = { idle, total };
+  const idleDelta = current.idle - prevCpuTimes.idle;
+  const totalDelta = current.total - prevCpuTimes.total;
+  prevCpuTimes = current;
   if (totalDelta <= 0) return 0;
   const pct = Math.round(((totalDelta - idleDelta) / totalDelta) * 100);
   return Math.max(0, Math.min(100, pct));
@@ -78,32 +85,175 @@ function parseNvidiaSmiCsv(stdout) {
   };
 }
 
-function queryNvidiaVram() {
-  if (nvidiaUnavailable) {
-    return Promise.resolve(null);
+function getNvidiaSmiCandidates() {
+  if (nvidiaCommand) return [nvidiaCommand];
+  if (process.platform === 'win32') {
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    return [
+      'nvidia-smi',
+      path.join(systemRoot, 'System32', 'nvidia-smi.exe'),
+      path.join(programFiles, 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe'),
+    ];
   }
+  return ['nvidia-smi'];
+}
+
+function execFilePromise(cmd, args, options) {
   return new Promise((resolve) => {
     try {
-      execFile(
-        'nvidia-smi',
-        ['--query-gpu=memory.used,memory.total,name', '--format=csv,noheader,nounits'],
-        { timeout: 1000, windowsHide: true },
-        (err, stdout) => {
-          if (err) {
-            if (err.code === 'ENOENT') {
-              nvidiaUnavailable = true;
-            }
-            resolve(null);
-            return;
-          }
-          resolve(parseNvidiaSmiCsv(stdout));
-        },
-      );
-    } catch {
-      nvidiaUnavailable = true;
-      resolve(null);
+      execFile(cmd, args, options, (err, stdout) => {
+        resolve({ err, stdout: typeof stdout === 'string' ? stdout : '' });
+      });
+    } catch (err) {
+      resolve({ err, stdout: '' });
     }
   });
+}
+
+async function queryNvidiaVram() {
+  if (nvidiaUnavailable) {
+    return null;
+  }
+  const candidates = getNvidiaSmiCandidates();
+  let allMissing = true;
+  for (const cmd of candidates) {
+    if (path.isAbsolute(cmd) && !fs.existsSync(cmd)) {
+      continue;
+    }
+    const { err, stdout } = await execFilePromise(
+      cmd,
+      ['--query-gpu=memory.used,memory.total,name', '--format=csv,noheader,nounits'],
+      { timeout: 2500, windowsHide: true },
+    );
+    if (!err) {
+      const parsed = parseNvidiaSmiCsv(stdout);
+      if (parsed) {
+        nvidiaCommand = cmd;
+        return parsed;
+      }
+      allMissing = false;
+      continue;
+    }
+    if (err.code !== 'ENOENT') {
+      allMissing = false;
+    }
+  }
+  if (allMissing) {
+    nvidiaUnavailable = true;
+  }
+  return null;
+}
+
+function readLinuxDrmVram(drmRoot = '/sys/class/drm') {
+  try {
+    if (!fs.existsSync(drmRoot)) return null;
+    const entries = fs.readdirSync(drmRoot);
+    let usedBytes = 0;
+    let totalBytes = 0;
+    for (const entry of entries) {
+      if (!/^card\d+$/.test(entry)) continue;
+      const devDir = path.join(drmRoot, entry, 'device');
+      const totalPath = path.join(devDir, 'mem_info_vram_total');
+      const usedPath = path.join(devDir, 'mem_info_vram_used');
+      if (!fs.existsSync(totalPath) || !fs.existsSync(usedPath)) continue;
+      const total = Number(fs.readFileSync(totalPath, 'utf8').trim());
+      const used = Number(fs.readFileSync(usedPath, 'utf8').trim());
+      if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(used) || used < 0) continue;
+      totalBytes += total;
+      usedBytes += Math.min(used, total);
+    }
+    if (totalBytes <= 0) return null;
+    const pct = Math.max(0, Math.min(100, Math.round((usedBytes / totalBytes) * 100)));
+    return { usedBytes, totalBytes, pct };
+  } catch {
+    return null;
+  }
+}
+
+function parseWindowsGpuVramJson(stdout) {
+  if (typeof stdout !== 'string' || !stdout.trim()) return null;
+  try {
+    const parsed = JSON.parse(stdout.trim());
+    const usedBytes = Number(parsed?.usedBytes ?? 0);
+    const totalBytes = Number(parsed?.totalBytes ?? 0);
+    if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
+    const clampedUsed = Math.max(0, Math.min(totalBytes, Number.isFinite(usedBytes) ? usedBytes : 0));
+    const pct = Math.max(0, Math.min(100, Math.round((clampedUsed / totalBytes) * 100)));
+    const gpuName =
+      typeof parsed?.gpuName === 'string' && parsed.gpuName.trim()
+        ? parsed.gpuName.trim()
+        : undefined;
+    return {
+      usedBytes: Math.round(clampedUsed),
+      totalBytes: Math.round(totalBytes),
+      pct,
+      gpuName,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function queryWindowsGpuVram() {
+  if (process.platform !== 'win32' || windowsGpuUnavailable) {
+    return null;
+  }
+  const psScript = [
+    '$used = 0;',
+    'try { $c = Get-Counter "\\GPU Adapter Memory(*)\\Dedicated Usage" -ErrorAction Stop; $used = ($c.CounterSamples | Measure-Object -Property CookedValue -Sum).Sum } catch { $used = 0 }',
+    '$total = 0; $names = @();',
+    'try {',
+    '  $keys = Get-ItemProperty -Path "HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*" -ErrorAction SilentlyContinue;',
+    '  foreach ($k in $keys) {',
+    '    $mem = $k."HardwareInformation.qwMemorySize";',
+    '    if ($mem -and [double]$mem -gt 0) {',
+    '      $total += [double]$mem;',
+    '      if ($k."HardwareInformation.AdapterString") { $names += [string]$k."HardwareInformation.AdapterString" }',
+    '    }',
+    '  }',
+    '} catch {}',
+    'if ($total -le 0) {',
+    '  try {',
+    '    $gpus = Get-CimInstance Win32_VideoController -ErrorAction Stop;',
+    '    foreach ($g in $gpus) {',
+    '      if ($g.AdapterRAM -and [double]$g.AdapterRAM -gt 0) { $total += [double]$g.AdapterRAM; if ($g.Name) { $names += [string]$g.Name } }',
+    '    }',
+    '  } catch {}',
+    '}',
+    'if ($total -gt 0) { @{ usedBytes = [double]$used; totalBytes = [double]$total; gpuName = ($names | Select-Object -Unique) -join " + " } | ConvertTo-Json -Compress }',
+  ].join(' ');
+
+  const { err, stdout } = await execFilePromise(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', psScript],
+    { timeout: 2500, windowsHide: true },
+  );
+  if (err) {
+    if (err.code === 'ENOENT') {
+      windowsGpuUnavailable = true;
+    }
+    return null;
+  }
+  const parsed = parseWindowsGpuVramJson(stdout);
+  if (!parsed) {
+    windowsGpuUnavailable = true;
+  }
+  return parsed;
+}
+
+async function queryVram() {
+  const nvidia = await queryNvidiaVram();
+  if (nvidia) return nvidia;
+  if (process.platform === 'linux') {
+    const drm = readLinuxDrmVram();
+    if (drm) return drm;
+  }
+  if (process.platform === 'win32') {
+    const winGpu = await queryWindowsGpuVram();
+    if (winGpu) return winGpu;
+  }
+  return null;
 }
 
 async function collectSystemMetrics() {
@@ -123,7 +273,7 @@ async function collectSystemMetrics() {
       const usedMem = Math.max(0, totalMem - freeMem);
       const memPct = totalMem > 0 ? Math.max(0, Math.min(100, Math.round((usedMem / totalMem) * 100))) : 0;
       const disk = readDiskUsage(process.cwd());
-      const vram = await queryNvidiaVram();
+      const vram = await queryVram();
 
       const snapshot = {
         timestamp: Date.now(),
@@ -150,5 +300,7 @@ async function collectSystemMetrics() {
 module.exports = {
   collectSystemMetrics,
   parseNvidiaSmiCsv,
+  parseWindowsGpuVramJson,
   readDiskUsage,
+  readLinuxDrmVram,
 };

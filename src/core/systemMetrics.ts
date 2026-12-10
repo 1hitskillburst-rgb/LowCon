@@ -37,6 +37,12 @@ export function formatCapacityPair(usedBytes: number, totalBytes: number): strin
   return `${usedMb} MB / ${totalMb} MB`;
 }
 
+let cachedMetricsSnapshot: SystemMetricsSnapshot | null = null;
+
+export function getCachedSystemMetrics(): SystemMetricsSnapshot | null {
+  return cachedMetricsSnapshot;
+}
+
 export async function fetchSystemMetricsApi(
   signal?: AbortSignal,
 ): Promise<SystemMetricsSnapshot | null> {
@@ -48,7 +54,11 @@ export async function fetchSystemMetricsApi(
       ok?: boolean;
       metrics?: SystemMetricsSnapshot;
     };
-    return data?.ok && data.metrics ? data.metrics : null;
+    if (data?.ok && data.metrics) {
+      cachedMetricsSnapshot = data.metrics;
+      return data.metrics;
+    }
+    return null;
   } catch {
     return null;
   }
