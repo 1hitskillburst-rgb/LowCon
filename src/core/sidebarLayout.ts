@@ -6,6 +6,10 @@ export const RIGHT_SIDEBAR_MIN = 260;
 export const RIGHT_SIDEBAR_MAX = 1040;
 export const RIGHT_SIDEBAR_DEFAULT = 344;
 
+export const FILE_PREVIEW_MIN_WIDTH = 380;
+export const FILE_PREVIEW_MAX_WIDTH = 1280;
+export const FILE_PREVIEW_DEFAULT_WIDTH = 560;
+
 export const SIDEBAR_LAYOUT_STORAGE_KEY = 'lowcon_sidebar_layout_v1';
 
 export interface SidebarLayoutState {

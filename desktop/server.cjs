@@ -6,11 +6,16 @@ const { execFile } = require('node:child_process');
 const projectTools = require('./projectTools.cjs');
 const mcpBridge = require('./mcpBridge.cjs');
 const lmStudioContext = require('./lmStudioContext.cjs');
+const workspaceSync = require('./workspaceSync.cjs');
 
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const DEFAULT_DESKTOP_PORTS = [41735, 41736, 41737, 41738, 41739, 0];
 
 let lastTrackedEndpoint = '';
+
+function hasTrackedLocalUsage() {
+  return Boolean(lastTrackedEndpoint) || lastTrackedModels.size > 0;
+}
 const lastTrackedModels = new Set();
 
 function recordTrackedLocalEndpoint(endpoint, model) {
@@ -1183,6 +1188,30 @@ function startDesktopServer(distDir, options = {}) {
       }
       return;
     }
+    if (urlPath === '/api/workspace/sync' && req.method === 'GET') {
+      if (validateProxyRequestOrigin(req, res)) {
+        const state = workspaceSync.readWorkspaceSyncState();
+        sendJson(res, 200, { ok: true, state });
+      }
+      return;
+    }
+    if (
+      urlPath === '/api/workspace/sync' &&
+      (req.method === 'PUT' || req.method === 'POST')
+    ) {
+      if (validateProxyRequestOrigin(req, res)) {
+        readJsonBody(req, 16 * 1024 * 1024)
+          .then((body) => {
+            const writeRes = workspaceSync.writeWorkspaceSyncState(body);
+            sendJson(res, writeRes.ok ? 200 : 400, writeRes);
+          })
+          .catch((err) => {
+            const status = err instanceof HttpError ? err.statusCode : 500;
+            sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          });
+      }
+      return;
+    }
     if (urlPath === '/api/local-llm/ensure-context' && req.method === 'POST') {
       if (validateProxyRequestOrigin(req, res)) {
         void handleEnsureContextProxy(req, res);
@@ -1574,6 +1603,7 @@ async function handleProjectToolsRoute(req, res, urlPath) {
 module.exports = {
   startDesktopServer,
   unloadAllLocalModels,
+  hasTrackedLocalUsage,
   extractModels,
   isLocalLoopbackEndpoint,
   normalizeLocalEndpoint,

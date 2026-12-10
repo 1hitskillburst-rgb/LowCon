@@ -14,14 +14,17 @@ import {
 import { detectArtifactPreviewKind } from '../../core/artifactPreview';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import type { GeneratedFileArtifact } from '../../core/types';
+import {
+  FILE_PREVIEW_DEFAULT_WIDTH,
+  FILE_PREVIEW_MAX_WIDTH,
+  FILE_PREVIEW_MIN_WIDTH,
+} from '../../core/sidebarLayout';
 import { SidebarResizeHandle } from '../layout/SidebarToggleIcons';
 import { FileTypeIcon } from './FileTypeIcon';
 import { highlightCodeHtml } from './MarkdownMessage';
 import { RichArtifactPreview } from './RichArtifactPreview';
 
-export const FILE_PREVIEW_MIN_WIDTH = 380;
-export const FILE_PREVIEW_MAX_WIDTH = 1280;
-export const FILE_PREVIEW_DEFAULT_WIDTH = 560;
+export { FILE_PREVIEW_DEFAULT_WIDTH, FILE_PREVIEW_MAX_WIDTH, FILE_PREVIEW_MIN_WIDTH };
 
 interface FilePreviewPanelProps {
   file: GeneratedFileArtifact;

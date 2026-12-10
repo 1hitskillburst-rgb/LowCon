@@ -57,7 +57,48 @@ const WORKSPACE_STORAGE_KEY = 'lowcon.workspace.v1';
 const VAULT_STORAGE_KEY = 'lowcon.vault.sealed.v1';
 const THEME_PREF_STORAGE_KEY = 'lowcon.theme.pref.v1';
 const TYPOGRAPHY_PREF_STORAGE_KEY = 'lowcon.typography.pref.v1';
+const SYNC_META_STORAGE_KEY = 'lowcon.sync.meta.v1';
 const DEFAULT_BUILTIN_MAX_CONTEXT = 131072;
+
+export interface WorkspaceSyncEnvelope {
+  version: 1;
+  mode: 'unsealed' | 'sealed';
+  updatedAt: number;
+  payload: string;
+}
+
+interface SyncMetaState {
+  lastSyncedAt: number;
+  localUpdatedAt: number;
+  hadStoredWorkspaceOnBoot?: boolean;
+}
+
+function readSyncMeta(): SyncMetaState {
+  try {
+    const raw = globalThis.localStorage?.getItem(SYNC_META_STORAGE_KEY);
+    if (!raw) return { lastSyncedAt: 0, localUpdatedAt: 0 };
+    const parsed = JSON.parse(raw) as Partial<SyncMetaState>;
+    return {
+      lastSyncedAt: typeof parsed.lastSyncedAt === 'number' ? parsed.lastSyncedAt : 0,
+      localUpdatedAt: typeof parsed.localUpdatedAt === 'number' ? parsed.localUpdatedAt : 0,
+      hadStoredWorkspaceOnBoot: parsed.hadStoredWorkspaceOnBoot === true,
+    };
+  } catch {
+    return { lastSyncedAt: 0, localUpdatedAt: 0 };
+  }
+}
+
+function writeSyncMeta(patch: Partial<SyncMetaState>): void {
+  try {
+    const prev = readSyncMeta();
+    globalThis.localStorage?.setItem(
+      SYNC_META_STORAGE_KEY,
+      JSON.stringify({ ...prev, ...patch }),
+    );
+  } catch {
+    // Ignore storage quota errors for non-critical sync metadata
+  }
+}
 
 // In-memory AES-256-GCM key while an encrypted vault is unlocked.
 // Never persisted to disk/localStorage so reloads or crashes always require re-unlocking.
@@ -516,6 +557,71 @@ export function isVaultSealed(): boolean {
   }
 }
 
+function normalizeUnsealedWorkspaceObject(
+  parsed: Partial<PersistedWorkspace>,
+  logger: DiagnosticLogger,
+): { workspace: PersistedWorkspace; prunedCount: number } {
+  if (!parsed || !Array.isArray(parsed.sessions) || parsed.sessions.length === 0) {
+    throw new Error('Stored workspace is missing sessions array.');
+  }
+
+  const defaults = createDefaultWorkspace();
+  const rawModels =
+    Array.isArray(parsed.models) && parsed.models.length > 0 ? parsed.models : defaults.models;
+  const models = upgradeBuiltinModelLimits(rawModels);
+  const activeModelId =
+    typeof parsed.activeModelId === 'string' && models.some((m) => m.id === parsed.activeModelId)
+      ? parsed.activeModelId
+      : models[0].id;
+  const activeSessionId =
+    typeof parsed.activeSessionId === 'string' &&
+    parsed.sessions.some((s) => s.id === parsed.activeSessionId)
+      ? parsed.activeSessionId
+      : parsed.sessions[0].id;
+
+  const mergedTheme: ThemeSettings = {
+    ...createDefaultTheme(),
+    ...(parsed.settings?.theme ?? {}),
+  };
+  saveThemePreference(mergedTheme);
+  saveTypographyPreference({
+    fontFamily: parsed.settings?.fontFamily,
+    fontSize: parsed.settings?.fontSize,
+  });
+
+  const sanitizedSettings = sanitizeLoadedSettings(defaults.settings, parsed.settings, mergedTheme);
+  const pruned = pruneExpiredSessions(
+    parsed.sessions,
+    activeSessionId,
+    sanitizedSettings.chatRetentionPeriod ?? 'forever',
+  );
+  if (pruned.removedCount > 0) {
+    logger.info(
+      'storage',
+      `Pruned ${pruned.removedCount} expired chat session(s) older than ${sanitizedSettings.chatRetentionPeriod}.`,
+    );
+  }
+
+  const loadedWorkspace: PersistedWorkspace = {
+    version: 1,
+    sessions: pruned.sessions,
+    activeSessionId: pruned.activeSessionId,
+    activeAgentSessionId:
+      typeof parsed.activeAgentSessionId === 'string' &&
+      pruned.sessions.some((s) => s.id === parsed.activeAgentSessionId)
+        ? parsed.activeAgentSessionId
+        : undefined,
+    models,
+    activeModelId,
+    memoryNotes: Array.isArray(parsed.memoryNotes) ? parsed.memoryNotes : defaults.memoryNotes,
+    workspaceFiles: Array.isArray(parsed.workspaceFiles) ? parsed.workspaceFiles : [],
+    settings: sanitizedSettings,
+    tokenUsage: sanitizeTokenUsageHistory(parsed.tokenUsage, pruned.sessions),
+  };
+
+  return { workspace: loadedWorkspace, prunedCount: pruned.removedCount };
+}
+
 export function loadUnsealedWorkspace(logger: DiagnosticLogger): {
   workspace: PersistedWorkspace;
   storageWarning?: string;
@@ -524,63 +630,18 @@ export function loadUnsealedWorkspace(logger: DiagnosticLogger): {
     const raw = globalThis.localStorage?.getItem(WORKSPACE_STORAGE_KEY);
     if (!raw) {
       const fresh = createDefaultWorkspace();
-      saveUnsealedWorkspace(fresh, logger);
+      saveThemePreference(fresh.settings.theme);
+      globalThis.localStorage?.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(fresh));
+      writeSyncMeta({ hadStoredWorkspaceOnBoot: false });
       return { workspace: fresh };
     }
     const parsed = JSON.parse(raw) as Partial<PersistedWorkspace>;
-    if (!parsed || !Array.isArray(parsed.sessions) || parsed.sessions.length === 0) {
-      throw new Error('Stored workspace is missing sessions array.');
-    }
-
-    const defaults = createDefaultWorkspace();
-    const rawModels =
-      Array.isArray(parsed.models) && parsed.models.length > 0 ? parsed.models : defaults.models;
-    const models = upgradeBuiltinModelLimits(rawModels);
-    const activeModelId =
-      typeof parsed.activeModelId === 'string' && models.some((m) => m.id === parsed.activeModelId)
-        ? parsed.activeModelId
-        : models[0].id;
-    const activeSessionId =
-      typeof parsed.activeSessionId === 'string' &&
-      parsed.sessions.some((s) => s.id === parsed.activeSessionId)
-        ? parsed.activeSessionId
-        : parsed.sessions[0].id;
-
-    const mergedTheme: ThemeSettings = {
-      ...createDefaultTheme(),
-      ...(parsed.settings?.theme ?? {}),
-    };
-    saveThemePreference(mergedTheme);
-    saveTypographyPreference({
-      fontFamily: parsed.settings?.fontFamily,
-      fontSize: parsed.settings?.fontSize,
-    });
-
-    const sanitizedSettings = sanitizeLoadedSettings(defaults.settings, parsed.settings, mergedTheme);
-    const pruned = pruneExpiredSessions(
-      parsed.sessions,
-      activeSessionId,
-      sanitizedSettings.chatRetentionPeriod ?? 'forever',
+    const { workspace: loadedWorkspace, prunedCount } = normalizeUnsealedWorkspaceObject(
+      parsed,
+      logger,
     );
-    if (pruned.removedCount > 0) {
-      logger.info(
-        'storage',
-        `Pruned ${pruned.removedCount} expired chat session(s) older than ${sanitizedSettings.chatRetentionPeriod}.`,
-      );
-    }
-
-    const loadedWorkspace: PersistedWorkspace = {
-      version: 1,
-      sessions: pruned.sessions,
-      activeSessionId: pruned.activeSessionId,
-      models,
-      activeModelId,
-      memoryNotes: Array.isArray(parsed.memoryNotes) ? parsed.memoryNotes : defaults.memoryNotes,
-      workspaceFiles: Array.isArray(parsed.workspaceFiles) ? parsed.workspaceFiles : [],
-      settings: sanitizedSettings,
-      tokenUsage: sanitizeTokenUsageHistory(parsed.tokenUsage, pruned.sessions),
-    };
-    if (pruned.removedCount > 0) {
+    writeSyncMeta({ hadStoredWorkspaceOnBoot: true });
+    if (prunedCount > 0) {
       saveUnsealedWorkspace(loadedWorkspace, logger);
     }
     return { workspace: loadedWorkspace };
@@ -600,12 +661,318 @@ export function saveUnsealedWorkspace(
 ): { ok: true } | { ok: false; error: string } {
   try {
     saveThemePreference(workspace.settings.theme);
-    globalThis.localStorage?.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(workspace));
+    const serialized = JSON.stringify(workspace);
+    globalThis.localStorage?.setItem(WORKSPACE_STORAGE_KEY, serialized);
+    writeSyncMeta({ localUpdatedAt: Date.now() });
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.error('storage', `Failed to persist workspace: ${msg}`);
     return { ok: false, error: `Failed to save workspace locally: ${msg}` };
+  }
+}
+
+function getWorkspaceLatestActivityTimestamp(ws: PersistedWorkspace): number {
+  let maxTs = 0;
+  for (const s of ws.sessions ?? []) {
+    maxTs = Math.max(maxTs, s.updatedAt || 0, s.createdAt || 0);
+  }
+  for (const n of ws.memoryNotes ?? []) {
+    maxTs = Math.max(maxTs, n.updatedAt || 0, n.createdAt || 0);
+  }
+  for (const f of ws.workspaceFiles ?? []) {
+    maxTs = Math.max(maxTs, f.updatedAt || 0, f.createdAt || 0);
+  }
+  return maxTs;
+}
+
+function isStarterDefaultNote(note: MemoryNote): boolean {
+  return (
+    note.id === 'mem_budget_invariant' ||
+    note.id === 'mem_loopback_rule' ||
+    note.id === 'mem_gguf_tip'
+  );
+}
+
+export function isUntouchedStarterWorkspace(ws: PersistedWorkspace): boolean {
+  const sessions = ws.sessions ?? [];
+  const hasRealSession = sessions.some((s) => s.messages.length > 0 || Boolean(s.taskGoal?.trim()));
+  const notes = ws.memoryNotes ?? [];
+  const hasUserNote = notes.some((n) => !isStarterDefaultNote(n));
+  return !hasRealSession && !hasUserNote && (ws.workspaceFiles?.length ?? 0) === 0;
+}
+
+/**
+ * Deterministically merges two unsealed workspaces (e.g. from the `.bat` browser origin
+ * and the packaged `.exe` Electron origin) so memory notes, sessions, workspace files,
+ * and model customizations from both environments are preserved without duplicates.
+ */
+export function mergeWorkspacesForSync(
+  primary: PersistedWorkspace,
+  secondary: PersistedWorkspace,
+): PersistedWorkspace {
+  const primaryTs = getWorkspaceLatestActivityTimestamp(primary);
+  const secondaryTs = getWorkspaceLatestActivityTimestamp(secondary);
+  const newer = secondaryTs > primaryTs ? secondary : primary;
+  const older = secondaryTs > primaryTs ? primary : secondary;
+
+  // Merge Memory Notes (by id, plus exact content+title dedupe)
+  const noteById = new Map<string, MemoryNote>();
+  const secondaryNotes = secondary.memoryNotes ?? [];
+  const primaryNotes = primary.memoryNotes ?? [];
+  for (const note of [...(older.memoryNotes ?? []), ...(newer.memoryNotes ?? [])]) {
+    const existing = noteById.get(note.id);
+    if (!existing) {
+      noteById.set(note.id, note);
+    } else {
+      const exTs = existing.updatedAt || existing.createdAt || 0;
+      const nextTs = note.updatedAt || note.createdAt || 0;
+      noteById.set(note.id, nextTs >= exTs ? note : existing);
+    }
+  }
+  const dedupedNotes: MemoryNote[] = [];
+  const seenNoteSignatures = new Set<string>();
+  const allNotesSorted = [...noteById.values()].sort(
+    (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0),
+  );
+  const hasNonStarterNotes = allNotesSorted.some((n) => !isStarterDefaultNote(n));
+  for (const note of allNotesSorted) {
+    // Drop default seed copies if one side already has customized/user notes and starter duplicates differ only in timestamp
+    if (
+      hasNonStarterNotes &&
+      isStarterDefaultNote(note) &&
+      !primaryNotes.some((n) => n.id === note.id) &&
+      !secondaryNotes.some((n) => n.id === note.id)
+    ) {
+      continue;
+    }
+    const sig = `${note.title.trim().toLowerCase()}::${note.content.trim().toLowerCase()}`;
+    if (seenNoteSignatures.has(sig)) continue;
+    seenNoteSignatures.add(sig);
+    dedupedNotes.push(note);
+  }
+
+  // Merge Sessions (by id, keeping richer / more recent version)
+  const sessionMap = new Map<string, Session>();
+  for (const s of [...(older.sessions ?? []), ...(newer.sessions ?? [])]) {
+    const existing = sessionMap.get(s.id);
+    if (!existing) {
+      sessionMap.set(s.id, s);
+      continue;
+    }
+    const exLen = existing.messages?.length ?? 0;
+    const nextLen = s.messages?.length ?? 0;
+    if (nextLen > exLen || (nextLen === exLen && (s.updatedAt || 0) >= (existing.updatedAt || 0))) {
+      sessionMap.set(s.id, s);
+    }
+  }
+  const allSessions = [...sessionMap.values()];
+  const hasNonEmptySessions = allSessions.some((s) => s.messages.length > 0);
+  const filteredSessions = (
+    hasNonEmptySessions
+      ? allSessions.filter(
+          (s) => s.messages.length > 0 || s.id === newer.activeSessionId || s.id === newer.activeAgentSessionId,
+        )
+      : allSessions
+  ).sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+
+  const finalSessions =
+    filteredSessions.length > 0 ? filteredSessions : (newer.sessions ?? []);
+
+  // Merge Workspace Files by id (preferring newer updatedAt)
+  const fileMap = new Map<string, NonNullable<PersistedWorkspace['workspaceFiles']>[number]>();
+  for (const wf of [...(older.workspaceFiles ?? []), ...(newer.workspaceFiles ?? [])]) {
+    const existing = fileMap.get(wf.id);
+    if (!existing || (wf.updatedAt || 0) >= (existing.updatedAt || 0)) {
+      fileMap.set(wf.id, wf);
+    }
+  }
+
+  // Merge Model Profiles by id
+  const modelMap = new Map<string, ModelProfile>();
+  for (const m of [...(older.models ?? []), ...(newer.models ?? [])]) {
+    modelMap.set(m.id, m);
+  }
+  const mergedModels = [...modelMap.values()];
+
+  const mergedPinned = sanitizePinnedModels([
+    ...(older.settings.pinnedModels ?? []),
+    ...(newer.settings.pinnedModels ?? []),
+  ]);
+  const mergedConnected = Array.from(
+    new Set([
+      ...(older.settings.connectedLmModels ?? []),
+      ...(newer.settings.connectedLmModels ?? []),
+    ]),
+  );
+
+  const mergedSettings: AppSettings = {
+    ...older.settings,
+    ...newer.settings,
+    pinnedModels: mergedPinned,
+    connectedLmModels: mergedConnected,
+    modelDisplayAliases: {
+      ...(older.settings.modelDisplayAliases ?? {}),
+      ...(newer.settings.modelDisplayAliases ?? {}),
+    },
+    modelIconOverrides: {
+      ...(older.settings.modelIconOverrides ?? {}),
+      ...(newer.settings.modelIconOverrides ?? {}),
+    },
+  };
+
+  const activeSessionId = finalSessions.some((s) => s.id === newer.activeSessionId)
+    ? newer.activeSessionId
+    : finalSessions[0].id;
+  const activeAgentSessionId =
+    newer.activeAgentSessionId && finalSessions.some((s) => s.id === newer.activeAgentSessionId)
+      ? newer.activeAgentSessionId
+      : finalSessions.find((s) => s.kind === 'agent')?.id;
+
+  return {
+    version: 1,
+    sessions: finalSessions,
+    activeSessionId,
+    activeAgentSessionId,
+    models: mergedModels.length > 0 ? mergedModels : newer.models,
+    activeModelId: mergedModels.some((m) => m.id === newer.activeModelId)
+      ? newer.activeModelId
+      : mergedModels[0].id,
+    memoryNotes: dedupedNotes,
+    workspaceFiles: [...fileMap.values()],
+    settings: mergedSettings,
+    tokenUsage: sanitizeTokenUsageHistory(
+      (newer.tokenUsage?.totalLifetimeTokens ?? 0) >= (older.tokenUsage?.totalLifetimeTokens ?? 0)
+        ? newer.tokenUsage
+        : older.tokenUsage,
+      finalSessions,
+    ),
+  };
+}
+
+export async function pushWorkspaceSyncEnvelope(
+  envelope: WorkspaceSyncEnvelope,
+  options?: { keepalive?: boolean },
+): Promise<void> {
+  if (typeof fetch !== 'function' || typeof window === 'undefined') return;
+  try {
+    const resp = await fetch('/api/workspace/sync', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(envelope),
+      keepalive: Boolean(options?.keepalive),
+    });
+    if (resp.ok) {
+      writeSyncMeta({ lastSyncedAt: envelope.updatedAt });
+    }
+  } catch {
+    // Running standalone in headless test or backend offline — localStorage copy stays intact
+  }
+}
+
+/**
+ * Pulls canonical disk sync state (shared across `.bat` web server and Electron `.exe`)
+ * and merges or seeds unsealed workspace + memory notes transparently.
+ */
+export async function syncWorkspaceWithServer(
+  currentWorkspace: PersistedWorkspace,
+  logger: DiagnosticLogger,
+): Promise<{ workspace: PersistedWorkspace; changed: boolean } | { vaultSealedFromServer: true }> {
+  if (typeof fetch !== 'function' || typeof window === 'undefined') {
+    return { workspace: currentWorkspace, changed: false };
+  }
+  try {
+    const resp = await fetch('/api/workspace/sync', { cache: 'no-store' });
+    if (!resp.ok) {
+      return { workspace: currentWorkspace, changed: false };
+    }
+    const json = (await resp.json()) as {
+      ok?: boolean;
+      state?: WorkspaceSyncEnvelope | null;
+    };
+    const remote = json?.state;
+    const syncMeta = readSyncMeta();
+    const now = Date.now();
+
+    if (!remote) {
+      const payload = JSON.stringify(currentWorkspace);
+      const ts = Math.max(now, syncMeta.localUpdatedAt || 0);
+      await pushWorkspaceSyncEnvelope({ version: 1, mode: 'unsealed', updatedAt: ts, payload });
+      writeSyncMeta({ hadStoredWorkspaceOnBoot: true, lastSyncedAt: ts, localUpdatedAt: ts });
+      return { workspace: currentWorkspace, changed: false };
+    }
+
+    if (remote.mode === 'sealed') {
+      const existingVault = globalThis.localStorage?.getItem(VAULT_STORAGE_KEY);
+      if (!existingVault) {
+        globalThis.localStorage?.setItem(VAULT_STORAGE_KEY, remote.payload);
+        globalThis.localStorage?.removeItem(WORKSPACE_STORAGE_KEY);
+        writeSyncMeta({ lastSyncedAt: remote.updatedAt, hadStoredWorkspaceOnBoot: true });
+        return { vaultSealedFromServer: true };
+      }
+      return { workspace: currentWorkspace, changed: false };
+    }
+
+    const parsedRemote = JSON.parse(remote.payload) as Partial<PersistedWorkspace>;
+    const { workspace: normalizedRemote } = normalizeUnsealedWorkspaceObject(parsedRemote, logger);
+
+    // If local started untouched/empty (e.g. freshly compiled `.exe` or new port), adopt disk copy cleanly
+    if (!syncMeta.hadStoredWorkspaceOnBoot && isUntouchedStarterWorkspace(currentWorkspace)) {
+      saveThemePreference(normalizedRemote.settings.theme);
+      globalThis.localStorage?.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(normalizedRemote));
+      writeSyncMeta({
+        hadStoredWorkspaceOnBoot: true,
+        lastSyncedAt: remote.updatedAt,
+        localUpdatedAt: remote.updatedAt,
+      });
+      return { workspace: normalizedRemote, changed: true };
+    }
+
+    // If previously synced and only remote changed since lastSyncedAt, adopt remote (preserves deletions too)
+    const localDirtySinceSync = syncMeta.localUpdatedAt > syncMeta.lastSyncedAt;
+    if (
+      syncMeta.lastSyncedAt > 0 &&
+      remote.updatedAt > syncMeta.lastSyncedAt &&
+      !localDirtySinceSync
+    ) {
+      saveThemePreference(normalizedRemote.settings.theme);
+      globalThis.localStorage?.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(normalizedRemote));
+      writeSyncMeta({
+        lastSyncedAt: remote.updatedAt,
+        localUpdatedAt: remote.updatedAt,
+      });
+      return { workspace: normalizedRemote, changed: true };
+    }
+
+    // First-time bridge between diverged `.bat` & `.exe` (or concurrent edits): merge both safely
+    if (syncMeta.lastSyncedAt === 0 || remote.updatedAt !== syncMeta.lastSyncedAt) {
+      const merged = mergeWorkspacesForSync(currentWorkspace, normalizedRemote);
+      const serialized = JSON.stringify(merged);
+      const changed = serialized !== JSON.stringify(currentWorkspace);
+      if (changed) {
+        saveThemePreference(merged.settings.theme);
+        globalThis.localStorage?.setItem(WORKSPACE_STORAGE_KEY, serialized);
+      }
+      const nextTs = Math.max(now, remote.updatedAt, syncMeta.localUpdatedAt);
+      if (serialized !== JSON.stringify(normalizedRemote)) {
+        await pushWorkspaceSyncEnvelope({
+          version: 1,
+          mode: 'unsealed',
+          updatedAt: nextTs,
+          payload: serialized,
+        });
+      }
+      writeSyncMeta({
+        hadStoredWorkspaceOnBoot: true,
+        lastSyncedAt: nextTs,
+        localUpdatedAt: nextTs,
+      });
+      return { workspace: merged, changed };
+    }
+
+    return { workspace: currentWorkspace, changed: false };
+  } catch {
+    return { workspace: currentWorkspace, changed: false };
   }
 }
 
@@ -622,7 +989,18 @@ export function persistActiveWorkspace(
   saveThemePreference(workspace.settings.theme);
   const sessionKey = activeVaultSessionKey;
   if (!sessionKey) {
-    return Promise.resolve(saveUnsealedWorkspace(workspace, logger));
+    const res = saveUnsealedWorkspace(workspace, logger);
+    if (res.ok) {
+      const payload =
+        globalThis.localStorage?.getItem(WORKSPACE_STORAGE_KEY) ?? JSON.stringify(workspace);
+      void pushWorkspaceSyncEnvelope({
+        version: 1,
+        mode: 'unsealed',
+        updatedAt: Date.now(),
+        payload,
+      });
+    }
+    return Promise.resolve(res);
   }
 
   const run = async (): Promise<{ ok: true } | { ok: false; error: string }> => {
@@ -631,6 +1009,12 @@ export function persistActiveWorkspace(
       const sealed = await encryptVaultStringWithKey(sessionKey, plaintext);
       globalThis.localStorage?.setItem(VAULT_STORAGE_KEY, sealed);
       globalThis.localStorage?.removeItem(WORKSPACE_STORAGE_KEY);
+      void pushWorkspaceSyncEnvelope({
+        version: 1,
+        mode: 'sealed',
+        updatedAt: Date.now(),
+        payload: sealed,
+      });
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -667,6 +1051,12 @@ export async function sealWorkspaceVault(
     globalThis.localStorage?.setItem(VAULT_STORAGE_KEY, sealed);
     globalThis.localStorage?.removeItem(WORKSPACE_STORAGE_KEY);
     activeVaultSessionKey = null;
+    void pushWorkspaceSyncEnvelope({
+      version: 1,
+      mode: 'sealed',
+      updatedAt: Date.now(),
+      payload: sealed,
+    });
     logger.info('vault', 'Workspace sealed with AES-256-GCM and plaintext storage purged.');
     return { ok: true };
   } catch (err) {
@@ -789,6 +1179,14 @@ export function disableVaultEncryption(
   } catch {
     // Ignore
   }
+  const unsealedPayload =
+    globalThis.localStorage?.getItem(WORKSPACE_STORAGE_KEY) ?? JSON.stringify(updatedWorkspace);
+  void pushWorkspaceSyncEnvelope({
+    version: 1,
+    mode: 'unsealed',
+    updatedAt: Date.now(),
+    payload: unsealedPayload,
+  });
   logger.info('vault', 'Vault encryption disabled by user; switched to unsealed local storage.');
   return { ok: true, workspace: updatedWorkspace };
 }

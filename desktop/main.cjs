@@ -1,9 +1,16 @@
 const { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
-const { startDesktopServer, unloadAllLocalModels } = require('./server.cjs');
 
 const ALLOWED_ELECTRON_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+let desktopServerModule = null;
+function getDesktopServerModule() {
+  if (!desktopServerModule) {
+    desktopServerModule = require('./server.cjs');
+  }
+  return desktopServerModule;
+}
 
 let mainWindow = null;
 let embeddedServer = null;
@@ -122,28 +129,41 @@ async function showErrorPage(win, title, detail, hint) {
 
 async function createMainWindow() {
   const isDev = isDevMode();
-  let appUrl = 'http://127.0.0.1:3000';
-  let startupError = null;
-
-  if (!isDev) {
-    try {
-      const distDir = path.join(__dirname, '..', 'dist');
-      const started = await startDesktopServer(distDir);
-      embeddedServer = started.server;
-      appUrl = started.url;
-    } catch (err) {
-      startupError = err instanceof Error ? err.message : String(err);
-    }
-  }
-
-  const allowedOrigin = new URL(appUrl).origin;
   const iconPath = resolveWindowIcon();
+
+  // Start embedded HTTP server concurrently while BrowserWindow initializes Chromium renderer
+  const serverPromise = isDev
+    ? Promise.resolve({ server: null, url: 'http://127.0.0.1:3000', startupError: null })
+    : (() => {
+        try {
+          const distDir = path.join(__dirname, '..', 'dist');
+          return getDesktopServerModule()
+            .startDesktopServer(distDir)
+            .then((started) => ({
+              server: started.server,
+              url: started.url,
+              startupError: null,
+            }))
+            .catch((err) => ({
+              server: null,
+              url: 'http://127.0.0.1:3000',
+              startupError: err instanceof Error ? err.message : String(err),
+            }));
+        } catch (err) {
+          return Promise.resolve({
+            server: null,
+            url: 'http://127.0.0.1:3000',
+            startupError: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
 
   mainWindow = new BrowserWindow({
     width: 1380,
     height: 880,
     minWidth: 1024,
     minHeight: 680,
+    show: false,
     title: 'LowCon — Local Model Workbench',
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#181C24' : '#E8EBEF',
     autoHideMenuBar: true,
@@ -169,6 +189,12 @@ async function createMainWindow() {
     },
   });
 
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+    }
+  });
+
   if (process.platform === 'win32') {
     if (iconPath) {
       try {
@@ -191,6 +217,12 @@ async function createMainWindow() {
       }
     }
   }
+
+  const { server, url: appUrl, startupError } = await serverPromise;
+  embeddedServer = server;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  const allowedOrigin = new URL(appUrl).origin;
 
   // Block untrusted external navigations inside the desktop window
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -229,6 +261,7 @@ async function createMainWindow() {
       startupError,
       'Build the frontend bundle with "npm run build" before launching the desktop app.',
     );
+    if (!mainWindow.isVisible()) mainWindow.show();
     return;
   }
 
@@ -248,9 +281,15 @@ async function createMainWindow() {
 
   try {
     await mainWindow.loadURL(appUrl);
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show();
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[LowCon Desktop] Failed to load URL:', msg);
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show();
+    }
   }
 }
 
@@ -357,12 +396,18 @@ app.on('before-quit', (event) => {
     closeEmbeddedServer();
     return;
   }
+  const serverMod = desktopServerModule;
+  if (!serverMod || !serverMod.hasTrackedLocalUsage()) {
+    quitUnloadDone = true;
+    closeEmbeddedServer();
+    return;
+  }
   event.preventDefault();
   if (isUnloadingOnQuit) return;
   isUnloadingOnQuit = true;
 
   const timeout = new Promise((resolve) => setTimeout(resolve, 4500));
-  Promise.race([unloadAllLocalModels().catch(() => {}), timeout]).finally(() => {
+  Promise.race([serverMod.unloadAllLocalModels().catch(() => {}), timeout]).finally(() => {
     quitUnloadDone = true;
     closeEmbeddedServer();
     app.quit();

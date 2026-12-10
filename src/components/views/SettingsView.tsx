@@ -35,6 +35,7 @@ import {
   type ModelOrigin,
 } from '../../core/modelNames';
 import { formatNumber, isLocalEndpoint } from '../../core/privacy';
+import { loadFontFamilyStylesheets, preloadAllFontFamilyStylesheets } from '../../core/fontLoader';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
 import {
   CHAT_RETENTION_OPTIONS,
@@ -159,8 +160,8 @@ const SettingSwitch: React.FC<{
     }`}
   >
     <span
-      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-        checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
+      className={`pointer-events-none absolute left-[0.1875rem] inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+        checked ? 'translate-x-4' : 'translate-x-0'
       }`}
     />
   </button>
@@ -301,6 +302,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setActiveCategory(resolveSettingsCategory(requestedCategory.category));
     contentScrollRef.current?.scrollTo({ top: 0 });
   }, [requestedCategory]);
+
+  useEffect(() => {
+    if (activeCategory === 'appearance') {
+      void preloadAllFontFamilyStylesheets();
+    }
+  }, [activeCategory]);
+
+  useEffect(() => {
+    void loadFontFamilyStylesheets(settings.fontFamily);
+  }, [settings.fontFamily]);
 
   const handleSelectCategory = (categoryId: SettingsCategoryId) => {
     setActiveCategory(categoryId);

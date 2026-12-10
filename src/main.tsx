@@ -1,46 +1,22 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import 'katex/dist/katex.min.css';
-import '@fontsource/comfortaa/400.css';
-import '@fontsource/comfortaa/500.css';
-import '@fontsource/comfortaa/600.css';
-import '@fontsource/comfortaa/700.css';
-import '@fontsource/cormorant-garamond/400.css';
-import '@fontsource/cormorant-garamond/400-italic.css';
-import '@fontsource/cormorant-garamond/500.css';
-import '@fontsource/cormorant-garamond/600.css';
-import '@fontsource/cormorant-garamond/700.css';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
 import '@fontsource/inter/700.css';
-import '@fontsource/plus-jakarta-sans/400.css';
-import '@fontsource/plus-jakarta-sans/500.css';
-import '@fontsource/plus-jakarta-sans/600.css';
-import '@fontsource/plus-jakarta-sans/700.css';
-import '@fontsource/dm-sans/400.css';
-import '@fontsource/dm-sans/500.css';
-import '@fontsource/dm-sans/600.css';
-import '@fontsource/dm-sans/700.css';
-import '@fontsource/lora/400.css';
-import '@fontsource/lora/400-italic.css';
-import '@fontsource/lora/500.css';
-import '@fontsource/lora/600.css';
-import '@fontsource/lora/700.css';
-import '@fontsource/merriweather/400.css';
-import '@fontsource/merriweather/400-italic.css';
-import '@fontsource/merriweather/700.css';
 import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/700.css';
 import App from './App';
 import { ErrorBoundary } from './components/layout/ErrorBoundary';
+import { ensureKatexStylesLoaded, loadFontFamilyStylesheets } from './core/fontLoader';
 import { initScrollbarProximity } from './core/scrollbarProximity';
 import { loadSavedThemePreference, loadSavedTypographyPreference } from './core/storage';
 import { applyThemeToDocument } from './core/theme';
 import './index.css';
 
-applyThemeToDocument(loadSavedThemePreference(), loadSavedTypographyPreference());
+const initialTypography = loadSavedTypographyPreference();
+applyThemeToDocument(loadSavedThemePreference(), initialTypography);
 initScrollbarProximity();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
@@ -50,3 +26,15 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     </ErrorBoundary>
   </React.StrictMode>,
 );
+
+// Load optional saved custom font and KaTeX stylesheet asynchronously after initial paint
+void loadFontFamilyStylesheets(initialTypography.fontFamily);
+if (typeof window !== 'undefined') {
+  const scheduleDeferred =
+    typeof window.requestIdleCallback === 'function'
+      ? (cb: () => void) => window.requestIdleCallback(cb, { timeout: 1200 })
+      : (cb: () => void) => window.setTimeout(cb, 50);
+  scheduleDeferred(() => {
+    void ensureKatexStylesLoaded();
+  });
+}

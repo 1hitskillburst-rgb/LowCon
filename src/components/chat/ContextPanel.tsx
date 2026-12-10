@@ -249,10 +249,10 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
           }`}
         >
           <span
-            className={`inline-block h-3.5 w-3.5 transform rounded-full shadow-sm transition-transform ${
+            className={`pointer-events-none absolute left-[0.1875rem] inline-block h-3.5 w-3.5 transform rounded-full shadow-sm transition-transform ${
               memoryRetrievalEnabled
-                ? 'translate-x-[18px] bg-[var(--lc-accent-contrast)]'
-                : 'translate-x-[3px] bg-[var(--lc-surface)]'
+                ? 'translate-x-4 bg-[var(--lc-accent-contrast)]'
+                : 'translate-x-0 bg-[var(--lc-surface)]'
             }`}
           />
         </button>

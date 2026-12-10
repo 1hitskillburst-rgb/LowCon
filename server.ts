@@ -1,9 +1,25 @@
 import express from 'express';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLocalLlmProxyRouter, unloadAllLocalModels } from './server/localLlmProxy.ts';
 import { createProjectToolsRouter } from './server/projectToolsRouter.ts';
+
+const require = createRequire(import.meta.url);
+const workspaceSync = require('./desktop/workspaceSync.cjs') as {
+  readWorkspaceSyncState: () => {
+    version: number;
+    mode: 'unsealed' | 'sealed';
+    updatedAt: number;
+    payload: string;
+  } | null;
+  writeWorkspaceSyncState: (envelope: unknown) => {
+    ok: boolean;
+    state?: unknown;
+    error?: string;
+  };
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 3000);
@@ -18,6 +34,17 @@ export function createApiApp(): express.Express {
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', app: 'LowCon' });
   });
+
+  app.get('/api/workspace/sync', (_req, res) => {
+    res.json({ ok: true, state: workspaceSync.readWorkspaceSyncState() });
+  });
+
+  const handlePutWorkspaceSync = (req: express.Request, res: express.Response) => {
+    const result = workspaceSync.writeWorkspaceSyncState(req.body);
+    res.status(result.ok ? 200 : 400).json(result);
+  };
+  app.put('/api/workspace/sync', handlePutWorkspaceSync);
+  app.post('/api/workspace/sync', handlePutWorkspaceSync);
 
   app.use('/api/local-llm', createLocalLlmProxyRouter());
   app.use('/api/project', createProjectToolsRouter());

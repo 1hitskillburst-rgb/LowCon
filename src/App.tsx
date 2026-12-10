@@ -1,12 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, FolderOpen, X } from 'lucide-react';
 import { ChatView } from './components/chat/ChatView';
-import {
-  FILE_PREVIEW_DEFAULT_WIDTH,
-  FILE_PREVIEW_MAX_WIDTH,
-  FILE_PREVIEW_MIN_WIDTH,
-  FilePreviewPanel,
-} from './components/chat/FilePreviewPanel';
 import { RightSidebarPanel, type RightSidebarTab } from './components/chat/RightSidebarPanel';
 import { LowConLogoMark } from './components/layout/LowConBrand';
 import { SidebarNav } from './components/layout/SidebarNav';
@@ -14,16 +8,37 @@ import {
   LeftSidebarToggleButton,
   RightSidebarToggleButton,
 } from './components/layout/SidebarToggleIcons';
-import { DiffReviewModal } from './components/modals/DiffReviewModal';
-import { PromptInspectorModal } from './components/modals/PromptInspectorModal';
-import { SourcesModal } from './components/modals/SourcesModal';
 import { VaultLockOverlay } from './components/modals/VaultLockOverlay';
 import { WorkspaceOverlayModal } from './components/modals/WorkspaceOverlayModal';
-import { MemoryView, type MemoryFilter } from './components/views/MemoryView';
-import { ModelsView } from './components/views/ModelsView';
-import { ProfileView } from './components/views/ProfileView';
-import { SettingsView } from './components/views/SettingsView';
+import type { MemoryFilter } from './components/views/MemoryView';
 import type { SettingsCategoryId } from './core/settingsCategories';
+
+const FilePreviewPanel = lazy(() =>
+  import('./components/chat/FilePreviewPanel').then((m) => ({ default: m.FilePreviewPanel })),
+);
+const DiffReviewModal = lazy(() =>
+  import('./components/modals/DiffReviewModal').then((m) => ({ default: m.DiffReviewModal })),
+);
+const PromptInspectorModal = lazy(() =>
+  import('./components/modals/PromptInspectorModal').then((m) => ({
+    default: m.PromptInspectorModal,
+  })),
+);
+const SourcesModal = lazy(() =>
+  import('./components/modals/SourcesModal').then((m) => ({ default: m.SourcesModal })),
+);
+const MemoryView = lazy(() =>
+  import('./components/views/MemoryView').then((m) => ({ default: m.MemoryView })),
+);
+const ModelsView = lazy(() =>
+  import('./components/views/ModelsView').then((m) => ({ default: m.ModelsView })),
+);
+const ProfileView = lazy(() =>
+  import('./components/views/ProfileView').then((m) => ({ default: m.ProfileView })),
+);
+const SettingsView = lazy(() =>
+  import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView })),
+);
 import {
   isWorkspaceOverlayTab,
   resolveNavigationTransition,
@@ -88,6 +103,10 @@ import {
 import {
   clampLeftSidebarWidth,
   clampRightSidebarWidth,
+  FILE_PREVIEW_DEFAULT_WIDTH,
+  FILE_PREVIEW_MAX_WIDTH,
+  FILE_PREVIEW_MIN_WIDTH,
+  LEFT_SIDEBAR_MIN,
   loadSidebarLayoutState,
   RIGHT_SIDEBAR_MIN,
   saveSidebarLayoutState,
@@ -103,13 +122,16 @@ import {
   lockActiveVaultNow,
   persistActiveWorkspace,
   pruneExpiredSessions,
+  pushWorkspaceSyncEnvelope,
   resetAndWipeVault,
   resolveOrCreateEmptySession,
   saveThemePreference,
   saveTypographyPreference,
   sealWorkspaceVault,
+  syncWorkspaceWithServer,
   unsealWorkspaceVault,
 } from './core/storage';
+import { loadFontFamilyStylesheets } from './core/fontLoader';
 import { applyThemeToDocument } from './core/theme';
 import { addTokenUsage, createEmptyTokenUsage } from './core/tokenUsage';
 import {
@@ -838,6 +860,27 @@ export const App: React.FC = () => {
     const handleExitUnload = () => {
       if (unloadedForExit) return;
       unloadedForExit = true;
+      if (persistDebounceTimerRef.current) {
+        clearTimeout(persistDebounceTimerRef.current);
+        persistDebounceTimerRef.current = null;
+      }
+      if (!vaultLockedRef.current && !isVaultModeActive()) {
+        try {
+          const payload = JSON.stringify(workspaceRef.current);
+          localStorage.setItem('lowcon.workspace.v1', payload);
+          void pushWorkspaceSyncEnvelope(
+            {
+              version: 1,
+              mode: 'unsealed',
+              updatedAt: Date.now(),
+              payload,
+            },
+            { keepalive: true },
+          );
+        } catch {
+          // Ignore exit storage quota errors
+        }
+      }
       controllerRef.current?.cancelGeneration();
       controllerRef.current?.unloadModel();
 
@@ -866,6 +909,7 @@ export const App: React.FC = () => {
       fontFamily: workspace.settings.fontFamily,
       fontSize: workspace.settings.fontSize,
     };
+    void loadFontFamilyStylesheets(typography.fontFamily);
     applyThemeToDocument(workspace.settings.theme, typography);
     if (!vaultLocked) {
       saveThemePreference(workspace.settings.theme);
@@ -956,19 +1000,67 @@ export const App: React.FC = () => {
     workspace.settings.contextLimitOverride,
   ]);
 
-  // Persist workspace reliably on every state change (encrypted directly to ciphertext when vault mode is active)
+  // Persist workspace reliably without thrashing JSON.stringify / storage on every streamed token
+  const persistDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastPersistedAtRef = useRef<number>(Date.now());
+  const vaultLockedRef = useRef(vaultLocked);
+  vaultLockedRef.current = vaultLocked;
+  const generatingSessionIdRef = useRef(generatingSessionId);
+  generatingSessionIdRef.current = generatingSessionId;
+
   useEffect(() => {
     if (vaultLocked) return;
     let cancelled = false;
-    void persistActiveWorkspace(workspace, logger).then((res) => {
-      if (!cancelled && !res.ok) {
-        setBannerError(res.error);
-      }
-    });
+    const isStreaming = generatingSessionId !== null;
+    const elapsedSinceSave = Date.now() - lastPersistedAtRef.current;
+    const delayMs = isStreaming ? (elapsedSinceSave >= 2000 ? 80 : 600) : 120;
+
+    if (persistDebounceTimerRef.current) {
+      clearTimeout(persistDebounceTimerRef.current);
+    }
+    persistDebounceTimerRef.current = setTimeout(() => {
+      persistDebounceTimerRef.current = null;
+      lastPersistedAtRef.current = Date.now();
+      void persistActiveWorkspace(workspaceRef.current, logger).then((res) => {
+        if (!cancelled && !res.ok) {
+          setBannerError(res.error);
+        }
+      });
+    }, delayMs);
+
     return () => {
       cancelled = true;
     };
-  }, [workspace, vaultLocked, logger]);
+  }, [workspace, vaultLocked, generatingSessionId, logger]);
+
+  // Sync shared disk workspace (shared across `.bat` web server and compiled `.exe`) on boot & window focus
+  useEffect(() => {
+    if (vaultLocked) return;
+    let active = true;
+    const runSync = async () => {
+      if (vaultLockedRef.current || generatingSessionIdRef.current) return;
+      const res = await syncWorkspaceWithServer(workspaceRef.current, logger);
+      if (!active) return;
+      if ('vaultSealedFromServer' in res && res.vaultSealedFromServer) {
+        setVaultLocked(true);
+        setVaultModeActive(false);
+        return;
+      }
+      if ('changed' in res && res.changed) {
+        setWorkspace(res.workspace);
+      }
+    };
+    void runSync();
+
+    const onWindowFocus = () => {
+      void runSync();
+    };
+    window.addEventListener('focus', onWindowFocus);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [vaultLocked, logger]);
 
   // Periodically prune expired chats when a timed retention policy is active
   useEffect(() => {
@@ -7324,6 +7416,33 @@ export const App: React.FC = () => {
 
   const compactLeftWidth = Math.min(sidebarLayout.leftWidth, Math.max(220, viewportWidth - 56));
   const compactRightWidth = Math.min(sidebarLayout.rightWidth, Math.max(260, viewportWidth - 40));
+  const hasChatCenter = currentTab === 'chat' || currentTab === 'agent';
+  const desktopRightShown = hasChatCenter && !previewFile && effectiveRightOpen;
+  const minDesktopCenterWidth = Math.max(320, Math.min(440, Math.floor(viewportWidth * 0.36)));
+  let desktopLeftWidth = Math.min(
+    sidebarLayout.leftWidth,
+    Math.max(LEFT_SIDEBAR_MIN, Math.floor(viewportWidth * 0.42)),
+  );
+  let desktopRightWidth = Math.min(
+    sidebarLayout.rightWidth,
+    Math.max(RIGHT_SIDEBAR_MIN, Math.floor(viewportWidth * 0.58)),
+  );
+  if (!isCompactViewport && effectiveLeftOpen && desktopRightShown) {
+    const maxCombined = Math.max(
+      LEFT_SIDEBAR_MIN + RIGHT_SIDEBAR_MIN,
+      viewportWidth - minDesktopCenterWidth - 28,
+    );
+    if (desktopLeftWidth + desktopRightWidth > maxCombined) {
+      const excess = desktopLeftWidth + desktopRightWidth - maxCombined;
+      const rightSlack = Math.max(0, desktopRightWidth - RIGHT_SIDEBAR_MIN);
+      const takeRight = Math.min(rightSlack, excess);
+      desktopRightWidth -= takeRight;
+      const remainingExcess = excess - takeRight;
+      if (remainingExcess > 0) {
+        desktopLeftWidth = Math.max(LEFT_SIDEBAR_MIN, desktopLeftWidth - remainingExcess);
+      }
+    }
+  }
   const isDesktopEnv = typeof window !== 'undefined' && Boolean(window.lowconDesktop?.isDesktop);
   const desktopPlatform = typeof window !== 'undefined' ? window.lowconDesktop?.platform : undefined;
   const isMacDesktop = isDesktopEnv && desktopPlatform === 'darwin';
@@ -7457,7 +7576,7 @@ export const App: React.FC = () => {
               avatarDataUrl={workspace.settings.userProfile?.avatarDataUrl}
               avatarColor={workspace.settings.userProfile?.avatarColor}
               totalLifetimeTokens={workspace.tokenUsage?.totalLifetimeTokens ?? 0}
-              width={isCompactViewport ? compactLeftWidth : sidebarLayout.leftWidth}
+              width={isCompactViewport ? compactLeftWidth : desktopLeftWidth}
               onResizeWidth={isCompactViewport ? undefined : handleResizeLeftSidebar}
             />
           </div>
@@ -7647,33 +7766,35 @@ export const App: React.FC = () => {
                     Math.max(FILE_PREVIEW_MIN_WIDTH, Math.floor(availableMainWidth * 0.56)),
                   );
                   const previewPanelNode = (
-                    <FilePreviewPanel
-                      file={displayedPreviewFile}
-                      onClose={() => setPreviewFile(null)}
-                      width={isCompactViewport ? undefined : effectiveDesktopPreviewWidth}
-                      onResizeWidth={isCompactViewport ? undefined : handleResizeFilePreview}
-                      fullWidth={isCompactViewport}
-                      latexEnabled={workspace.settings.latexRenderingEnabled ?? true}
-                      isInWorkspaceFiles={
-                        Boolean(matchedWorkspaceFile) ||
-                        workspaceFilenames.has(displayedPreviewFile.filename.toLowerCase())
-                      }
-                      isLockedInWorkspace={matchedWorkspaceFile?.lockedByUser ?? false}
-                      onToggleWorkspaceLock={
-                        matchedWorkspaceFile
-                          ? () =>
-                              handleToggleWorkspaceFileLock(
-                                matchedWorkspaceFile.id,
-                                !matchedWorkspaceFile.lockedByUser,
-                              )
-                          : undefined
-                      }
-                      onSaveToWorkspaceFiles={
-                        !matchedWorkspaceFile
-                          ? () => handleSaveArtifactToWorkspaceFiles(displayedPreviewFile)
-                          : undefined
-                      }
-                    />
+                    <Suspense fallback={null}>
+                      <FilePreviewPanel
+                        file={displayedPreviewFile}
+                        onClose={() => setPreviewFile(null)}
+                        width={isCompactViewport ? undefined : effectiveDesktopPreviewWidth}
+                        onResizeWidth={isCompactViewport ? undefined : handleResizeFilePreview}
+                        fullWidth={isCompactViewport}
+                        latexEnabled={workspace.settings.latexRenderingEnabled ?? true}
+                        isInWorkspaceFiles={
+                          Boolean(matchedWorkspaceFile) ||
+                          workspaceFilenames.has(displayedPreviewFile.filename.toLowerCase())
+                        }
+                        isLockedInWorkspace={matchedWorkspaceFile?.lockedByUser ?? false}
+                        onToggleWorkspaceLock={
+                          matchedWorkspaceFile
+                            ? () =>
+                                handleToggleWorkspaceFileLock(
+                                  matchedWorkspaceFile.id,
+                                  !matchedWorkspaceFile.lockedByUser,
+                                )
+                            : undefined
+                        }
+                        onSaveToWorkspaceFiles={
+                          !matchedWorkspaceFile
+                            ? () => handleSaveArtifactToWorkspaceFiles(displayedPreviewFile)
+                            : undefined
+                        }
+                      />
+                    </Suspense>
                   );
                   return isCompactViewport ? (
                     <div className="fixed inset-0 z-40 flex bg-[var(--lc-bg)]">
@@ -7775,14 +7896,7 @@ export const App: React.FC = () => {
                     }));
                     setActiveOverlay('settings');
                   }}
-                  width={
-                    isCompactViewport
-                      ? compactRightWidth
-                      : Math.min(
-                          sidebarLayout.rightWidth,
-                          Math.max(RIGHT_SIDEBAR_MIN, Math.floor(viewportWidth * 0.68)),
-                        )
-                  }
+                  width={isCompactViewport ? compactRightWidth : desktopRightWidth}
                   onResizeWidth={isCompactViewport ? undefined : handleResizeRightSidebar}
                 />
                 </div>
@@ -7792,6 +7906,7 @@ export const App: React.FC = () => {
 
           {currentTab === 'models' && (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-line)]/80 bg-[var(--lc-bg)] shadow-xs">
+            <Suspense fallback={null}>
             <ModelsView
               hideTopHeader
               models={workspace.models}
@@ -7829,11 +7944,13 @@ export const App: React.FC = () => {
                 logger.info('models', `Removed model profile ${modelId}`);
               }}
             />
+            </Suspense>
             </div>
           )}
 
           {currentTab === 'memory' && (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-line)]/80 bg-[var(--lc-bg)] shadow-xs">
+            <Suspense fallback={null}>
             <MemoryView
               hideTopHeader
               notes={workspace.memoryNotes}
@@ -7857,6 +7974,7 @@ export const App: React.FC = () => {
               onUpdateNote={handleUpdateNote}
               onDeleteNote={handleDeleteNote}
             />
+            </Suspense>
             </div>
           )}
         </main>
@@ -7871,6 +7989,7 @@ export const App: React.FC = () => {
         maxWidthClass="max-w-[1260px]"
         onClose={() => setActiveOverlay(null)}
       >
+        <Suspense fallback={null}>
         <SettingsView
           settings={workspace.settings}
           sessions={workspace.sessions}
@@ -7929,6 +8048,7 @@ export const App: React.FC = () => {
           onDisableVaultEncryption={handleDisableVaultEncryption}
           onClearDiagnostics={() => logger.clear()}
         />
+        </Suspense>
       </WorkspaceOverlayModal>
 
       <WorkspaceOverlayModal
@@ -7938,6 +8058,7 @@ export const App: React.FC = () => {
         maxWidthClass="max-w-[1160px]"
         onClose={() => setActiveOverlay(null)}
       >
+        <Suspense fallback={null}>
         <ProfileView
           profile={
             workspace.settings.userProfile ?? {
@@ -7963,26 +8084,29 @@ export const App: React.FC = () => {
             }));
           }}
         />
+        </Suspense>
       </WorkspaceOverlayModal>
 
       {/* Modals */}
-      <PromptInspectorModal
-        isOpen={showPromptInspector}
-        inspection={activeInspection}
-        onClose={() => setShowPromptInspector(false)}
-      />
+      <Suspense fallback={null}>
+        <PromptInspectorModal
+          isOpen={showPromptInspector}
+          inspection={activeInspection}
+          onClose={() => setShowPromptInspector(false)}
+        />
 
-      <SourcesModal sources={activeSources} onClose={() => setActiveSources(null)} />
+        <SourcesModal sources={activeSources} onClose={() => setActiveSources(null)} />
 
-      <DiffReviewModal
-        isOpen={Boolean(activeDiffReview)}
-        fileChanges={activeDiffReview?.changes ?? []}
-        initialSelectedPath={activeDiffReview?.initialPath}
-        onClose={() => setActiveDiffReview(null)}
-        onOpenProjectFile={(relPath) =>
-          void handleOpenProjectFileByPath(relPath, activeSession?.id)
-        }
-      />
+        <DiffReviewModal
+          isOpen={Boolean(activeDiffReview)}
+          fileChanges={activeDiffReview?.changes ?? []}
+          initialSelectedPath={activeDiffReview?.initialPath}
+          onClose={() => setActiveDiffReview(null)}
+          onOpenProjectFile={(relPath) =>
+            void handleOpenProjectFileByPath(relPath, activeSession?.id)
+          }
+        />
+      </Suspense>
     </div>
   );
 };
