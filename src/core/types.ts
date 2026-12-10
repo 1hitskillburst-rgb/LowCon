@@ -237,6 +237,8 @@ export interface ChatMessage {
   content: string;
   thinkingContent?: string;
   thinkingDurationMs?: number;
+  thinkingStartedAt?: number;
+  isThinkingActive?: boolean;
   tokensPerSecond?: number;
   stopReason?: 'done' | 'max_tokens' | 'stop_sequence' | 'tool_calls';
   aside?: string;
@@ -429,6 +431,7 @@ declare global {
       isDesktop: boolean;
       platform: string;
       pickDirectory?: () => Promise<string | null>;
+      setTitleBarTheme?: (theme: { symbolColor: string; backgroundColor: string }) => Promise<void>;
     };
   }
 }

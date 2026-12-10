@@ -55,6 +55,27 @@ export function formatRelativeTime(timestampMs: number, nowMs = Date.now()): str
 }
 
 /**
+ * Formats an elapsed thinking duration (in milliseconds) into a compact label
+ * showing tenths of a second under 1 minute, minutes + seconds under 1 hour,
+ * and hours + minutes + seconds from 1 hour onward.
+ */
+export function formatThinkingDuration(durationMs: number): string {
+  const safeMs = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0;
+  const totalSeconds = Math.floor(safeMs / 1000);
+  if (totalSeconds < 60) {
+    const tenths = Math.min(599, Math.floor(safeMs / 100));
+    return `${(tenths / 10).toFixed(1)}s`;
+  }
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}h ${minutes}m ${seconds}s`;
+  }
+  return `${minutes}m ${seconds}s`;
+}
+
+/**
  * Unicode-safe diagnostic redactor. Uses regex over UTF-16 code units cleanly
  * instead of mutating original strings with lowercased byte offsets.
  */

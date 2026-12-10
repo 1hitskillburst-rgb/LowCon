@@ -16,7 +16,9 @@ import {
   RIGHT_SIDEBAR_MAX,
   RIGHT_SIDEBAR_MIN,
 } from '../src/core/sidebarLayout.ts';
-import { createDefaultWorkspace } from '../src/core/storage.ts';
+import { formatThinkingDuration } from '../src/core/privacy.ts';
+import { createDefaultWorkspace, resolveOrCreateEmptySession } from '../src/core/storage.ts';
+import { getMessageTotalTokens, getSessionTotalTokens } from '../src/core/tokenUsage.ts';
 
 test('ChatView renders Copy and Retry buttons under user messages', () => {
   const ws = createDefaultWorkspace();
@@ -364,4 +366,509 @@ test('ChatView renders tools only in the dropdown and shows Continue notice when
   assert.ok(html.includes('data-testid="empty-response-notice"'));
   assert.ok(html.includes('data-testid="continue-message-a_cutoff"'));
   assert.ok(!html.includes('Completed: Read src/App.tsx'));
+});
+
+test('formatThinkingDuration formats seconds, minutes, and hours cleanly', () => {
+  assert.equal(formatThinkingDuration(0), '0.0s');
+  assert.equal(formatThinkingDuration(-250), '0.0s');
+  assert.equal(formatThinkingDuration(Number.NaN), '0.0s');
+  assert.equal(formatThinkingDuration(4230), '4.2s');
+  assert.equal(formatThinkingDuration(59999), '59.9s');
+  assert.equal(formatThinkingDuration(60000), '1m 0s');
+  assert.equal(formatThinkingDuration(65400), '1m 5s');
+  assert.equal(formatThinkingDuration(3599999), '59m 59s');
+  assert.equal(formatThinkingDuration(3600000), '1h 0m 0s');
+  assert.equal(formatThinkingDuration(3665000), '1h 1m 5s');
+  assert.equal(formatThinkingDuration(9045000), '2h 30m 45s');
+});
+
+test('ChatView displays live think timer while actively thinking and h/m/s durations', () => {
+  const ws = createDefaultWorkspace();
+  const now = Date.now();
+
+  const renderChatWithMessages = (messages: typeof ws.sessions[0]['messages'], isGenerating: boolean) =>
+    renderToStaticMarkup(
+      React.createElement(ChatView, {
+        session: { ...ws.sessions[0], messages },
+        models: ws.models,
+        activeModelId: ws.activeModelId,
+        onSelectActiveModel: () => {},
+        connectedLmModels: [],
+        selectedLmModel: '',
+        onSelectLmModel: () => {},
+        effortLevel: 'medium',
+        onChangeEffortLevel: () => {},
+        backendLabel: 'Offline Mock',
+        workerStatus: {
+          state: isGenerating ? 'generating' : 'loaded',
+          modelId: ws.models[0].id,
+          modelName: ws.models[0].name,
+          backend: 'mock',
+          contextLimit: 8192,
+          ...(isGenerating ? { sessionId: ws.sessions[0].id } : {}),
+        },
+        composerText: '',
+        onComposerTextChange: () => {},
+        attachedFile: null,
+        onAttachFile: () => {},
+        memoryRetrievalEnabled: true,
+        onToggleMemoryRetrieval: () => {},
+        isGenerating,
+        hoveredSegment: null,
+        onHoverSegment: () => {},
+        onSendMessage: () => {},
+        onStopGeneration: () => {},
+        onNewSession: () => {},
+        onSummarizeSession: () => true,
+        onReviewSummaries: () => {},
+        onOpenSources: () => {},
+        onSaveAsNote: () => {},
+        onOpenFilePreview: () => {},
+      }),
+    );
+
+  // Actively thinking (with minutes elapsed)
+  const activeHtml = renderChatWithMessages(
+    [
+      {
+        id: 'u_live',
+        role: 'user',
+        authorName: 'You',
+        createdAt: now - 70000,
+        content: 'Solve this',
+        sources: [],
+      },
+      {
+        id: 'a_live',
+        role: 'assistant',
+        authorName: 'LowCon',
+        createdAt: now - 69000,
+        content: '',
+        thinkingContent: 'Analyzing step by step...',
+        thinkingStartedAt: now - 65000,
+        isThinkingActive: true,
+        sources: [],
+      },
+    ],
+    true,
+  );
+  assert.ok(activeHtml.includes('data-testid="thinking-toggle-a_live"'));
+  assert.match(activeHtml, /Thinking\.\.\. 1m [56]s/);
+
+  // Actively thinking in multi-round turn even when visible text from earlier round exists
+  const multiRoundActiveHtml = renderChatWithMessages(
+    [
+      {
+        id: 'a_round2',
+        role: 'assistant',
+        authorName: 'LowCon',
+        createdAt: now - 3670000,
+        content: 'Checking files first...',
+        thinkingContent: 'Now verifying edge cases...',
+        thinkingStartedAt: now - 3665000,
+        isThinkingActive: true,
+        sources: [],
+      },
+    ],
+    true,
+  );
+  assert.match(multiRoundActiveHtml, /Thinking\.\.\. 1h 1m [56]s/);
+
+  // Completed thinking showing hours, minutes, seconds
+  const doneHtml = renderChatWithMessages(
+    [
+      {
+        id: 'a_done',
+        role: 'assistant',
+        authorName: 'LowCon',
+        createdAt: now - 5000,
+        content: 'Final answer.',
+        thinkingContent: 'Full reasoning.',
+        thinkingDurationMs: 3665000,
+        isThinkingActive: false,
+        sources: [],
+      },
+    ],
+    false,
+  );
+  assert.ok(doneHtml.includes('Thought for 1h 1m 5s'));
+});
+
+test('ChatView displays total chat tokens next to "by model" on every assistant reply', () => {
+  const ws = createDefaultWorkspace();
+  const makeBudget = (promptTokens: number) => ({
+    totalLimit: 8192,
+    segments: [
+      { key: 'sys' as const, label: 'System', tokens: promptTokens, color: '#000' },
+      { key: 'out' as const, label: 'Output reserve', tokens: 1024, color: '#111', isHeld: true },
+      { key: 'free' as const, label: 'Free', tokens: 8192 - promptTokens - 1024, color: '#222', isFree: true },
+    ],
+  });
+
+  const session = {
+    ...ws.sessions[0],
+    messages: [
+      {
+        id: 'u_1',
+        role: 'user' as const,
+        authorName: 'You',
+        createdAt: 1000,
+        content: 'First question',
+        sources: [],
+      },
+      {
+        id: 'a_1',
+        role: 'assistant' as const,
+        authorName: 'LowCon',
+        createdAt: 2000,
+        modelName: 'Qwen 3',
+        content: 'First reply.',
+        tokenCount: 150,
+        turnBudget: makeBudget(500),
+        sources: [],
+      },
+      {
+        id: 'u_2',
+        role: 'user' as const,
+        authorName: 'You',
+        createdAt: 3000,
+        content: 'Second question',
+        sources: [],
+      },
+      {
+        id: 'a_2',
+        role: 'assistant' as const,
+        authorName: 'LowCon',
+        createdAt: 4000,
+        modelName: 'Qwen 3',
+        content: 'Second reply.',
+        tokenCount: 250,
+        turnBudget: makeBudget(800),
+        sources: [],
+      },
+      {
+        id: 'a_err',
+        role: 'assistant' as const,
+        authorName: 'LowCon',
+        createdAt: 5000,
+        content: 'Failed request',
+        isError: true,
+        tokenCount: 999,
+        sources: [],
+      },
+    ],
+  };
+
+  // Turn 1 = 500 + 150 = 650, Turn 2 = 800 + 250 = 1050, Error message excluded => 1,700 total
+  assert.equal(getMessageTotalTokens(session.messages[1]), 650);
+  assert.equal(getMessageTotalTokens(session.messages[3]), 1050);
+  assert.equal(getMessageTotalTokens(session.messages[4]), 0);
+  assert.equal(getSessionTotalTokens(session), 1700);
+
+  const html = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      session,
+      models: ws.models,
+      activeModelId: ws.activeModelId,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      onChangeEffortLevel: () => {},
+      backendLabel: 'Offline Mock',
+      workerStatus: {
+        state: 'loaded',
+        modelId: ws.models[0].id,
+        modelName: ws.models[0].name,
+        backend: 'mock',
+        contextLimit: 8192,
+      },
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFile: null,
+      onAttachFile: () => {},
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      isGenerating: false,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onNewSession: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+    }),
+  );
+
+  assert.ok(html.includes('data-testid="message-turn-tokens-a_1"'));
+  assert.ok(html.includes('data-testid="message-turn-tokens-a_2"'));
+  assert.ok(html.includes('650 tokens'));
+  assert.ok(html.includes('1,050 tokens'));
+  assert.ok(!html.includes('1,700 tokens'));
+  assert.ok(
+    html.indexOf('data-testid="message-model-attribution-a_1"') <
+      html.indexOf('data-testid="message-turn-tokens-a_1"'),
+  );
+  assert.ok(
+    html.indexOf('data-testid="message-turn-tokens-a_1"') <
+      html.indexOf('Copy', html.indexOf('data-testid="message-turn-tokens-a_1"')),
+  );
+});
+
+test('RightSidebarPanel ContextPanel matches assembled prompt tokens and strictly respects includedMemoryIds', () => {
+  const ws = createDefaultWorkspace();
+  const pinnedInSession = {
+    id: 'mem_in_session',
+    title: 'Active Session Rule',
+    content: 'Use TypeScript strict mode.',
+    sourceReference: 'session-1',
+    sourceMessageIds: [],
+    createdAt: 1000,
+    updatedAt: 1000,
+    isPinned: true,
+    isDisabled: false,
+    userApproved: true,
+    tags: [],
+  };
+  const pinnedOtherSession = {
+    id: 'mem_other_session',
+    sessionId: 'other_session_id',
+    title: 'Other Session Rule',
+    content: 'Should not appear in this prompt.',
+    sourceReference: 'session-other',
+    sourceMessageIds: [],
+    createdAt: 1000,
+    updatedAt: 1000,
+    isPinned: true,
+    isDisabled: false,
+    userApproved: true,
+    tags: [],
+  };
+
+  const assembled = assembleContext(
+    {
+      coreInstruction: 'Helpful assistant.',
+      pinnedFacts: [
+        {
+          id: pinnedInSession.id,
+          title: pinnedInSession.title,
+          content: pinnedInSession.content,
+          sourceReference: pinnedInSession.sourceReference,
+        },
+      ],
+      retrievedMemories: [],
+      summaries: [],
+      conversationTurns: [],
+      currentUserMessage: 'Hello',
+    },
+    {
+      modelContextLimit: 8192,
+      outputReservePct: 20,
+      safetyMarginPct: 5,
+      templateType: 'ChatML',
+    },
+  );
+  assert.equal(assembled.ok, true);
+  if (!assembled.ok) return;
+
+  const html = renderToStaticMarkup(
+    React.createElement(RightSidebarPanel, {
+      activeTab: 'context',
+      onSelectTab: () => {},
+      budget: buildTurnContextBudget(assembled.inspection),
+      onUpdateTaskGoal: () => {},
+      memoryNotes: [pinnedInSession, pinnedOtherSession],
+      includedMemoryIds: assembled.inspection.includedMemoryIds,
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onOpenPromptInspector: () => {},
+      workspaceFiles: ws.workspaceFiles,
+      allowAiFileEdits: true,
+      onUploadWorkspaceFiles: () => {},
+      onToggleWorkspaceFileLock: () => {},
+      onDeleteWorkspaceFile: () => {},
+      onPreviewWorkspaceFile: () => {},
+    }),
+  );
+
+  assert.ok(html.includes('data-testid="context-packed-tokens"'));
+  assert.ok(html.includes(`>${assembled.inspection.totalTokens}<`));
+  assert.ok(html.includes('1 of 2 notes'));
+  assert.ok(html.includes('Active Session Rule'));
+  assert.ok(!html.includes('Other Session Rule'));
+});
+
+test('SidebarNav and ChatView support unified titlebar mode via hideBrandHeader and hideTopHeader', () => {
+  const ws = createDefaultWorkspace();
+  const navHtml = renderToStaticMarkup(
+    React.createElement(SidebarNav, {
+      hideBrandHeader: true,
+      currentTab: 'chat',
+      onSelectTab: () => {},
+      sessions: ws.sessions,
+      activeSessionId: ws.activeSessionId,
+      generatingSessionId: null,
+      onSelectSession: () => {},
+      onNewSession: () => {},
+      onDeleteSession: () => {},
+    }),
+  );
+  assert.ok(navHtml.includes('data-testid="sidebar-new-session-button"'));
+  assert.ok(navHtml.includes('New Conversation'));
+  assert.equal(navHtml.includes('data-testid="sidebar-brand-lockup"'), false);
+
+  const chatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      hideTopHeader: true,
+      session: ws.sessions[0],
+      models: ws.models,
+      activeModelId: ws.activeModelId,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      onChangeEffortLevel: () => {},
+      backendLabel: 'Offline Mock',
+      workerStatus: {
+        state: 'loaded',
+        modelId: ws.models[0].id,
+        modelName: ws.models[0].name,
+        backend: 'mock',
+        contextLimit: 8192,
+      },
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFile: null,
+      onAttachFile: () => {},
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      isGenerating: false,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onNewSession: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+    }),
+  );
+  assert.equal(chatHtml.includes('Workspace /'), false);
+  assert.ok(chatHtml.includes('data-testid="chat-composer-card"'));
+});
+
+test('resolveOrCreateEmptySession prevents duplicate empty sessions and UI removes redundant New/plus buttons', () => {
+  const ws = createDefaultWorkspace();
+  let seq = 0;
+  const nextId = () => `sess_${++seq}`;
+
+  // First call creates an empty chat session when existing sessions are non-empty or creates once
+  const first = resolveOrCreateEmptySession([], 'chat', nextId, 1000);
+  assert.equal(first.created, true);
+  assert.equal(first.sessions.length, 1);
+  assert.equal(first.targetSessionId, 'sess_1');
+
+  // Spamming "+" / New Conversation while an empty session exists reuses it instead of duplicating
+  const second = resolveOrCreateEmptySession(first.sessions, 'chat', nextId, 2000);
+  assert.equal(second.created, false);
+  assert.equal(second.sessions.length, 1);
+  assert.equal(second.targetSessionId, 'sess_1');
+
+  // Empty agent session is independent from empty chat session, and also deduplicated
+  const agentFirst = resolveOrCreateEmptySession(second.sessions, 'agent', nextId, 3000);
+  assert.equal(agentFirst.created, true);
+  assert.equal(agentFirst.sessions.length, 2);
+  const agentSecond = resolveOrCreateEmptySession(agentFirst.sessions, 'agent', nextId, 4000);
+  assert.equal(agentSecond.created, false);
+  assert.equal(agentSecond.sessions.length, 2);
+
+  // Once the empty chat session receives a message, creating a new chat creates a fresh session
+  const populated = agentSecond.sessions.map((s) =>
+    s.id === 'sess_1'
+      ? {
+          ...s,
+          messages: [
+            {
+              id: 'm1',
+              role: 'user' as const,
+              authorName: 'You',
+              createdAt: 5000,
+              content: 'Hello',
+              sources: [],
+            },
+          ],
+        }
+      : s,
+  );
+  const third = resolveOrCreateEmptySession(populated, 'chat', nextId, 6000);
+  assert.equal(third.created, true);
+  assert.equal(third.sessions.length, 3);
+
+  // SidebarNav omits the redundant "+" button in RECENT SESSIONS / AGENT SESSIONS
+  const navHtml = renderToStaticMarkup(
+    React.createElement(SidebarNav, {
+      hideBrandHeader: true,
+      currentTab: 'chat',
+      onSelectTab: () => {},
+      sessions: ws.sessions,
+      activeSessionId: ws.activeSessionId,
+      generatingSessionId: null,
+      onSelectSession: () => {},
+      onNewSession: () => {},
+      onDeleteSession: () => {},
+    }),
+  );
+  assert.equal(navHtml.includes('Start new chat session'), false);
+  assert.equal(navHtml.includes('Start new agent session'), false);
+  assert.ok(navHtml.includes('data-testid="sidebar-new-session-button"'));
+
+  // ChatView omits the redundant "New session" button in the session title header
+  const chatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      hideTopHeader: true,
+      session: ws.sessions[0],
+      models: ws.models,
+      activeModelId: ws.activeModelId,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      onChangeEffortLevel: () => {},
+      backendLabel: 'Offline Mock',
+      workerStatus: {
+        state: 'loaded',
+        modelId: ws.models[0].id,
+        modelName: ws.models[0].name,
+        backend: 'mock',
+        contextLimit: 8192,
+      },
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFile: null,
+      onAttachFile: () => {},
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      isGenerating: false,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+    }),
+  );
+  assert.equal(chatHtml.includes('>New session<'), false);
 });

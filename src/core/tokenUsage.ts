@@ -1,4 +1,4 @@
-import type { Session, TokenUsageHistory } from './types';
+import type { ChatMessage, Session, TokenUsageHistory } from './types';
 
 const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 const MONTH_FULL = [
@@ -64,23 +64,37 @@ export function sanitizeTokenUsageHistory(
   };
 }
 
+/** Returns total tokens (prompt + completion) recorded on a single assistant message. */
+export function getMessageTotalTokens(msg: ChatMessage): number {
+  if (msg.role !== 'assistant' || msg.isError) return 0;
+  const completionTokens =
+    typeof msg.tokenCount === 'number' && Number.isFinite(msg.tokenCount) && msg.tokenCount > 0
+      ? Math.round(msg.tokenCount)
+      : 0;
+  const promptTokens = msg.turnBudget
+    ? msg.turnBudget.segments
+        .filter((s) => !s.isHeld && !s.isFree)
+        .reduce((sum, s) => sum + Math.max(0, s.tokens), 0)
+    : 0;
+  return completionTokens + promptTokens;
+}
+
+/** Returns cumulative total tokens (prompt + completion) across all turns in a chat session. */
+export function getSessionTotalTokens(session: Session): number {
+  let total = 0;
+  for (const msg of session.messages) {
+    total += getMessageTotalTokens(msg);
+  }
+  return total;
+}
+
 export function backfillTokenUsageFromSessions(sessions: Session[]): TokenUsageHistory {
   const dailyTokens: Record<string, number> = {};
   let totalLifetimeTokens = 0;
 
   for (const session of sessions) {
     for (const msg of session.messages) {
-      if (msg.role !== 'assistant' || msg.isError) continue;
-      const completionTokens =
-        typeof msg.tokenCount === 'number' && Number.isFinite(msg.tokenCount) && msg.tokenCount > 0
-          ? Math.round(msg.tokenCount)
-          : 0;
-      const promptTokens = msg.turnBudget
-        ? msg.turnBudget.segments
-            .filter((s) => !s.isHeld && !s.isFree)
-            .reduce((sum, s) => sum + Math.max(0, s.tokens), 0)
-        : 0;
-      const msgTotal = completionTokens + promptTokens;
+      const msgTotal = getMessageTotalTokens(msg);
       if (msgTotal <= 0) continue;
 
       const dateKey = toLocalDateKey(msg.createdAt);

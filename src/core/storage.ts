@@ -33,6 +33,7 @@ import type {
   PersistedWorkspace,
   PromptEffortPrompts,
   Session,
+  SessionKind,
   ThemePresetId,
   ThemeSettings,
 } from './types';
@@ -857,4 +858,47 @@ export function toSessionMarkdownFilename(session: Session): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
   return `${slug || 'lowcon-session'}.md`;
+}
+
+/**
+ * Returns true if a session has no messages and no user-configured task goal.
+ */
+export function isSessionEmpty(session: Session): boolean {
+  return session.messages.length === 0 && !session.taskGoal?.trim();
+}
+
+/**
+ * Reuses an existing empty session of the requested kind when available so
+ * repeatedly triggering "New Conversation" never creates duplicate empty sessions.
+ */
+export function resolveOrCreateEmptySession(
+  sessions: Session[],
+  kind: SessionKind,
+  makeId: () => string = createUuid,
+  now = Date.now(),
+): { sessions: Session[]; targetSessionId: string; created: boolean } {
+  const existingEmpty = sessions.find(
+    (s) => (s.kind ?? 'chat') === kind && isSessionEmpty(s),
+  );
+  if (existingEmpty) {
+    return { sessions, targetSessionId: existingEmpty.id, created: false };
+  }
+  const id = makeId();
+  const newSession: Session = {
+    id,
+    kind,
+    title: kind === 'agent' ? 'New agent task' : 'New local session',
+    subtitle:
+      kind === 'agent'
+        ? 'Coding agent workspace with scoped directory explorer, confirmed writes, and check runner.'
+        : 'Clean context window. History and memory stay strictly on this device.',
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  };
+  return {
+    sessions: [newSession, ...sessions],
+    targetSessionId: id,
+    created: true,
+  };
 }

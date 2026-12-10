@@ -34,6 +34,7 @@ import {
   READ_ATTACHED_CHUNK_TOOL_NAME,
   SAVE_MEMORY_TOOL_NAME,
   SAVE_WORKSPACE_FILE_TOOL_NAME,
+  SEARCH_ATTACHED_FILE_TOOL_NAME,
   SEARCH_MEMORY_TOOL_NAME,
   UPDATE_MEMORY_TOOL_NAME,
 } from './tier1Tools';
@@ -387,6 +388,7 @@ const KNOWN_WORKSPACE_TOOL_NAMES = new Set<string>([
   DELETE_FILE_TOOL_NAME,
   CALCULATE_TOOL_NAME,
   READ_ATTACHED_CHUNK_TOOL_NAME,
+  SEARCH_ATTACHED_FILE_TOOL_NAME,
   SEARCH_MEMORY_TOOL_NAME,
   SAVE_MEMORY_TOOL_NAME,
   UPDATE_MEMORY_TOOL_NAME,
@@ -1187,6 +1189,27 @@ export function generateDeterministicMockReply(
       const previewLines = chunkContent.split('\n').slice(0, 8).join('\n');
       const snippetBlock = previewLines ? `\n\n\`\`\`text\n${previewLines}\n\`\`\`` : '';
       return `Read \`${filename}\` lines ${startLine}–${endLine} of ${totalLines}${hasMore ? ' (more lines remain)' : ''}.${snippetBlock}`;
+    }
+
+    if (lastMsg.name === SEARCH_ATTACHED_FILE_TOOL_NAME) {
+      const query = typeof parsed?.query === 'string' ? parsed.query : '';
+      const totalMatches = typeof parsed?.total_matches === 'number' ? parsed.total_matches : 0;
+      const matches = Array.isArray(parsed?.matches)
+        ? (parsed.matches as Array<Record<string, unknown>>)
+        : [];
+      if (totalMatches === 0 || matches.length === 0) {
+        return `Searched attached/session files for "${query}" and found no matches.`;
+      }
+      const bullets = matches
+        .slice(0, 6)
+        .map((m) => {
+          const fname = typeof m.filename === 'string' ? m.filename : 'file';
+          const lineNum = typeof m.line === 'number' ? m.line : 1;
+          const txt = typeof m.text === 'string' ? m.text : '';
+          return `- \`${fname}:${lineNum}\`: ${txt}`;
+        })
+        .join('\n');
+      return `Found ${totalMatches} match${totalMatches === 1 ? '' : 'es'} for "${query}":\n\n${bullets}`;
     }
 
     if (lastMsg.name === SEARCH_MEMORY_TOOL_NAME) {

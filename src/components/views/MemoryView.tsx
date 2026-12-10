@@ -15,6 +15,7 @@ interface MemoryViewProps {
   requestedFilter?: { filter: MemoryFilter; seq: number } | null;
   leftSidebarOpen?: boolean;
   onToggleLeftSidebar?: () => void;
+  hideTopHeader?: boolean;
   onGenerateSessionSummary: () => void;
   onCreateNote: (input: {
     title: string;
@@ -38,6 +39,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
   requestedFilter,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
+  hideTopHeader = false,
   onGenerateSessionSummary,
   onCreateNote,
   onUpdateNote,
@@ -152,54 +154,65 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     { id: 'summaries', label: `Summaries (${notes.filter((n) => n.isSummary).length})` },
   ];
 
+  const actionButtons = (
+    <div className="flex flex-wrap items-center gap-2">
+      {canSummarizeActiveSession && (
+        <button
+          type="button"
+          onClick={() => {
+            onGenerateSessionSummary();
+            setFilter('summaries');
+          }}
+          className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
+        >
+          <FileText className="h-3.5 w-3.5" />
+          <span>Summarize Active Chat</span>
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => setShowCreateModal(true)}
+        className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--lc-accent)] px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+      >
+        <Plus className="h-3.5 w-3.5" />
+        <span>New Note</span>
+      </button>
+    </div>
+  );
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-bg)] text-[var(--lc-ink)]">
-      {/* Header */}
-      <header className="flex shrink-0 items-center justify-between border-b border-[var(--lc-line)] px-7 py-3">
-        <div className="flex items-center text-[13px]">
-          <span className="text-[var(--lc-mute)]">Workspace /</span>
-          <span className="ml-1 font-semibold text-[var(--lc-ink)]">Memory</span>
-        </div>
+      {/* Header (standalone fallback when not rendered under unified app titlebar) */}
+      {!hideTopHeader && (
+        <header className="flex shrink-0 items-center justify-between border-b border-[var(--lc-line)] px-7 py-3">
+          <div className="flex items-center text-[13px]">
+            <span className="text-[var(--lc-mute)]">Workspace /</span>
+            <span className="ml-1 font-semibold text-[var(--lc-ink)]">Memory</span>
+          </div>
 
-        <div className="flex items-center gap-2">
-          {canSummarizeActiveSession && (
-            <button
-              type="button"
-              onClick={() => {
-                onGenerateSessionSummary();
-                setFilter('summaries');
-              }}
-              className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              <span>Summarize Active Chat</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--lc-accent)] px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>New Note</span>
-          </button>
-          {onToggleLeftSidebar && (
-            <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
-          )}
-        </div>
-      </header>
+          <div className="flex items-center gap-2">
+            {actionButtons}
+            {onToggleLeftSidebar && (
+              <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
+            )}
+          </div>
+        </header>
+      )}
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6">
         <div className="mx-auto max-w-[820px] space-y-5">
-          <div>
-            <h1 className="text-[22px] font-bold tracking-tight text-[var(--lc-ink)]">
-              Local Memory & Pinned Project Rules
-            </h1>
-            <p className="mt-1 text-[13.5px] text-[var(--lc-ink2)]">
-              Pinned rules are injected unconditionally into every prompt regardless of wording.
-              Unpinned notes are retrieved across your entire library using BM25 + recency scoring.
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-[22px] font-bold tracking-tight text-[var(--lc-ink)]">
+                Local Memory & Pinned Project Rules
+              </h1>
+              <p className="mt-1 text-[13.5px] text-[var(--lc-ink2)]">
+                Pinned rules are injected unconditionally into every prompt regardless of wording.
+                Unpinned notes are retrieved across your entire library using BM25 + recency scoring.
+              </p>
+            </div>
+            {hideTopHeader && <div className="shrink-0">{actionButtons}</div>}
           </div>
 
           {/* Search & Filters */}

@@ -7,7 +7,8 @@ const MAX_READ_LINES = 120;
 const HARD_MAX_READ_LINES = 300;
 const MAX_LIST_ENTRIES = 250;
 const MAX_SEARCH_MATCHES = 50;
-const MAX_SEARCH_FILE_BYTES = 512 * 1024;
+const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_SINGLE_FILE_SEARCH_BYTES = 10 * 1024 * 1024;
 const MAX_WRITE_BYTES = 512 * 1024;
 const MAX_CHECK_CAPTURE_BYTES = 128 * 1024;
 const MAX_CHECK_RETURN_CHARS = 3600;
@@ -930,6 +931,8 @@ function searchInProjectFiles({
   subdir = '',
   filePattern = '',
   caseSensitive = false,
+  regex = false,
+  contextLines = 0,
   maxMatches = MAX_SEARCH_MATCHES,
 }) {
   if (typeof query !== 'string' || !query.trim()) {
@@ -941,13 +944,29 @@ function searchInProjectFiles({
   const targetCheck = resolveScopedPath(rootCheck.root, subdir, { allowRootSelf: true });
   if (!targetCheck.ok) return targetCheck;
 
+  let compiledRegex = null;
+  if (regex) {
+    try {
+      compiledRegex = new RegExp(query, caseSensitive ? '' : 'i');
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Invalid search regex: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
   const needle = caseSensitive ? query : query.toLowerCase();
   const limit = Math.max(1, Math.min(100, Math.floor(Number(maxMatches) || MAX_SEARCH_MATCHES)));
+  const ctxLines = Math.max(0, Math.min(5, Math.floor(Number(contextLines) || 0)));
   const matches = [];
   let filesSearched = 0;
+  let skippedLargeFiles = 0;
   let truncated = false;
 
-  const scanFile = (absPath) => {
+  const formatSnippet = (line) => (line.length > 220 ? `${line.slice(0, 217)}...` : line);
+
+  const scanFile = (absPath, byteCap) => {
     if (matches.length >= limit) {
       truncated = true;
       return;
@@ -965,7 +984,11 @@ function searchInProjectFiles({
     } catch {
       return;
     }
-    if (!stat.isFile() || stat.size > MAX_SEARCH_FILE_BYTES) return;
+    if (!stat.isFile()) return;
+    if (stat.size > byteCap) {
+      skippedLargeFiles += 1;
+      return;
+    }
     const rel = normalizeSlashes(path.relative(rootCheck.root, absPath));
     if (!matchesGlobSimple(rel, filePattern)) return;
 
@@ -981,10 +1004,28 @@ function searchInProjectFiles({
     const lines = buf.toString('utf8').split(/\r?\n/);
     for (let idx = 0; idx < lines.length; idx++) {
       const lineText = lines[idx];
-      const hay = caseSensitive ? lineText : lineText.toLowerCase();
-      if (hay.includes(needle)) {
-        const snippet = lineText.length > 220 ? `${lineText.slice(0, 217)}...` : lineText;
-        matches.push({ path: rel, line: idx + 1, text: snippet });
+      const isMatch = compiledRegex
+        ? compiledRegex.test(lineText)
+        : (caseSensitive ? lineText : lineText.toLowerCase()).includes(needle);
+      if (isMatch) {
+        const entry = { path: rel, line: idx + 1, text: formatSnippet(lineText) };
+        if (ctxLines > 0) {
+          const beforeStart = Math.max(0, idx - ctxLines);
+          if (beforeStart < idx) {
+            entry.contextBefore = [];
+            for (let b = beforeStart; b < idx; b++) {
+              entry.contextBefore.push({ line: b + 1, text: formatSnippet(lines[b]) });
+            }
+          }
+          const afterEnd = Math.min(lines.length - 1, idx + ctxLines);
+          if (afterEnd > idx) {
+            entry.contextAfter = [];
+            for (let a = idx + 1; a <= afterEnd; a++) {
+              entry.contextAfter.push({ line: a + 1, text: formatSnippet(lines[a]) });
+            }
+          }
+        }
+        matches.push(entry);
         if (matches.length >= limit) {
           truncated = true;
           return;
@@ -1014,7 +1055,7 @@ function searchInProjectFiles({
       if (item.isDirectory()) {
         walk(absItem);
       } else if (item.isFile()) {
-        scanFile(absItem);
+        scanFile(absItem, MAX_SEARCH_FILE_BYTES);
       }
     }
   };
@@ -1029,7 +1070,7 @@ function searchInProjectFiles({
     };
   }
   if (startStat.isFile()) {
-    scanFile(targetCheck.targetPath);
+    scanFile(targetCheck.targetPath, MAX_SINGLE_FILE_SEARCH_BYTES);
   } else if (startStat.isDirectory()) {
     walk(targetCheck.targetPath);
   }
@@ -1038,6 +1079,7 @@ function searchInProjectFiles({
     ok: true,
     query,
     filesSearched,
+    ...(skippedLargeFiles > 0 ? { skippedLargeFiles } : {}),
     matches,
     truncated,
   };

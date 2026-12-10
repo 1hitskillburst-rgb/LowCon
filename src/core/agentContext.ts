@@ -530,6 +530,7 @@ const COMPACT_TIER1_DESCRIPTIONS: Record<string, string> = {
   edit_file: 'Patch/rename file.',
   delete_file: 'Delete Files-tab file.',
   read_attached_chunk: 'Read lines.',
+  search_attached_file: 'Search keywords in file.',
   list_workspace_files: 'List Files tab.',
   search_memory: 'Search memory.',
   save_memory_note: 'Save memory.',
@@ -573,6 +574,16 @@ export function compactTier1ToolDefinition(def: ToolDefinition): ToolDefinition 
         replacement: { type: 'string' },
       },
       required: ['filename'],
+    };
+  } else if (name === 'search_attached_file') {
+    parameters = {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        filename: { type: 'string' },
+        regex: { type: 'boolean' },
+      },
+      required: ['query'],
     };
   }
 

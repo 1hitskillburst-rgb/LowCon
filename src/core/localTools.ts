@@ -163,7 +163,7 @@ export const SEARCH_IN_FILES_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: SEARCH_IN_FILES_TOOL_NAME,
     description:
-      'Search text across files in the user-selected local project folder. Returns matching relative paths and line numbers.',
+      'Search keywords or regex patterns across files (or a single large file via subdir/path) in the user-selected local project folder. Returns matching relative paths, line numbers, and optional context lines.',
     parameters: {
       type: 'object',
       properties: {
@@ -171,6 +171,8 @@ export const SEARCH_IN_FILES_TOOL_DEFINITION: ToolDefinition = {
         subdir: { type: 'string' },
         file_pattern: { type: 'string' },
         case_sensitive: { type: 'boolean' },
+        regex: { type: 'boolean' },
+        context_lines: { type: 'integer', minimum: 0, maximum: 5 },
         max_matches: { type: 'integer', minimum: 1, maximum: 100 },
       },
       required: ['query'],
@@ -1357,6 +1359,8 @@ export function parseSearchInFilesArgs(rawArgs: string): {
   subdir: string;
   filePattern: string;
   caseSensitive: boolean;
+  regex?: boolean;
+  contextLines?: number;
   maxMatches?: number;
 } {
   const parsed = parseToolArgumentsJson(rawArgs);
@@ -1367,12 +1371,20 @@ export function parseSearchInFilesArgs(rawArgs: string): {
   const subdir = pickFirstString(parsed, ['subdir', 'path', 'dir', 'directory', 'folder']);
   const filePattern = pickFirstString(parsed, ['file_pattern', 'filePattern', 'glob', 'include']);
   const caseSensitive = parsed.case_sensitive === true || parsed.caseSensitive === true;
+  const regex = parsed.regex === true || parsed.use_regex === true || parsed.is_regex === true;
+  const contextLines = parseFiniteInt(
+    parsed.context_lines ?? parsed.contextLines ?? parsed.context,
+  );
   const maxMatches = parseFiniteInt(parsed.max_matches ?? parsed.maxMatches ?? parsed.limit);
   return {
     query,
     subdir,
     filePattern,
     caseSensitive,
+    ...(regex ? { regex: true } : {}),
+    ...(contextLines !== undefined
+      ? { contextLines: Math.max(0, Math.min(5, contextLines)) }
+      : {}),
     ...(maxMatches !== undefined ? { maxMatches } : {}),
   };
 }
@@ -1945,13 +1957,22 @@ export async function searchInProjectFilesApi(params: {
   subdir?: string;
   filePattern?: string;
   caseSensitive?: boolean;
+  regex?: boolean;
+  contextLines?: number;
   maxMatches?: number;
 }) {
   return postJsonApi<{
     ok: boolean;
     query?: string;
     filesSearched?: number;
-    matches?: Array<{ path: string; line: number; text: string }>;
+    skippedLargeFiles?: number;
+    matches?: Array<{
+      path: string;
+      line: number;
+      text: string;
+      contextBefore?: Array<{ line: number; text: string }>;
+      contextAfter?: Array<{ line: number; text: string }>;
+    }>;
     truncated?: boolean;
     error?: string;
   }>('/api/project/search', params);

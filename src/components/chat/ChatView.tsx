@@ -60,8 +60,9 @@ import {
   type ModelOrigin,
 } from '../../core/modelNames';
 import { parseModelParameterCountBillions } from '../../core/agentPolicy';
-import { formatNumber, formatRelativeTime } from '../../core/privacy';
+import { formatNumber, formatRelativeTime, formatThinkingDuration } from '../../core/privacy';
 import { formatSessionAsMarkdown, toSessionMarkdownFilename } from '../../core/storage';
+import { getMessageTotalTokens } from '../../core/tokenUsage';
 import { getTpsColorVar } from '../../core/theme';
 import { shouldIndexAttachedFile } from '../../core/tier1Tools';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
@@ -285,7 +286,8 @@ const AgentPlanCard: React.FC<AgentPlanCardProps> = ({ messageId, steps, isStrea
 interface ThinkingProcessBoxProps {
   messageId: string;
   thinkingContent: string;
-  thinkingLabel: string;
+  thinkingDurationMs?: number;
+  thinkingStartedAt?: number;
   isExpanded: boolean;
   isThinkingActive: boolean;
   isStreaming: boolean;
@@ -296,7 +298,8 @@ interface ThinkingProcessBoxProps {
 const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
   messageId,
   thinkingContent,
-  thinkingLabel,
+  thinkingDurationMs,
+  thinkingStartedAt,
   isExpanded,
   isThinkingActive,
   isStreaming,
@@ -305,6 +308,46 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
+  const fallbackStartRef = useRef<number | null>(null);
+
+  const [liveElapsedMs, setLiveElapsedMs] = useState<number>(() =>
+    isThinkingActive && thinkingStartedAt !== undefined
+      ? Math.max(0, Date.now() - thinkingStartedAt)
+      : 0,
+  );
+
+  useEffect(() => {
+    if (!isThinkingActive) {
+      fallbackStartRef.current = null;
+      return;
+    }
+    if (thinkingStartedAt === undefined && fallbackStartRef.current === null) {
+      fallbackStartRef.current = Date.now();
+    }
+    const readElapsedMs = () => {
+      const startEpoch = thinkingStartedAt ?? fallbackStartRef.current;
+      return startEpoch !== null ? Math.max(0, Date.now() - startEpoch) : 0;
+    };
+    setLiveElapsedMs(readElapsedMs());
+    const interval = window.setInterval(() => {
+      setLiveElapsedMs(readElapsedMs());
+    }, 100);
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [isThinkingActive, thinkingStartedAt]);
+
+  const displayedLiveMs = isThinkingActive
+    ? thinkingStartedAt !== undefined
+      ? Math.max(0, Date.now() - thinkingStartedAt)
+      : liveElapsedMs
+    : 0;
+
+  const thinkingLabel = isThinkingActive
+    ? `Thinking... ${formatThinkingDuration(displayedLiveMs)}`
+    : thinkingDurationMs
+      ? `Thought for ${formatThinkingDuration(thinkingDurationMs)}`
+      : 'Thought process';
 
   useEffect(() => {
     if (!isExpanded) {
@@ -326,7 +369,7 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
   };
 
   return (
-    <div className="rounded-[8px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)]/85">
+    <div className="rounded-[12px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)]/85">
       <button
         type="button"
         aria-expanded={isExpanded}
@@ -345,7 +388,7 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
           ) : (
             <ChevronRight className="h-3.5 w-3.5 shrink-0" />
           )}
-          <span className={isThinkingActive ? 'lowcon-streaming-glow font-semibold' : ''}>
+          <span className={isThinkingActive ? 'lowcon-streaming-glow font-semibold tabular-nums' : 'tabular-nums'}>
             {thinkingLabel}
           </span>
         </span>
@@ -416,7 +459,7 @@ interface ChatViewProps {
   onHoverSegment: (key: ContextSegmentKey | null) => void;
   onSendMessage: () => void;
   onStopGeneration: () => void;
-  onNewSession: () => void;
+  onNewSession?: () => void;
   onSummarizeSession: () => boolean;
   onReviewSummaries: () => void;
   onOpenSources: (sources: string[]) => void;
@@ -440,6 +483,7 @@ interface ChatViewProps {
   hasQueuedRequestAnywhere?: boolean;
   onCancelQueuedRequest?: () => void;
   onSendQueuedNow?: () => void;
+  hideTopHeader?: boolean;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -488,7 +532,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onHoverSegment,
   onSendMessage,
   onStopGeneration,
-  onNewSession,
   onSummarizeSession,
   onReviewSummaries,
   onOpenSources,
@@ -507,6 +550,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   hasQueuedRequestAnywhere = false,
   onCancelQueuedRequest,
   onSendQueuedNow,
+  hideTopHeader = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
@@ -829,40 +873,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-bg)] text-[var(--lc-ink)]">
-      {/* Top Header Bar */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--lc-line)] bg-[var(--lc-bg)] px-4 py-3 sm:gap-3 sm:px-7">
-        <div className="flex items-center gap-2 text-[13px]">
-          <div className="flex items-center">
-            <span className="text-[var(--lc-mute)]">Workspace /</span>
-            <span className="ml-1 font-semibold text-[var(--lc-ink)]">
-              {mode === 'agent' ? 'Agent' : 'Chat'}
-            </span>
-          </div>
-          {mode === 'agent' && (
-            <button
-              type="button"
-              data-testid="agent-header-folder-pill"
-              onClick={onOpenFolderSidebar}
-              title={projectRootDir ? `Opened directory: ${projectRootDir}` : 'Open a project directory'}
-              className="inline-flex items-center gap-1.5 rounded-[5px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-panel-ink)] hover:border-[var(--lc-accent)]/50"
-            >
-              <FolderOpen className="h-3 w-3 text-[var(--lc-accent)]" />
-              <span className="max-w-[200px] truncate">
-                {projectRootDir.trim() ? getBasenameFromPath(projectRootDir) : 'Open folder'}
+      {/* Top Header Bar (standalone fallback when not rendered under unified app titlebar) */}
+      {!hideTopHeader && (
+        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--lc-line)] bg-[var(--lc-bg)] px-4 py-3 sm:gap-3 sm:px-7">
+          <div className="flex items-center gap-2 text-[13px]">
+            <div className="flex items-center">
+              <span className="text-[var(--lc-mute)]">Workspace /</span>
+              <span className="ml-1 font-semibold text-[var(--lc-ink)]">
+                {mode === 'agent' ? 'Agent' : 'Chat'}
               </span>
-            </button>
-          )}
-        </div>
+            </div>
+            {mode === 'agent' && (
+              <button
+                type="button"
+                data-testid="agent-header-folder-pill"
+                onClick={onOpenFolderSidebar}
+                title={projectRootDir ? `Opened directory: ${projectRootDir}` : 'Open a project directory'}
+                className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-panel-ink)] hover:border-[var(--lc-accent)]/50"
+              >
+                <FolderOpen className="h-3 w-3 text-[var(--lc-accent)]" />
+                <span className="max-w-[200px] truncate">
+                  {projectRootDir.trim() ? getBasenameFromPath(projectRootDir) : 'Open folder'}
+                </span>
+              </button>
+            )}
+          </div>
 
-        <div className="flex items-center gap-1.5">
-          {onToggleLeftSidebar && (
-            <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
-          )}
-          {onToggleRightSidebar && (
-            <RightSidebarToggleButton open={rightSidebarOpen} onToggle={onToggleRightSidebar} />
-          )}
-        </div>
-      </header>
+          <div className="flex items-center gap-1.5">
+            {onToggleLeftSidebar && (
+              <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
+            )}
+            {onToggleRightSidebar && (
+              <RightSidebarToggleButton open={rightSidebarOpen} onToggle={onToggleRightSidebar} />
+            )}
+          </div>
+        </header>
+      )}
 
       {/* Scrollable Transcript Column */}
       <div
@@ -903,7 +949,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       URL.revokeObjectURL(url);
                     }}
                     title="Export session transcript as Markdown"
-                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
                   >
                     <Download className="h-3.5 w-3.5" />
                     <span>Export</span>
@@ -916,20 +962,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         setSummaryCreatedNotice(true);
                       }
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <FileText className="h-3.5 w-3.5" />
                     <span>Summarize chat</span>
                   </button>
                 </>
               )}
-              <button
-                type="button"
-                onClick={onNewSession}
-                className="shrink-0 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
-              >
-                New session
-              </button>
             </div>
           </div>
 
@@ -1064,15 +1103,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 const hasThinking = Boolean(msg.thinkingContent?.trim());
                 const hasVisibleContent = msg.content.trim().length > 0;
                 const isThinkingExpanded = Boolean(expandedThinkingIds[msg.id]);
-                const isThinkingActive = isMsgStreaming && hasThinking && !hasVisibleContent;
-                const thinkingLabel = isThinkingActive
-                  ? 'Thinking...'
-                  : msg.thinkingDurationMs
-                    ? `Thought for ${(msg.thinkingDurationMs / 1000).toFixed(1)}s`
-                    : 'Thought process';
+                const isThinkingActive =
+                  isMsgStreaming &&
+                  hasThinking &&
+                  (msg.isThinkingActive !== undefined ? msg.isThinkingActive : !hasVisibleContent);
                 const outputReserveTokens = msg.turnBudget?.segments.find(
                   (s) => s.key === 'out',
                 )?.tokens;
+                const msgTotalTokens = getMessageTotalTokens(msg);
+                const msgPromptTokens = msg.turnBudget ? getPackedTokens(msg.turnBudget) : 0;
+                const msgCompletionTokens = Math.max(0, msgTotalTokens - msgPromptTokens);
                 const msgModelName =
                   msg.modelName?.trim() ||
                   msg.modelInfo?.split(' · ')[0]?.trim() ||
@@ -1258,7 +1298,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           <ThinkingProcessBox
                             messageId={msg.id}
                             thinkingContent={msg.thinkingContent ?? ''}
-                            thinkingLabel={thinkingLabel}
+                            thinkingDurationMs={msg.thinkingDurationMs}
+                            thinkingStartedAt={msg.thinkingStartedAt}
                             isExpanded={isThinkingExpanded}
                             isThinkingActive={isThinkingActive}
                             isStreaming={isMsgStreaming}
@@ -1462,16 +1503,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         {/* Message Action Row */}
                         {hasVisibleContent && !msg.isError && (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            {msgModelName && (
-                              <span
-                                data-testid={`message-model-attribution-${msg.id}`}
-                                className="inline-flex items-center gap-1.5 pr-1 text-[12px] text-[var(--lc-mute)]"
-                              >
-                                <span>by</span>
-                                <ModelOriginIcon origin={msgModelOrigin} size={13} />
-                                <span className="font-medium text-[var(--lc-ink2)]">
-                                  {msgModelName}
-                                </span>
+                            {(msgModelName || msgTotalTokens > 0) && (
+                              <span className="inline-flex flex-wrap items-center gap-1.5 pr-1 text-[12px] text-[var(--lc-mute)]">
+                                {msgModelName && (
+                                  <span
+                                    data-testid={`message-model-attribution-${msg.id}`}
+                                    className="inline-flex items-center gap-1.5"
+                                  >
+                                    <span>by</span>
+                                    <ModelOriginIcon origin={msgModelOrigin} size={13} />
+                                    <span className="font-medium text-[var(--lc-ink2)]">
+                                      {msgModelName}
+                                    </span>
+                                  </span>
+                                )}
+                                {msgTotalTokens > 0 && (
+                                  <span
+                                    data-testid={`message-turn-tokens-${msg.id}`}
+                                    title={
+                                      msgPromptTokens > 0 && msgCompletionTokens > 0
+                                        ? `${formatNumber(msgPromptTokens)} prompt + ${formatNumber(msgCompletionTokens)} output tokens`
+                                        : msgPromptTokens > 0
+                                          ? `${formatNumber(msgPromptTokens)} prompt tokens`
+                                          : `${formatNumber(msgCompletionTokens)} output tokens`
+                                    }
+                                    className="tabular-nums"
+                                  >
+                                    {msgModelName ? '· ' : ''}
+                                    {formatNumber(msgTotalTokens)}{' '}
+                                    {msgTotalTokens === 1 ? 'token' : 'tokens'}
+                                  </span>
+                                )}
                               </span>
                             )}
 
@@ -1655,7 +1717,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           }}
           onDragLeave={() => setIsComposerDragOver(false)}
           onDrop={handleComposerDrop}
-          className={`mx-auto w-full ${widthLayout.innerMax} rounded-[12px] border bg-[var(--lc-surface)] px-4 py-3 text-[var(--lc-surf-ink)] shadow-xs transition-colors focus-within:border-[var(--lc-accent)] ${
+          className={`mx-auto w-full ${widthLayout.innerMax} rounded-[16px] border bg-[var(--lc-surface)] px-4 py-3 text-[var(--lc-surf-ink)] shadow-sm transition-colors focus-within:border-[var(--lc-accent)] ${
             isComposerDragOver ? 'border-[var(--lc-accent)] ring-2 ring-[var(--lc-accent)]/20' : 'border-[var(--lc-surf-line)]'
           }`}
         >
@@ -2178,7 +2240,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     resolvedAttachedFiles.length === 0 &&
                     attachedImages.length === 0
                   }
-                  className="rounded-[8px] bg-[var(--lc-accent)] px-4 py-1.5 text-[13px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="rounded-[10px] bg-[var(--lc-accent)] px-4 py-1.5 text-[13px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Send
                 </button>

@@ -16,6 +16,7 @@ import {
   executeListWorkspaceFilesTool,
   executeReadAttachedChunkTool,
   executeSaveMemoryNoteTool,
+  executeSearchAttachedFileTool,
   executeSearchMemoryTool,
   executeUpdateMemoryNoteTool,
   LIST_WORKSPACE_FILES_TOOL_NAME,
@@ -24,6 +25,7 @@ import {
   READ_ATTACHED_CHUNK_TOOL_NAME,
   SAVE_MEMORY_TOOL_DEFINITION,
   SAVE_MEMORY_TOOL_NAME,
+  SEARCH_ATTACHED_FILE_TOOL_NAME,
   SEARCH_MEMORY_TOOL_DEFINITION,
   SEARCH_MEMORY_TOOL_NAME,
   selectToolsForPromptBudget,
@@ -1557,4 +1559,89 @@ test('update_memory_note, delete_memory_note, and list_workspace_files execute c
   });
   assert.equal(tools16kScoped.some((t) => t.function.name === UPDATE_MEMORY_TOOL_NAME), true);
   assert.equal(tools16kScoped.some((t) => t.function.name === DELETE_MEMORY_TOOL_NAME), true);
+});
+
+test('executeSearchAttachedFileTool searches large attached/session files by keyword and regex with context lines', () => {
+  const bigLines = Array.from({ length: 1200 }, (_, i) => {
+    if (i === 741) return 'const AUTH_TOKEN_TTL_SECONDS = 3600; // critical expiry';
+    if (i === 999) return 'function refreshAuthToken(userId: string) { return AUTH_TOKEN_TTL_SECONDS; }';
+    return `// filler log line ${i + 1}`;
+  });
+  const files = [
+    { name: 'auth_config.ts', content: bigLines.join('\n') },
+    { name: 'notes.md', content: 'Project checklist\nVerify AuthToken flow in auth_config.ts\nDone' },
+  ];
+
+  // Index instructs model about search_attached_file
+  const idx = buildAttachedFileIndex('auth_config.ts', files[0].content);
+  assert.ok(idx.includes(SEARCH_ATTACHED_FILE_TOOL_NAME));
+
+  // Case-insensitive keyword search inside a specific 1200-line file with context lines
+  const res1 = executeSearchAttachedFileTool(
+    JSON.stringify({ filename: 'auth_config.ts', query: 'auth_token_ttl_seconds', context_lines: 1 }),
+    files,
+  );
+  assert.equal(res1.ok, true);
+  if (res1.ok) {
+    assert.equal(res1.filesSearched, 1);
+    assert.equal(res1.totalMatches, 2);
+    assert.equal(res1.matches[0].line, 742);
+    assert.ok(res1.matches[0].text.includes('AUTH_TOKEN_TTL_SECONDS = 3600'));
+    assert.equal(res1.matches[0].contextBefore?.[0]?.line, 741);
+    assert.equal(res1.matches[0].contextAfter?.[0]?.line, 743);
+    assert.equal(res1.matches[1].line, 1000);
+  }
+
+  // Case-sensitive search respects casing
+  const resCase = executeSearchAttachedFileTool(
+    JSON.stringify({ filename: 'auth_config.ts', query: 'auth_token_ttl_seconds', case_sensitive: true }),
+    files,
+  );
+  assert.equal(resCase.ok, true);
+  if (resCase.ok) {
+    assert.equal(resCase.totalMatches, 0);
+  }
+
+  // Omitting filename searches across all attached/session files; supports regex + alias keys
+  const resRegexAll = executeSearchAttachedFileTool(
+    JSON.stringify({ keyword: 'refreshAuthToken|AuthToken', regex: true, context_lines: 0 }),
+    files,
+  );
+  assert.equal(resRegexAll.ok, true);
+  if (resRegexAll.ok) {
+    assert.equal(resRegexAll.filesSearched, 2);
+    assert.equal(resRegexAll.totalMatches, 2);
+    assert.equal(resRegexAll.matches[0].filename, 'auth_config.ts');
+    assert.equal(resRegexAll.matches[1].filename, 'notes.md');
+  }
+
+  // Invalid regex & empty query return clean errors
+  const badRegex = executeSearchAttachedFileTool(
+    JSON.stringify({ query: '[unclosed(', regex: true }),
+    files,
+  );
+  assert.equal(badRegex.ok, false);
+
+  const emptyQ = executeSearchAttachedFileTool(JSON.stringify({ query: '   ' }), files);
+  assert.equal(emptyQ.ok, false);
+
+  // Tool budget selectors expose search_attached_file when readable files exist
+  assert.ok(
+    selectToolsForPromptBudget(2048, { hasAttachments: true, hasGeneratedFiles: false }).some(
+      (t) => t.function.name === SEARCH_ATTACHED_FILE_TOOL_NAME,
+    ),
+  );
+  assert.ok(
+    selectToolsForPromptBudget(4096, { hasAttachments: true, hasGeneratedFiles: false }).some(
+      (t) => t.function.name === SEARCH_ATTACHED_FILE_TOOL_NAME,
+    ),
+  );
+  assert.ok(
+    selectToolsForPromptBudget(4096, {
+      hasAttachments: true,
+      hasGeneratedFiles: false,
+      sessionKind: 'agent',
+      hasScopedProjectFolder: true,
+    }).some((t) => t.function.name === SEARCH_ATTACHED_FILE_TOOL_NAME),
+  );
 });

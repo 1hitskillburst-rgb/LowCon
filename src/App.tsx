@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, FolderOpen, X } from 'lucide-react';
 import { ChatView } from './components/chat/ChatView';
 import {
   FILE_PREVIEW_DEFAULT_WIDTH,
@@ -8,7 +8,12 @@ import {
   FilePreviewPanel,
 } from './components/chat/FilePreviewPanel';
 import { RightSidebarPanel, type RightSidebarTab } from './components/chat/RightSidebarPanel';
+import { LowConLogoMark } from './components/layout/LowConBrand';
 import { SidebarNav } from './components/layout/SidebarNav';
+import {
+  LeftSidebarToggleButton,
+  RightSidebarToggleButton,
+} from './components/layout/SidebarToggleIcons';
 import { DiffReviewModal } from './components/modals/DiffReviewModal';
 import { PromptInspectorModal } from './components/modals/PromptInspectorModal';
 import { SourcesModal } from './components/modals/SourcesModal';
@@ -99,6 +104,7 @@ import {
   persistActiveWorkspace,
   pruneExpiredSessions,
   resetAndWipeVault,
+  resolveOrCreateEmptySession,
   saveThemePreference,
   saveTypographyPreference,
   sealWorkspaceVault,
@@ -120,6 +126,7 @@ import {
   executeReadAttachedChunkTool,
   executeSaveMemoryNoteTool,
   executeSaveWorkspaceFileTool,
+  executeSearchAttachedFileTool,
   executeSearchMemoryTool,
   executeUpdateMemoryNoteTool,
   extractEditTargetFilename,
@@ -130,6 +137,7 @@ import {
   READ_ATTACHED_CHUNK_TOOL_NAME,
   SAVE_MEMORY_TOOL_NAME,
   SAVE_WORKSPACE_FILE_TOOL_NAME,
+  SEARCH_ATTACHED_FILE_TOOL_NAME,
   SEARCH_MEMORY_TOOL_NAME,
   selectToolsForPromptBudget,
   UPDATE_MEMORY_TOOL_NAME,
@@ -444,7 +452,7 @@ function buildLivePreviewInspection(
         sessionId,
         excludePinned: true,
         requireApproved: true,
-        limit: 6,
+        limit: 8,
       })
     : [];
 
@@ -538,15 +546,9 @@ function buildLivePreviewInspection(
       content: n.content,
       sourceReference: n.sourceReference,
     })),
-    taskState:
-      session?.taskGoal || (sessionKind === 'agent' && session?.activePlan?.length)
-        ? {
-            ...(session?.taskGoal ? { goal: session.taskGoal } : {}),
-            ...(sessionKind === 'agent' && session?.activePlan?.length
-              ? { planSteps: session.activePlan }
-              : {}),
-          }
-        : undefined,
+    taskState: session?.taskGoal
+      ? { goal: session.taskGoal }
+      : undefined,
     retrievedMemories: retrievedScored.map((s) => ({
       id: s.note.id,
       title: s.note.title,
@@ -1250,27 +1252,23 @@ export const App: React.FC = () => {
   );
 
   const createSessionForMode = useCallback((kind: SessionKind) => {
-    const now = Date.now();
-    const id = createUuid();
-    const newSession: Session = {
-      id,
-      kind,
-      title: kind === 'agent' ? 'New agent task' : 'New local session',
-      subtitle:
-        kind === 'agent'
-          ? 'Coding agent workspace with scoped directory explorer, confirmed writes, and check runner.'
-          : 'Clean context window. History and memory stay strictly on this device.',
-      createdAt: now,
-      updatedAt: now,
-      messages: [],
-    };
     setLastTurnInspection(null);
     setPreviewFile(null);
-    setWorkspace((prev) => ({
-      ...prev,
-      sessions: [newSession, ...prev.sessions],
-      ...(kind === 'agent' ? { activeAgentSessionId: id } : { activeSessionId: id }),
-    }));
+    setWorkspace((prev) => {
+      const resolved = resolveOrCreateEmptySession(prev.sessions, kind, createUuid);
+      const currentActiveId =
+        kind === 'agent' ? prev.activeAgentSessionId : prev.activeSessionId;
+      if (!resolved.created && currentActiveId === resolved.targetSessionId) {
+        return prev;
+      }
+      return {
+        ...prev,
+        sessions: resolved.sessions,
+        ...(kind === 'agent'
+          ? { activeAgentSessionId: resolved.targetSessionId }
+          : { activeSessionId: resolved.targetSessionId }),
+      };
+    });
     setActiveOverlay(null);
     setCurrentTab(kind);
     if (kind === 'agent') {
@@ -1761,6 +1759,7 @@ export const App: React.FC = () => {
                       modelName: cleanModelName,
                       modelOrigin: resolvedModelOrigin,
                       stopReason: undefined,
+                      isThinkingActive: false,
                       turnBudget,
                     }
                   : m,
@@ -1848,8 +1847,8 @@ export const App: React.FC = () => {
       );
 
       let pendingWordQueue = '';
-      let thinkingStartedAt: number | null = null;
-      let thinkingFinishedAt: number | null = null;
+      let accumulatedThinkingDurationMs = continueTargetMsg?.thinkingDurationMs ?? 0;
+      let activeThinkingStartPerf: number | null = null;
       let streamCompletion: {
         totalTokens: number;
         stopReason: StreamStopReason;
@@ -1914,6 +1913,30 @@ export const App: React.FC = () => {
       }));
     };
 
+    const getTotalThinkingDurationMs = (): number | undefined => {
+      const activeMs =
+        activeThinkingStartPerf !== null
+          ? Math.max(0, performance.now() - activeThinkingStartPerf)
+          : 0;
+      const totalMs = accumulatedThinkingDurationMs + activeMs;
+      if (totalMs <= 0 && activeThinkingStartPerf === null) {
+        return continueTargetMsg?.thinkingDurationMs;
+      }
+      return Math.max(100, totalMs);
+    };
+
+    const pauseThinkingTimer = () => {
+      if (activeThinkingStartPerf === null) return;
+      accumulatedThinkingDurationMs += Math.max(0, performance.now() - activeThinkingStartPerf);
+      activeThinkingStartPerf = null;
+      const pausedDurationMs = Math.max(100, accumulatedThinkingDurationMs);
+      updateAssistantMessage((m) => ({
+        ...m,
+        isThinkingActive: false,
+        thinkingDurationMs: pausedDurationMs,
+      }));
+    };
+
     // KV-cache prefix stability: keep `baseAssemblyCandidates.taskState` frozen during
     // a multi-round turn so the top system message stays byte-identical across rounds;
     // live plan progress is delivered in the trailing tool result's `_working_state` digest.
@@ -1947,10 +1970,8 @@ export const App: React.FC = () => {
       if (finalizedPlan !== activePlanSteps) {
         applyPlanStepsUpdate(finalizedPlan);
       }
-      const thinkingDurationMs =
-        thinkingStartedAt !== null
-          ? Math.max(100, (thinkingFinishedAt ?? performance.now()) - thinkingStartedAt)
-          : undefined;
+      const thinkingDurationMs = getTotalThinkingDurationMs();
+      activeThinkingStartPerf = null;
       updateAssistantMessage((m) => {
         const rawStripped =
           selectedTools.length > 0
@@ -1969,6 +1990,7 @@ export const App: React.FC = () => {
           tokensPerSecond:
             completion.tokensPerSecond > 0 ? completion.tokensPerSecond : m.tokensPerSecond,
           stopReason: completion.stopReason,
+          isThinkingActive: false,
           thinkingDurationMs: thinkingDurationMs ?? m.thinkingDurationMs,
           ...(activePlanSteps.length > 0 ? { planSteps: [...activePlanSteps] } : {}),
           ...(collectedFiles.length > 0 ? { generatedFiles: [...collectedFiles] } : {}),
@@ -2020,8 +2042,14 @@ export const App: React.FC = () => {
         activeDripCleanupRef.current = null;
       }
       setLiveTokensPerSecond(null);
+      const cancelledThinkingDurationMs = getTotalThinkingDurationMs();
+      activeThinkingStartPerf = null;
       updateAssistantMessage((m) => ({
         ...m,
+        isThinkingActive: false,
+        ...(cancelledThinkingDurationMs !== undefined
+          ? { thinkingDurationMs: cancelledThinkingDurationMs }
+          : {}),
         content: m.content
           ? `${m.content}\n\n[Generation stopped by user]`
           : '[Generation stopped by user]',
@@ -2221,8 +2249,11 @@ export const App: React.FC = () => {
           {
             onThinkingToken: (token) => {
               if (dripStopped || guardAborted || !token) return;
-              if (thinkingStartedAt === null) {
-                thinkingStartedAt = performance.now();
+              const enteredThinking = activeThinkingStartPerf === null;
+              let anchoredStartEpoch: number | undefined;
+              if (enteredThinking) {
+                activeThinkingStartPerf = performance.now();
+                anchoredStartEpoch = Date.now() - accumulatedThinkingDurationMs;
               }
               const normalizedToken =
                 stepThinkingText.length === 0 &&
@@ -2236,6 +2267,12 @@ export const App: React.FC = () => {
               updateAssistantMessage((m) => ({
                 ...m,
                 thinkingContent: (m.thinkingContent ?? '') + normalizedToken,
+                ...(enteredThinking
+                  ? {
+                      isThinkingActive: true,
+                      thinkingStartedAt: anchoredStartEpoch,
+                    }
+                  : {}),
               }));
 
               if (
@@ -2253,6 +2290,7 @@ export const App: React.FC = () => {
             },
             onToolCallDetected: (toolName) => {
               if (dripStopped || toolName === UPDATE_PLAN_TOOL_NAME) return;
+              pauseThinkingTimer();
               const label = getToolPendingActivityLabel(toolName);
               const liveEntry: AgentActionEntry = {
                 id: 'live_pending_action',
@@ -2269,8 +2307,8 @@ export const App: React.FC = () => {
             },
             onToken: (token) => {
               if (dripStopped || guardAborted) return;
-              if (thinkingStartedAt !== null && thinkingFinishedAt === null && token.trim()) {
-                thinkingFinishedAt = performance.now();
+              if (activeThinkingStartPerf !== null && token.trim()) {
+                pauseThinkingTimer();
               }
               stepRawText += token;
               if (!overlapResolved && stepOptions?.stripOverlapFromExisting) {
@@ -2290,11 +2328,15 @@ export const App: React.FC = () => {
             },
             onProgress: (progress) => {
               if (dripStopped) return;
-              if (progress.tokensPerSecond > 0) {
-                setLiveTokensPerSecond(progress.tokensPerSecond);
+              const liveTokenCount = cumulativeTokens + progress.totalTokens;
+              if (progress.tokensPerSecond > 0 || liveTokenCount > 0) {
+                if (progress.tokensPerSecond > 0) {
+                  setLiveTokensPerSecond(progress.tokensPerSecond);
+                }
                 updateAssistantMessage((m) => ({
                   ...m,
-                  tokensPerSecond: progress.tokensPerSecond,
+                  ...(progress.tokensPerSecond > 0 ? { tokensPerSecond: progress.tokensPerSecond } : {}),
+                  ...(liveTokenCount > 0 ? { tokenCount: liveTokenCount } : {}),
                 }));
               }
             },
@@ -2416,9 +2458,15 @@ export const App: React.FC = () => {
       if (outcome.status === 'cancelled') {
         stopDrip();
         setLiveTokensPerSecond(null);
+        const cancelledThinkingDurationMs = getTotalThinkingDurationMs();
+        activeThinkingStartPerf = null;
         logger.info('chat', `Generation cancelled (session=${targetSessionId.slice(0, 8)})`);
         updateAssistantMessage((m) => ({
           ...m,
+          isThinkingActive: false,
+          ...(cancelledThinkingDurationMs !== undefined
+            ? { thinkingDurationMs: cancelledThinkingDurationMs }
+            : {}),
           content: m.content
             ? `${m.content}\n\n[Generation stopped by user]`
             : '[Generation stopped by user]',
@@ -2463,9 +2511,15 @@ export const App: React.FC = () => {
         }
         stopDrip();
         setLiveTokensPerSecond(null);
+        const errorThinkingDurationMs = getTotalThinkingDurationMs();
+        activeThinkingStartPerf = null;
         setBannerError(outcome.message);
         updateAssistantMessage((m) => ({
           ...m,
+          isThinkingActive: false,
+          ...(errorThinkingDurationMs !== undefined
+            ? { thinkingDurationMs: errorThinkingDurationMs }
+            : {}),
           content: outcome.message,
           isError: true,
         }));
@@ -2497,9 +2551,15 @@ export const App: React.FC = () => {
         if (!guardAssembly.ok) {
           stopDrip();
           setLiveTokensPerSecond(null);
+          const guardErrThinkingDurationMs = getTotalThinkingDurationMs();
+          activeThinkingStartPerf = null;
           setBannerError(guardAssembly.message);
           updateAssistantMessage((m) => ({
             ...m,
+            isThinkingActive: false,
+            ...(guardErrThinkingDurationMs !== undefined
+              ? { thinkingDurationMs: guardErrThinkingDurationMs }
+              : {}),
             content: guardAssembly.message,
             isError: true,
           }));
@@ -2682,9 +2742,7 @@ export const App: React.FC = () => {
           'chat',
           `Generation complete (session=${targetSessionId.slice(0, 8)}, tokens=${cumulativeTokens}, stop=${outcome.stopReason}, tps=${latestTps})`,
         );
-        if (thinkingStartedAt !== null && thinkingFinishedAt === null) {
-          thinkingFinishedAt = performance.now();
-        }
+        pauseThinkingTimer();
         const completion = {
           totalTokens: cumulativeTokens,
           stopReason: outcome.stopReason,
@@ -2701,6 +2759,7 @@ export const App: React.FC = () => {
       }
 
       // Tool round succeeded — reset continuation step hints for subsequent response
+      pauseThinkingTimer();
       toolRoundsCompleted += 1;
       currentStepOverlapPrefix = undefined;
       currentStepReasoningOverride = undefined;
@@ -3338,7 +3397,10 @@ export const App: React.FC = () => {
             name: tc.function.name,
             content: exec.toolResultJson,
           });
-        } else if (tc.function.name === READ_ATTACHED_CHUNK_TOOL_NAME) {
+        } else if (
+          tc.function.name === READ_ATTACHED_CHUNK_TOOL_NAME ||
+          tc.function.name === SEARCH_ATTACHED_FILE_TOOL_NAME
+        ) {
           const readableByLower = new Map<string, AttachedFileAttachment>();
           for (const att of sessionAttachedFiles) {
             readableByLower.set(att.name.toLowerCase(), att);
@@ -3363,40 +3425,74 @@ export const App: React.FC = () => {
               content: gen.content,
             });
           }
-          const exec = executeReadAttachedChunkTool(
-            tc.function.arguments,
-            Array.from(readableByLower.values()),
-          );
-          if (exec.ok) {
-            hadUnresolvedToolError = false;
-            if (readSig) executedReadSignatures.add(readSig);
-            pushActionEntry({
-              id: `act_${tc.id}`,
-              kind: 'read',
-              verb: 'Analyzed',
-              label: getDisplayBasename(exec.filename),
-              path: exec.filename,
-              lineRange: `#L${exec.startLine}-${exec.endLine}`,
-              ext: getFileExtMeta(exec.filename)?.tag,
-              status: 'ok',
-            });
-            toolActivityLabels.push(
-              `Read ${exec.filename} L${exec.startLine}-${exec.endLine}`,
-            );
-            logger.info(
-              'chat',
-              `Tool read_attached_chunk read L${exec.startLine}-${exec.endLine}/${exec.totalLines}`,
-            );
+          const readableFiles = Array.from(readableByLower.values());
+          let toolJson: string;
+          if (tc.function.name === READ_ATTACHED_CHUNK_TOOL_NAME) {
+            const exec = executeReadAttachedChunkTool(tc.function.arguments, readableFiles);
+            toolJson = exec.toolResultJson;
+            if (exec.ok) {
+              hadUnresolvedToolError = false;
+              if (readSig) executedReadSignatures.add(readSig);
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'read',
+                verb: 'Analyzed',
+                label: getDisplayBasename(exec.filename),
+                path: exec.filename,
+                lineRange: `#L${exec.startLine}-${exec.endLine}`,
+                ext: getFileExtMeta(exec.filename)?.tag,
+                status: 'ok',
+              });
+              toolActivityLabels.push(
+                `Read ${exec.filename} L${exec.startLine}-${exec.endLine}`,
+              );
+              logger.info(
+                'chat',
+                `Tool read_attached_chunk read L${exec.startLine}-${exec.endLine}/${exec.totalLines}`,
+              );
+            } else {
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `read_attached_chunk: ${exec.error}`,
+                status: 'failed',
+              });
+              toolActivityLabels.push(`Failed read_attached_chunk: ${exec.error}`);
+              logger.warn('chat', `Tool read_attached_chunk error: ${exec.error}`);
+            }
           } else {
-            pushActionEntry({
-              id: `act_${tc.id}`,
-              kind: 'error',
-              verb: 'Failed',
-              label: `read_attached_chunk: ${exec.error}`,
-              status: 'failed',
-            });
-            toolActivityLabels.push(`Failed read_attached_chunk: ${exec.error}`);
-            logger.warn('chat', `Tool read_attached_chunk error: ${exec.error}`);
+            const exec = executeSearchAttachedFileTool(tc.function.arguments, readableFiles);
+            toolJson = exec.toolResultJson;
+            if (exec.ok) {
+              hadUnresolvedToolError = false;
+              if (readSig) executedReadSignatures.add(readSig);
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'search',
+                verb: 'Searched',
+                label: `"${safeTruncateChars(exec.query, 36)}" (${exec.totalMatches} ${exec.totalMatches === 1 ? 'match' : 'matches'})`,
+                ...(exec.filename ? { path: exec.filename } : {}),
+                status: 'ok',
+              });
+              toolActivityLabels.push(
+                `Searched ${exec.filename ?? `${exec.filesSearched} file(s)`} (${exec.totalMatches} match${exec.totalMatches === 1 ? '' : 'es'})`,
+              );
+              logger.info(
+                'chat',
+                `Tool search_attached_file matched ${exec.totalMatches} hit(s) across ${exec.filesSearched} file(s)`,
+              );
+            } else {
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'error',
+                verb: 'Failed',
+                label: `search_attached_file: ${exec.error}`,
+                status: 'failed',
+              });
+              toolActivityLabels.push(`Failed search_attached_file: ${exec.error}`);
+              logger.warn('chat', `Tool search_attached_file error: ${exec.error}`);
+            }
           }
           compactCallsForBudget.push(tc);
           inTurnToolTurns.push({
@@ -3404,7 +3500,7 @@ export const App: React.FC = () => {
             role: 'tool',
             toolCallId: tc.id,
             name: tc.function.name,
-            content: exec.toolResultJson,
+            content: toolJson,
           });
         } else if (tc.function.name === SEARCH_MEMORY_TOOL_NAME) {
           const exec = executeSearchMemoryTool(
@@ -4747,6 +4843,8 @@ export const App: React.FC = () => {
                 subdir: parsedSearchArgs.subdir,
                 filePattern: parsedSearchArgs.filePattern,
                 caseSensitive: parsedSearchArgs.caseSensitive,
+                regex: parsedSearchArgs.regex,
+                contextLines: parsedSearchArgs.contextLines,
                 maxMatches: Math.min(requestedMatches, agentProfile.maxSearchMatches),
               });
               toolJson = JSON.stringify(res);
@@ -7221,85 +7319,179 @@ export const App: React.FC = () => {
 
   const compactLeftWidth = Math.min(sidebarLayout.leftWidth, Math.max(220, viewportWidth - 56));
   const compactRightWidth = Math.min(sidebarLayout.rightWidth, Math.max(260, viewportWidth - 40));
+  const isDesktopEnv = typeof window !== 'undefined' && Boolean(window.lowconDesktop?.isDesktop);
+  const desktopPlatform = typeof window !== 'undefined' ? window.lowconDesktop?.platform : undefined;
+  const isMacDesktop = isDesktopEnv && desktopPlatform === 'darwin';
+  const isWinOrLinuxDesktop = isDesktopEnv && desktopPlatform !== 'darwin';
+  const activeFolderPath = workspace.settings.projectTools?.rootDir ?? '';
+  const activeFolderName =
+    activeFolderPath.trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
 
   return (
-    <div className="relative flex h-screen w-screen overflow-hidden bg-[var(--lc-bg)] text-[var(--lc-ink)]">
-      {/* Compact viewport drawer backdrop */}
-      {isCompactViewport && mobileDrawer !== 'none' && (
-        <div
-          aria-hidden="true"
-          onClick={() => setMobileDrawer('none')}
-          className="fixed inset-0 z-30 bg-black/40"
-        />
-      )}
-
-      {/* Left Navigation Sidebar */}
-      {effectiveLeftOpen && (
-        <div
-          className={
-            isCompactViewport
-              ? 'fixed inset-y-0 left-0 z-40 flex h-full shadow-2xl'
-              : 'flex h-full shrink-0'
-          }
-        >
-          <SidebarNav
-            currentTab={currentTab}
-            activeOverlay={activeOverlay}
-            onSelectTab={(tab) => {
-              handleSelectTab(tab);
-              if (isCompactViewport) setMobileDrawer('none');
-            }}
-            sessions={workspace.sessions}
-            activeSessionId={activeSession?.id ?? workspace.activeSessionId}
-            generatingSessionId={generatingSessionId}
-            onSelectSession={(sessionId) => {
-              handleSelectSession(sessionId);
-              if (isCompactViewport) setMobileDrawer('none');
-            }}
-            onNewSession={() => {
-              handleNewSession();
-              if (isCompactViewport) setMobileDrawer('none');
-            }}
-            onRenameSession={handleRenameSession}
-            onDeleteSession={handleDeleteSession}
-            username={workspace.settings.userProfile?.username}
-            avatarDataUrl={workspace.settings.userProfile?.avatarDataUrl}
-            avatarColor={workspace.settings.userProfile?.avatarColor}
-            totalLifetimeTokens={workspace.tokenUsage?.totalLifetimeTokens ?? 0}
-            width={isCompactViewport ? compactLeftWidth : sidebarLayout.leftWidth}
-            onResizeWidth={isCompactViewport ? undefined : handleResizeLeftSidebar}
-          />
-        </div>
-      )}
-
-      {/* Main Content Area + Dismissible System Banner */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {bannerError && (
-          <div
-            role="alert"
-            data-testid="system-error-banner"
-            className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/10 px-6 py-2.5 text-[13px] text-[var(--lc-danger)]"
-          >
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--lc-danger)]" />
-              <span>{bannerError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setBannerError(null)}
-              aria-label="Dismiss error banner"
-              className="rounded p-0.5 text-[var(--lc-danger)] hover:bg-[var(--lc-danger)]/15"
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--lc-side)] text-[var(--lc-ink)]">
+      {/* Unified App Titlebar (merged with native Electron window controls) */}
+      <header
+        data-testid="app-titlebar"
+        className={`lc-titlebar-drag flex h-[40px] shrink-0 items-center justify-between gap-2 bg-[var(--lc-side)] px-3 select-none ${
+          isMacDesktop ? 'pl-[76px]' : ''
+        } ${isWinOrLinuxDesktop ? 'pr-[142px]' : ''}`}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="lc-titlebar-no-drag flex shrink-0 items-center gap-1.5 pr-0.5">
+            <LowConLogoMark size={18} data-testid="titlebar-brand-mark" />
+            <span
+              data-testid="titlebar-brand-wordmark"
+              className="hidden text-[13.5px] font-bold tracking-tight text-[var(--lc-side-ink)] sm:inline"
             >
-              <X className="h-4 w-4" />
-            </button>
+              LowCon
+            </span>
+          </div>
+
+          <div className="lc-titlebar-no-drag flex shrink-0 items-center">
+            <LeftSidebarToggleButton open={effectiveLeftOpen} onToggle={handleToggleLeftSidebar} />
+          </div>
+
+          <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--lc-line)]/85" />
+
+          <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+            <span className="shrink-0 text-[var(--lc-side-mute)]">
+              {currentTab === 'agent'
+                ? 'Agent'
+                : currentTab === 'chat'
+                  ? 'Chat'
+                  : currentTab === 'models'
+                    ? 'Models'
+                    : 'Memory'}
+            </span>
+            <span className="shrink-0 text-[var(--lc-side-mute)]/65">/</span>
+            <span className="truncate font-medium text-[var(--lc-side-ink)]">
+              {(currentTab === 'chat' || currentTab === 'agent') && activeSession
+                ? activeSession.title
+                : currentTab === 'models'
+                  ? 'Local Model Profiles'
+                  : 'Memory & Rules'}
+            </span>
+            {currentTab === 'agent' && (
+              <button
+                type="button"
+                data-testid="agent-header-folder-pill"
+                onClick={() => {
+                  setPreviewFile(null);
+                  setRightSidebarTab('explorer');
+                  if (isCompactViewport) {
+                    setMobileDrawer('right');
+                  } else {
+                    setSidebarLayout((prev) => ({ ...prev, rightOpen: true }));
+                  }
+                }}
+                title={
+                  activeFolderPath
+                    ? `Opened directory: ${activeFolderPath}`
+                    : 'Open a project directory'
+                }
+                className="lc-titlebar-no-drag ml-1 inline-flex shrink-0 items-center gap-1.5 rounded-[7px] border border-[var(--lc-line)]/80 bg-[var(--lc-surface)]/55 px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-side-ink)] hover:border-[var(--lc-accent)]/50 hover:bg-[var(--lc-surface)]"
+              >
+                <FolderOpen className="h-3 w-3 text-[var(--lc-accent)]" />
+                <span className="max-w-[160px] truncate">{activeFolderName || 'Open folder'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="lc-titlebar-no-drag flex shrink-0 items-center gap-1.5">
+          {(currentTab === 'chat' || currentTab === 'agent') && (
+            <RightSidebarToggleButton
+              open={effectiveRightOpen}
+              onToggle={handleToggleRightSidebar}
+            />
+          )}
+        </div>
+      </header>
+
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* Compact viewport drawer backdrop */}
+        {isCompactViewport && mobileDrawer !== 'none' && (
+          <div
+            aria-hidden="true"
+            onClick={() => setMobileDrawer('none')}
+            className="fixed inset-0 z-30 bg-black/40"
+          />
+        )}
+
+        {/* Left Navigation Sidebar */}
+        {effectiveLeftOpen && (
+          <div
+            className={
+              isCompactViewport
+                ? 'fixed inset-y-0 left-0 z-40 flex h-full shadow-2xl'
+                : 'flex h-full shrink-0'
+            }
+          >
+            <SidebarNav
+              hideBrandHeader={!isCompactViewport}
+              currentTab={currentTab}
+              activeOverlay={activeOverlay}
+              onSelectTab={(tab) => {
+                handleSelectTab(tab);
+                if (isCompactViewport) setMobileDrawer('none');
+              }}
+              sessions={workspace.sessions}
+              activeSessionId={activeSession?.id ?? workspace.activeSessionId}
+              generatingSessionId={generatingSessionId}
+              onSelectSession={(sessionId) => {
+                handleSelectSession(sessionId);
+                if (isCompactViewport) setMobileDrawer('none');
+              }}
+              onNewSession={() => {
+                handleNewSession();
+                if (isCompactViewport) setMobileDrawer('none');
+              }}
+              onRenameSession={handleRenameSession}
+              onDeleteSession={handleDeleteSession}
+              username={workspace.settings.userProfile?.username}
+              avatarDataUrl={workspace.settings.userProfile?.avatarDataUrl}
+              avatarColor={workspace.settings.userProfile?.avatarColor}
+              totalLifetimeTokens={workspace.tokenUsage?.totalLifetimeTokens ?? 0}
+              width={isCompactViewport ? compactLeftWidth : sidebarLayout.leftWidth}
+              onResizeWidth={isCompactViewport ? undefined : handleResizeLeftSidebar}
+            />
           </div>
         )}
 
-        <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          {(currentTab === 'chat' || currentTab === 'agent') && activeSession && (
-            <>
-              <ChatView
-                mode={currentTab === 'agent' ? 'agent' : 'chat'}
+        {/* Main Content Area + Dismissible System Banner */}
+        <div
+          className={`flex min-w-0 flex-1 flex-col overflow-hidden pb-2 pr-2 ${
+            effectiveLeftOpen && !isCompactViewport ? 'pl-0.5' : 'pl-2'
+          }`}
+        >
+          {bannerError && (
+            <div
+              role="alert"
+              data-testid="system-error-banner"
+              className="mb-2 flex shrink-0 items-center justify-between gap-3 rounded-[10px] border border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/10 px-4 py-2 text-[13px] text-[var(--lc-danger)]"
+            >
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--lc-danger)]" />
+                <span>{bannerError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBannerError(null)}
+                aria-label="Dismiss error banner"
+                className="rounded p-0.5 text-[var(--lc-danger)] hover:bg-[var(--lc-danger)]/15"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          <main className="flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden">
+            {(currentTab === 'chat' || currentTab === 'agent') && activeSession && (
+              <>
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-line)]/80 bg-[var(--lc-bg)] shadow-xs">
+                  <ChatView
+                    hideTopHeader
+                    mode={currentTab === 'agent' ? 'agent' : 'chat'}
                 projectRootDir={workspace.settings.projectTools?.rootDir ?? ''}
                 onOpenFolderSidebar={() => {
                   setPreviewFile(null);
@@ -7429,6 +7621,7 @@ export const App: React.FC = () => {
                 onCancelQueuedRequest={handleCancelQueuedRequest}
                 onSendQueuedNow={handleSendQueuedNow}
               />
+                </div>
 
               {previewFile &&
               (previewFile.sessionId === activeSession.id || previewFile.workspaceFileId) ? (
@@ -7588,7 +7781,9 @@ export const App: React.FC = () => {
           )}
 
           {currentTab === 'models' && (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-line)]/80 bg-[var(--lc-bg)] shadow-xs">
             <ModelsView
+              hideTopHeader
               models={workspace.models}
               activeModelId={workspace.activeModelId}
               workerStatus={workerStatus}
@@ -7624,10 +7819,13 @@ export const App: React.FC = () => {
                 logger.info('models', `Removed model profile ${modelId}`);
               }}
             />
+            </div>
           )}
 
           {currentTab === 'memory' && (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-line)]/80 bg-[var(--lc-bg)] shadow-xs">
             <MemoryView
+              hideTopHeader
               notes={workspace.memoryNotes}
               includedMemoryIds={activeInspection.includedMemoryIds}
               activeSessionId={workspace.activeSessionId}
@@ -7649,8 +7847,10 @@ export const App: React.FC = () => {
               onUpdateNote={handleUpdateNote}
               onDeleteNote={handleDeleteNote}
             />
+            </div>
           )}
         </main>
+        </div>
       </div>
 
       {/* Floating Curved Overlays (Settings & Profile) */}

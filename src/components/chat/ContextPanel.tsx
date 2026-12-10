@@ -51,7 +51,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
 
   const includedSet = new Set(includedMemoryIds);
   const activeNotesInPrompt = memoryNotes.filter(
-    (n) => !n.isDisabled && (includedSet.has(n.id) || (n.isPinned && !n.isSummary)),
+    (n) => !n.isDisabled && includedSet.has(n.id),
   );
 
   const content = (

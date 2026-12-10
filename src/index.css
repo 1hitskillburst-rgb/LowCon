@@ -80,10 +80,20 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: var(--lc-bg);
+    background-color: var(--lc-side);
     color: var(--lc-ink);
     font-family: var(--lc-font-family, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif);
     font-size: calc(16px * (1 + (var(--lc-font-scale, 1) - 1) * 0.45));
+  }
+
+  .lc-titlebar-drag {
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+
+  .lc-titlebar-no-drag {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
   }
 
   button,

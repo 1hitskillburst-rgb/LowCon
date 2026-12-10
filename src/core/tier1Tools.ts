@@ -29,6 +29,7 @@ export const CALCULATE_TOOL_NAME = 'calculate';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
 export const DELETE_FILE_TOOL_NAME = 'delete_file';
 export const READ_ATTACHED_CHUNK_TOOL_NAME = 'read_attached_chunk';
+export const SEARCH_ATTACHED_FILE_TOOL_NAME = 'search_attached_file';
 export const LIST_WORKSPACE_FILES_TOOL_NAME = 'list_workspace_files';
 export const SEARCH_MEMORY_TOOL_NAME = 'search_memory';
 export const SAVE_MEMORY_TOOL_NAME = 'save_memory_note';
@@ -103,6 +104,31 @@ export type ReadAttachedChunkToolResult =
       hasMore: boolean;
       capped: boolean;
       content: string;
+      toolResultJson: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      toolResultJson: string;
+    };
+
+export interface SearchAttachedFileMatch {
+  filename: string;
+  line: number;
+  text: string;
+  contextBefore?: Array<{ line: number; text: string }>;
+  contextAfter?: Array<{ line: number; text: string }>;
+}
+
+export type SearchAttachedFileToolResult =
+  | {
+      ok: true;
+      query: string;
+      filename?: string;
+      filesSearched: number;
+      totalMatches: number;
+      truncated: boolean;
+      matches: SearchAttachedFileMatch[];
       toolResultJson: string;
     }
   | {
@@ -321,6 +347,28 @@ export const READ_ATTACHED_CHUNK_TOOL_DEFINITION: ToolDefinition = {
   },
 };
 
+export const SEARCH_ATTACHED_FILE_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: SEARCH_ATTACHED_FILE_TOOL_NAME,
+    description:
+      'Search keywords or regex patterns across attached, Files-tab, or generated session files. Returns matching line numbers and context snippets so you can jump straight to relevant lines with read_attached_chunk.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        filename: { type: 'string' },
+        case_sensitive: { type: 'boolean' },
+        regex: { type: 'boolean' },
+        context_lines: { type: 'integer', minimum: 0, maximum: 5 },
+        max_matches: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+};
+
 export const SEARCH_MEMORY_TOOL_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
@@ -462,6 +510,7 @@ export const ALL_FILE_AND_TIER1_TOOLS: ToolDefinition[] = [
 
 export const ALL_WORKSPACE_TOOLS: ToolDefinition[] = [
   ...ALL_FILE_AND_TIER1_TOOLS,
+  SEARCH_ATTACHED_FILE_TOOL_DEFINITION,
   SAVE_WORKSPACE_FILE_TOOL_DEFINITION,
   DELETE_FILE_TOOL_DEFINITION,
 ];
@@ -480,6 +529,7 @@ const TIER1_POLICY_BULLETS: Record<string, string> = {
   [CALCULATE_TOOL_NAME]: `- \`${CALCULATE_TOOL_NAME}\`: Exact scientific math (log/log10/log2/ln/trig/exp/roots/factorial), stats, unit_convert, base_convert, json_validate, regex_test, or date_diff.`,
   [EDIT_FILE_TOOL_NAME]: `- \`${EDIT_FILE_TOOL_NAME}\`: Patch or rename existing session or Files-tab files (pass \`new_filename\` to rename; inspect with \`${READ_ATTACHED_CHUNK_TOOL_NAME}\` first if needed); never echo the full file.`,
   [READ_ATTACHED_CHUNK_TOOL_NAME]: `- \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`: Read attached, Files-tab, or generated session files in <=${MAX_ATTACHED_CHUNK_LINES}-line chunks.`,
+  [SEARCH_ATTACHED_FILE_TOOL_NAME]: `- \`${SEARCH_ATTACHED_FILE_TOOL_NAME}\`: Search keywords or regex across large attached, Files-tab, or generated files before calling \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`.`,
   [SEARCH_MEMORY_TOOL_NAME]: `- \`${SEARCH_MEMORY_TOOL_NAME}\`: Search saved local memory notes.`,
   [SAVE_MEMORY_TOOL_NAME]: `- \`${SAVE_MEMORY_TOOL_NAME}\`: Save durable facts, preferences, or rules.`,
   [UPDATE_MEMORY_TOOL_NAME]: `- \`${UPDATE_MEMORY_TOOL_NAME}\`: Update or pin/unpin an existing memory note by id or match_title.`,
@@ -542,6 +592,7 @@ export function selectToolsForPromptBudget(
   const allowEdits = options.allowAiFileEdits !== false;
   const shouldCompact =
     Boolean(options.useCompactToolSchemas) ||
+    modelContextLimit <= 4096 ||
     (options.sessionKind === 'agent' && modelContextLimit <= 16384);
   const finalize = (list: ToolDefinition[]) => {
     const filtered = allowEdits
@@ -557,12 +608,18 @@ export function selectToolsForPromptBudget(
       return [];
     }
     if (modelContextLimit < 8192) {
-      return finalize(options.hasAttachments ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION] : []);
+      return finalize(
+        options.hasAttachments
+          ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION, SEARCH_ATTACHED_FILE_TOOL_DEFINITION]
+          : [],
+      );
     }
     const includeMemoryTools =
       options.memoryRetrievalEnabled !== false && modelContextLimit > 8192;
     return finalize([
-      ...(options.hasAttachments ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION] : []),
+      ...(options.hasAttachments
+        ? [READ_ATTACHED_CHUNK_TOOL_DEFINITION, SEARCH_ATTACHED_FILE_TOOL_DEFINITION]
+        : []),
       ...(options.hasWorkspaceFiles || options.includeWorkspaceFileTool
         ? [LIST_WORKSPACE_FILES_TOOL_DEFINITION]
         : []),
@@ -578,8 +635,14 @@ export function selectToolsForPromptBudget(
     ]);
   }
 
+  const hasReadable =
+    options.hasAttachments || options.hasGeneratedFiles || Boolean(options.hasWorkspaceFiles);
+
   if (modelContextLimit >= 4096) {
     const base = [...ALL_FILE_AND_TIER1_TOOLS];
+    if (hasReadable) {
+      base.push(SEARCH_ATTACHED_FILE_TOOL_DEFINITION);
+    }
     if (options.includeWorkspaceFileTool) {
       base.push(SAVE_WORKSPACE_FILE_TOOL_DEFINITION);
     }
@@ -604,15 +667,20 @@ export function selectToolsForPromptBudget(
   }
   // On ultra-low ~2K context windows, keep a lean contextual tool subset so
   // pinned notes + indexed attachments + active tools always fit inside promptBudget.
-  const hasReadable = options.hasAttachments || Boolean(options.hasWorkspaceFiles);
+  const hasReadable2k = options.hasAttachments || Boolean(options.hasWorkspaceFiles);
   const hasEditable =
     options.hasAttachments || options.hasGeneratedFiles || Boolean(options.hasWorkspaceFiles);
-  if (hasReadable && hasEditable) {
-    return finalize([READ_ATTACHED_CHUNK_TOOL_DEFINITION, EDIT_FILE_TOOL_DEFINITION]);
-  }
-  if (hasReadable) {
+  if (hasReadable2k && hasEditable) {
     return finalize([
       READ_ATTACHED_CHUNK_TOOL_DEFINITION,
+      SEARCH_ATTACHED_FILE_TOOL_DEFINITION,
+      EDIT_FILE_TOOL_DEFINITION,
+    ]);
+  }
+  if (hasReadable2k) {
+    return finalize([
+      READ_ATTACHED_CHUNK_TOOL_DEFINITION,
+      SEARCH_ATTACHED_FILE_TOOL_DEFINITION,
       CALCULATE_TOOL_DEFINITION,
       CREATE_FILE_TOOL_DEFINITION,
     ]);
@@ -643,6 +711,8 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Calculating...';
     case READ_ATTACHED_CHUNK_TOOL_NAME:
       return 'Reading file...';
+    case SEARCH_ATTACHED_FILE_TOOL_NAME:
+      return 'Searching file...';
     case LIST_WORKSPACE_FILES_TOOL_NAME:
       return 'Listing Files tab...';
     case SEARCH_MEMORY_TOOL_NAME:
@@ -714,7 +784,7 @@ export function formatAttachedFileForPrompt(file: AttachedFileInput): {
   if (shouldIndexAttachedFile(file.content)) {
     return {
       isIndexed: true,
-      promptBlock: `[Attached local file index — use ${READ_ATTACHED_CHUNK_TOOL_NAME} to read line ranges]\n${buildAttachedFileIndex(file.name, file.content)}`,
+      promptBlock: `[Attached local file index — use ${SEARCH_ATTACHED_FILE_TOOL_NAME} to search keywords or ${READ_ATTACHED_CHUNK_TOOL_NAME} to read line ranges]\n${buildAttachedFileIndex(file.name, file.content)}`,
     };
   }
   return {
@@ -3825,7 +3895,7 @@ export function buildAttachedFileIndex(name: string, content: string): string {
       ? `Outline (${outline.length}${outline.length === MAX_OUTLINE_ENTRIES ? '+' : ''}):\n${outline.map((entry) => `- ${entry}`).join('\n')}`
       : 'Outline: no structural headings/symbols detected';
 
-  return `${header}\n${outlineBlock}\nUse ${READ_ATTACHED_CHUNK_TOOL_NAME}(filename="${name}", start_line=1, end_line=${Math.min(MAX_ATTACHED_CHUNK_LINES, Math.max(1, totalLines))}) to read numbered lines.`;
+  return `${header}\n${outlineBlock}\nUse ${SEARCH_ATTACHED_FILE_TOOL_NAME}(filename="${name}", query="...") to search keywords, or ${READ_ATTACHED_CHUNK_TOOL_NAME}(filename="${name}", start_line=1, end_line=${Math.min(MAX_ATTACHED_CHUNK_LINES, Math.max(1, totalLines))}) to read numbered lines.`;
 }
 
 function makeReadChunkError(error: string): ReadAttachedChunkToolResult {
@@ -3950,6 +4020,202 @@ export function executeReadAttachedChunkTool(
       ...(hasMore ? { next_start_line: effectiveEnd + 1 } : {}),
       ...(capped ? { note: `Capped at ${MAX_ATTACHED_CHUNK_LINES} lines per read.` } : {}),
       content: numberedContent,
+    }),
+  };
+}
+
+const DEFAULT_ATTACHED_SEARCH_MATCHES = 25;
+const MAX_ATTACHED_SEARCH_MATCHES = 50;
+const MAX_ATTACHED_SEARCH_LINE_CHARS = 220;
+const MAX_ATTACHED_SEARCH_CONTEXT_LINES = 5;
+
+function makeSearchAttachedFileError(error: string): SearchAttachedFileToolResult {
+  return {
+    ok: false,
+    error,
+    toolResultJson: JSON.stringify({ status: 'error', error }),
+  };
+}
+
+/**
+ * Searches keywords or regex patterns across attached, Files-tab, or generated session files,
+ * returning compact line-numbered matches and optional context lines so models can jump directly
+ * to relevant sections of large files without reading hundreds of lines sequentially.
+ */
+export function executeSearchAttachedFileTool(
+  rawArguments: string,
+  attachedFiles: AttachedFileInput[],
+): SearchAttachedFileToolResult {
+  const args = parseToolArgumentsJson(rawArguments);
+  if (!args) {
+    return makeSearchAttachedFileError(
+      'Invalid JSON arguments for search_attached_file. Provide an object with a non-empty "query" string.',
+    );
+  }
+
+  const queryField = pickFirstNonEmptyStringField(args, [
+    'query',
+    'keyword',
+    'pattern',
+    'search',
+    'text',
+    'term',
+  ]);
+  const query = queryField?.value.trim() ?? '';
+  if (!query) {
+    return makeSearchAttachedFileError('search_attached_file requires a non-empty "query" string.');
+  }
+
+  if (args.filename !== undefined && args.filename !== null && typeof args.filename !== 'string') {
+    return makeSearchAttachedFileError('search_attached_file "filename" must be a string when provided.');
+  }
+  const requestedFilename = extractEditTargetFilename(args);
+
+  if (attachedFiles.length === 0) {
+    return makeSearchAttachedFileError('No attached or session files are available to search.');
+  }
+
+  let filesToSearch: AttachedFileInput[];
+  if (requestedFilename) {
+    const match = resolveFileByName(
+      attachedFiles,
+      requestedFilename,
+      (f) => f.name,
+      'No attached or session files are available to search.',
+      false,
+    );
+    if (!match.ok) {
+      return makeSearchAttachedFileError(match.error);
+    }
+    filesToSearch = [match.item];
+  } else {
+    filesToSearch = attachedFiles;
+  }
+
+  const caseSensitiveField = pickFirstDefinedField(args, ['case_sensitive', 'caseSensitive']);
+  const caseSensitive =
+    caseSensitiveField !== null ? parseBooleanLike(caseSensitiveField.value) === true : false;
+
+  const regexField = pickFirstDefinedField(args, ['regex', 'use_regex', 'is_regex']);
+  const useRegex = regexField !== null ? parseBooleanLike(regexField.value) === true : false;
+
+  const contextField = pickFirstDefinedField(args, ['context_lines', 'contextLines', 'context']);
+  let contextLines = 1;
+  if (contextField !== null) {
+    const val = contextField.value;
+    if (val === 0 || val === '0') {
+      contextLines = 0;
+    } else {
+      const parsedCtx = parsePositiveIntLike(val);
+      if (parsedCtx === null) {
+        return makeSearchAttachedFileError(
+          'search_attached_file "context_lines" must be an integer between 0 and 5.',
+        );
+      }
+      contextLines = Math.min(MAX_ATTACHED_SEARCH_CONTEXT_LINES, parsedCtx);
+    }
+  }
+
+  const maxMatchesField = pickFirstDefinedField(args, ['max_matches', 'maxMatches', 'limit']);
+  let maxMatches = DEFAULT_ATTACHED_SEARCH_MATCHES;
+  if (maxMatchesField !== null) {
+    const parsedMax = parsePositiveIntLike(maxMatchesField.value);
+    if (parsedMax === null) {
+      return makeSearchAttachedFileError(
+        `search_attached_file "max_matches" must be a positive integer (1..${MAX_ATTACHED_SEARCH_MATCHES}).`,
+      );
+    }
+    maxMatches = Math.min(MAX_ATTACHED_SEARCH_MATCHES, parsedMax);
+  }
+
+  let compiledRegex: RegExp | null = null;
+  if (useRegex) {
+    try {
+      compiledRegex = new RegExp(query, caseSensitive ? '' : 'i');
+    } catch (err) {
+      return makeSearchAttachedFileError(
+        `Invalid search regex: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  const needle = caseSensitive ? query : query.toLowerCase();
+  const matches: SearchAttachedFileMatch[] = [];
+  let totalMatches = 0;
+  let truncated = false;
+
+  const formatSnippet = (line: string) =>
+    line.length > MAX_ATTACHED_SEARCH_LINE_CHARS
+      ? `${line.slice(0, MAX_ATTACHED_SEARCH_LINE_CHARS - 3)}...`
+      : line;
+
+  for (const file of filesToSearch) {
+    const { lines } = splitFileLines(file.content);
+    for (let idx = 0; idx < lines.length; idx++) {
+      const lineText = lines[idx];
+      const isMatch = compiledRegex
+        ? compiledRegex.test(lineText)
+        : (caseSensitive ? lineText : lineText.toLowerCase()).includes(needle);
+      if (!isMatch) continue;
+
+      totalMatches += 1;
+      if (matches.length >= maxMatches) {
+        truncated = true;
+        continue;
+      }
+
+      const matchEntry: SearchAttachedFileMatch = {
+        filename: file.name,
+        line: idx + 1,
+        text: formatSnippet(lineText),
+      };
+
+      if (contextLines > 0) {
+        const beforeStart = Math.max(0, idx - contextLines);
+        if (beforeStart < idx) {
+          matchEntry.contextBefore = [];
+          for (let b = beforeStart; b < idx; b++) {
+            matchEntry.contextBefore.push({ line: b + 1, text: formatSnippet(lines[b]) });
+          }
+        }
+        const afterEnd = Math.min(lines.length - 1, idx + contextLines);
+        if (afterEnd > idx) {
+          matchEntry.contextAfter = [];
+          for (let a = idx + 1; a <= afterEnd; a++) {
+            matchEntry.contextAfter.push({ line: a + 1, text: formatSnippet(lines[a]) });
+          }
+        }
+      }
+
+      matches.push(matchEntry);
+    }
+  }
+
+  const serializedMatches = matches.map((m) => ({
+    filename: m.filename,
+    line: m.line,
+    text: m.text,
+    ...(m.contextBefore?.length ? { context_before: m.contextBefore } : {}),
+    ...(m.contextAfter?.length ? { context_after: m.contextAfter } : {}),
+  }));
+
+  return {
+    ok: true,
+    query,
+    ...(requestedFilename ? { filename: filesToSearch[0].name } : {}),
+    filesSearched: filesToSearch.length,
+    totalMatches,
+    truncated,
+    matches,
+    toolResultJson: JSON.stringify({
+      status: 'ok',
+      query,
+      ...(requestedFilename ? { filename: filesToSearch[0].name } : {}),
+      files_searched: filesToSearch.length,
+      total_matches: totalMatches,
+      matches_returned: matches.length,
+      truncated,
+      matches: serializedMatches,
     }),
   };
 }

@@ -68,6 +68,7 @@ const READ_ONLY_TOOL_NAMES = new Set([
   'read_file_lines',
   'search_in_files',
   'read_attached_chunk',
+  'search_attached_file',
   'search_memory',
 ]);
 
@@ -128,6 +129,24 @@ export function buildReadToolSignature(toolName: string, rawArguments: string): 
       subdir: typeof parsed.subdir === 'string' ? parsed.subdir.trim() : '',
       filePattern: typeof parsed.file_pattern === 'string' ? parsed.file_pattern.trim() : '',
       caseSensitive: parsed.case_sensitive === true,
+      regex: parsed.regex === true,
+      contextLines: typeof parsed.context_lines === 'number' ? parsed.context_lines : 0,
+      maxMatches: typeof parsed.max_matches === 'number' ? parsed.max_matches : null,
+    })}`;
+  }
+  if (toolName === 'search_attached_file') {
+    const filename =
+      typeof parsed.filename === 'string'
+        ? parsed.filename.trim()
+        : typeof parsed.path === 'string'
+          ? parsed.path.trim()
+          : '';
+    return `${toolName}:${JSON.stringify({
+      query: typeof parsed.query === 'string' ? parsed.query : '',
+      filename,
+      caseSensitive: parsed.case_sensitive === true,
+      regex: parsed.regex === true,
+      contextLines: typeof parsed.context_lines === 'number' ? parsed.context_lines : 1,
       maxMatches: typeof parsed.max_matches === 'number' ? parsed.max_matches : null,
     })}`;
   }

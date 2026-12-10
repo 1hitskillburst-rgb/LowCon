@@ -59,3 +59,12 @@ test('desktop/main.cjs configures distinct packaged/workspace AppUserModelId and
   assert.match(mainSource, /mainWindow\.setIcon\(iconPath\)/);
   assert.match(mainSource, /mainWindow\.setAppDetails\(/);
 });
+
+test('desktop/main.cjs and preload.cjs configure integrated hidden titlebar and theme sync', () => {
+  const mainSource = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'main.cjs'), 'utf8');
+  const preloadSource = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'preload.cjs'), 'utf8');
+  assert.match(mainSource, /titleBarStyle:\s*'hidden'/);
+  assert.match(mainSource, /titleBarOverlay:/);
+  assert.match(mainSource, /lowcon:set-titlebar-theme/);
+  assert.match(preloadSource, /setTitleBarTheme:\s*\(theme\)\s*=>\s*ipcRenderer\.invoke\('lowcon:set-titlebar-theme'/);
+});

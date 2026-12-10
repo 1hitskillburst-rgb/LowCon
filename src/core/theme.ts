@@ -427,4 +427,12 @@ export function applyThemeToDocument(
   for (const [key, value] of Object.entries({ ...vars, ...typoVars })) {
     root.style.setProperty(key, value);
   }
+  if (typeof window !== 'undefined' && window.lowconDesktop?.setTitleBarTheme) {
+    void window.lowconDesktop
+      .setTitleBarTheme({
+        symbolColor: vars['--lc-side-ink'],
+        backgroundColor: vars['--lc-side'],
+      })
+      .catch(() => {});
+  }
 }

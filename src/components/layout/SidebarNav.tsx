@@ -29,6 +29,7 @@ interface SidebarNavProps {
   totalLifetimeTokens?: number;
   width?: number;
   onResizeWidth?: (width: number) => void;
+  hideBrandHeader?: boolean;
 }
 
 export const SidebarNav: React.FC<SidebarNavProps> = ({
@@ -48,6 +49,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   totalLifetimeTokens = 0,
   width = LEFT_SIDEBAR_DEFAULT,
   onResizeWidth,
+  hideBrandHeader = false,
 }) => {
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
@@ -83,13 +85,26 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     <aside
       aria-label="Workspace navigation"
       style={{ width: `${width}px` }}
-      className="relative flex h-full shrink-0 flex-col border-r border-[var(--lc-line)] bg-[var(--lc-side)] px-3.5 pt-5 pb-4 text-[var(--lc-side-ink)]"
+      className={`relative flex h-full shrink-0 flex-col bg-[var(--lc-side)] text-[var(--lc-side-ink)] ${
+        hideBrandHeader
+          ? 'px-3 pt-1.5 pb-3'
+          : 'border-r border-[var(--lc-line)] px-3.5 pt-5 pb-4'
+      }`}
     >
-      {/* Brand Header */}
-      <LowConBrandLockup />
+      {/* Brand Header + New Conversation Action */}
+      {!hideBrandHeader && <LowConBrandLockup />}
+      <button
+        type="button"
+        data-testid="sidebar-new-session-button"
+        onClick={onNewSession}
+        className={`${hideBrandHeader ? '' : 'mt-4 '}flex h-9 w-full items-center gap-2 rounded-[10px] border border-[var(--lc-line)]/85 bg-[var(--lc-surface)]/45 px-3 text-left text-[13px] font-medium text-[var(--lc-side-ink)] transition-colors hover:bg-[var(--lc-hover)]`}
+      >
+        <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--lc-side-ink2)]" />
+        <span className="truncate">{isAgentView ? 'New Agent Task' : 'New Conversation'}</span>
+      </button>
 
       {/* Primary Navigation Tabs */}
-      <nav aria-label="Main sections" className="mt-5 flex flex-col gap-1">
+      <nav aria-label="Main sections" className="mt-3 flex flex-col gap-1">
         {navItems.map((item) => {
           const isSelected = currentTab === item.id;
           return (
@@ -98,9 +113,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               type="button"
               onClick={() => onSelectTab(item.id)}
               aria-current={isSelected ? 'page' : undefined}
-              className={`flex h-[34px] w-full items-center justify-between rounded-[6px] border px-2.5 text-left text-[14px] transition-colors ${
+              className={`flex h-[34px] w-full items-center justify-between rounded-[9px] border px-2.5 text-left text-[13.5px] transition-colors ${
                 isSelected
-                  ? 'border-[var(--lc-active-pill-bg)] bg-transparent font-semibold text-[var(--lc-side-ink)]'
+                  ? 'border-[var(--lc-line)]/80 bg-[var(--lc-surface)]/75 font-semibold text-[var(--lc-side-ink)] shadow-2xs'
                   : 'border-transparent bg-transparent text-[var(--lc-side-ink2)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)]'
               }`}
             >
@@ -124,15 +139,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         <span className="text-[11px] font-bold tracking-wider text-[var(--lc-side-mute)]">
           {isAgentView ? 'AGENT SESSIONS' : 'RECENT SESSIONS'}
         </span>
-        <button
-          type="button"
-          onClick={onNewSession}
-          aria-label={isAgentView ? 'Start new agent session' : 'Start new chat session'}
-          title={isAgentView ? 'Start new agent session' : 'Start new chat session'}
-          className="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--lc-side-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
       </div>
 
       <div className="mt-1.5 flex-1 space-y-1 overflow-y-auto pr-0.5">
@@ -146,14 +152,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           return (
             <div
               key={session.id}
-              className={`group relative flex items-center rounded-[6px] transition-colors ${
-                isActive ? 'bg-[var(--lc-surface)]' : 'hover:bg-[var(--lc-hover)]'
+              className={`group relative flex items-center rounded-[9px] transition-colors ${
+                isActive ? 'bg-[var(--lc-surface)] shadow-2xs' : 'hover:bg-[var(--lc-hover)]'
               }`}
             >
               {isActive && (
                 <span
                   aria-hidden="true"
-                  className="absolute top-0 bottom-0 left-0 w-[3px] rounded-l-[6px] bg-[var(--lc-accent)]"
+                  className="absolute top-1.5 bottom-1.5 left-1 w-[3px] rounded-full bg-[var(--lc-accent)]"
                 />
               )}
               {editingSessionId === session.id ? (
@@ -234,15 +240,15 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       </div>
 
       {/* Bottom Profile & Settings Entry */}
-      <div className="mt-3 flex items-stretch gap-1.5 border-t border-[var(--lc-line)] pt-2.5">
+      <div className="mt-3 flex items-stretch gap-1.5 border-t border-[var(--lc-line)]/65 pt-2.5">
         <button
           type="button"
           data-testid="sidebar-profile-button"
           onClick={() => onSelectTab('profile')}
           aria-current={isProfileActive ? 'page' : undefined}
-          className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-[7px] border px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)] ${
+          className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] border px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)] ${
             isProfileActive
-              ? 'border-[var(--lc-active-pill-bg)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink)]'
+              ? 'border-[var(--lc-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink)] shadow-2xs'
               : 'border-transparent bg-transparent text-[var(--lc-side-ink)] hover:bg-[var(--lc-hover)]'
           }`}
         >
@@ -278,9 +284,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           aria-label="Settings"
           title="Settings"
           aria-current={isSettingsActive ? 'page' : undefined}
-          className={`flex w-10 shrink-0 items-center justify-center rounded-[7px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)] ${
+          className={`flex w-10 shrink-0 items-center justify-center rounded-[10px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)] ${
             isSettingsActive
-              ? 'border-[var(--lc-active-pill-bg)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink)]'
+              ? 'border-[var(--lc-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink)] shadow-2xs'
               : 'border-transparent bg-transparent text-[var(--lc-side-ink2)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)]'
           }`}
         >

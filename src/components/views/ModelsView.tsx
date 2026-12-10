@@ -16,6 +16,7 @@ interface ModelsViewProps {
   lmStudioEndpoint: string;
   leftSidebarOpen?: boolean;
   onToggleLeftSidebar?: () => void;
+  hideTopHeader?: boolean;
   onSelectActiveModel: (modelId: string) => void;
   onLoadModel: (modelId: string) => void;
   onUnloadModel: () => void;
@@ -41,6 +42,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   lmStudioEndpoint,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
+  hideTopHeader = false,
   onSelectActiveModel,
   onLoadModel,
   onUnloadModel,
@@ -170,65 +172,76 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     setParseMessage({ kind: 'ok', text: `Added local model profile "${profile.name}".` });
   };
 
+  const actionButtons = (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onClick={() => fileInputRef.current?.click()}
+        className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
+      >
+        <FileUp className="h-3.5 w-3.5" />
+        <span>Inspect .gguf Header</span>
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          setShowAddForm((prev) => {
+            const next = !prev;
+            if (next) {
+              setNewEndpoint(resolvedDefaultEndpoint);
+              setEndpointError(null);
+            }
+            return next;
+          })
+        }
+        className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--lc-accent)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+      >
+        <Plus className="h-3.5 w-3.5" />
+        <span>Add Profile</span>
+      </button>
+    </div>
+  );
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-bg)] text-[var(--lc-ink)]">
-      {/* Header */}
-      <header className="flex shrink-0 items-center justify-between border-b border-[var(--lc-line)] px-7 py-3">
-        <div className="flex items-center text-[13px]">
-          <span className="text-[var(--lc-mute)]">Workspace /</span>
-          <span className="ml-1 font-semibold text-[var(--lc-ink)]">Models</span>
-        </div>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".gguf"
+        onChange={(e) => void handleGgufInspect(e)}
+        className="hidden"
+      />
+      {/* Header (standalone fallback when not rendered under unified app titlebar) */}
+      {!hideTopHeader && (
+        <header className="flex shrink-0 items-center justify-between border-b border-[var(--lc-line)] px-7 py-3">
+          <div className="flex items-center text-[13px]">
+            <span className="text-[var(--lc-mute)]">Workspace /</span>
+            <span className="ml-1 font-semibold text-[var(--lc-ink)]">Models</span>
+          </div>
 
-        <div className="flex items-center gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".gguf"
-            onChange={(e) => void handleGgufInspect(e)}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
-          >
-            <FileUp className="h-3.5 w-3.5" />
-            <span>Inspect .gguf Header</span>
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              setShowAddForm((prev) => {
-                const next = !prev;
-                if (next) {
-                  setNewEndpoint(resolvedDefaultEndpoint);
-                  setEndpointError(null);
-                }
-                return next;
-              })
-            }
-            className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--lc-accent)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Add Profile</span>
-          </button>
-          {onToggleLeftSidebar && (
-            <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
-          )}
-        </div>
-      </header>
+          <div className="flex items-center gap-2">
+            {actionButtons}
+            {onToggleLeftSidebar && (
+              <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
+            )}
+          </div>
+        </header>
+      )}
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6">
         <div className="mx-auto max-w-[820px] space-y-5">
-          <div>
-            <h1 className="text-[22px] font-bold tracking-tight text-[var(--lc-ink)]">
-              Local Model Profiles
-            </h1>
-            <p className="mt-1 text-[13.5px] text-[var(--lc-ink2)]">
-              Inspect GGUF v1/v2/v3 headers directly in-browser, configure per-model context limits
-              and chat templates, and manage the live inference worker state.
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-[22px] font-bold tracking-tight text-[var(--lc-ink)]">
+                Local Model Profiles
+              </h1>
+              <p className="mt-1 text-[13.5px] text-[var(--lc-ink2)]">
+                Inspect GGUF v1/v2/v3 headers directly in-browser, configure per-model context limits
+                and chat templates, and manage the live inference worker state.
+              </p>
+            </div>
+            {hideTopHeader && <div className="shrink-0">{actionButtons}</div>}
           </div>
 
           {/* Real Worker Status Bar */}

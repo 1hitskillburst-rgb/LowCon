@@ -108,8 +108,10 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
       aria-label={`File preview: ${file.filename}`}
       data-testid="file-preview-panel"
       style={fullWidth ? undefined : { width: `${width}px` }}
-      className={`relative flex h-full min-w-0 shrink-0 flex-col overflow-hidden border-l border-[var(--lc-line)] bg-[var(--lc-code-bg)] text-[var(--lc-code-text)] ${
-        fullWidth ? 'w-full' : ''
+      className={`relative flex h-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--lc-code-bg)] text-[var(--lc-code-text)] ${
+        fullWidth
+          ? 'w-full'
+          : 'rounded-[14px] border border-[var(--lc-line)]/80 shadow-xs'
       }`}
     >
       {/* Top Preview Header — Row 1: Always-visible filename + Close; Row 2: Metadata + Actions */}

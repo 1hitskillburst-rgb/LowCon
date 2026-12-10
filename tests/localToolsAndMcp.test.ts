@@ -1873,3 +1873,37 @@ test('inspect_media extracts image/structured metadata and revert_project_change
     fs.rmSync(tempParent, { recursive: true, force: true });
   }
 });
+
+test('searchInProjectFiles searches large (>512KB) project files with regex and contextLines', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-big-search-'));
+  try {
+    const bigLines: string[] = [];
+    for (let i = 0; i < 12_000; i++) {
+      if (i === 9500) {
+        bigLines.push('const TARGET_KEYWORD_9500 = "found_in_large_file"; // magic-line');
+      } else {
+        bigLines.push(`// padding line ${i + 1}: ${'x'.repeat(55)}`);
+      }
+    }
+    const bigPath = path.join(tempRoot, 'huge_bundle.ts');
+    fs.writeFileSync(bigPath, bigLines.join('\n'), 'utf8');
+    assert.ok(fs.statSync(bigPath).size > 600 * 1024);
+
+    const res = projectTools.searchInProjectFiles({
+      rootDir: tempRoot,
+      subdir: 'huge_bundle.ts',
+      query: 'TARGET_KEYWORD_\\d+',
+      regex: true,
+      contextLines: 1,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.filesSearched, 1);
+    assert.equal(res.matches.length, 1);
+    assert.equal(res.matches[0].line, 9501);
+    assert.ok(res.matches[0].text.includes('found_in_large_file'));
+    assert.equal(res.matches[0].contextBefore?.[0]?.line, 9500);
+    assert.equal(res.matches[0].contextAfter?.[0]?.line, 9502);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

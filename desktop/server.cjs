@@ -1401,6 +1401,8 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           subdir: typeof body.subdir === 'string' ? body.subdir : '',
           filePattern: typeof body.filePattern === 'string' ? body.filePattern : '',
           caseSensitive: body.caseSensitive === true,
+          regex: body.regex === true,
+          contextLines: typeof body.contextLines === 'number' ? body.contextLines : undefined,
           maxMatches: typeof body.maxMatches === 'number' ? body.maxMatches : undefined,
         });
         break;

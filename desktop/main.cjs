@@ -145,8 +145,20 @@ async function createMainWindow() {
     minWidth: 1024,
     minHeight: 680,
     title: 'LowCon — Local Model Workbench',
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#11141A' : '#F7F8F9',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#181C24' : '#E8EBEF',
     autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    ...(process.platform !== 'darwin'
+      ? {
+          titleBarOverlay: {
+            color: '#00000000',
+            symbolColor: nativeTheme.shouldUseDarkColors ? '#F3F6FA' : '#161B26',
+            height: 40,
+          },
+        }
+      : {
+          trafficLightPosition: { x: 14, y: 12 },
+        }),
     ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -291,6 +303,35 @@ if (!gotSingleInstanceLock) {
         return null;
       }
       return res.filePaths[0];
+    });
+
+    ipcMain.handle('lowcon:set-titlebar-theme', (_event, payload) => {
+      if (!mainWindow || mainWindow.isDestroyed() || !payload || typeof payload !== 'object') {
+        return;
+      }
+      const hexRe = /^#[0-9a-fA-F]{6}$/;
+      if (typeof payload.backgroundColor === 'string' && hexRe.test(payload.backgroundColor)) {
+        try {
+          mainWindow.setBackgroundColor(payload.backgroundColor);
+        } catch {
+          // Ignore optional platform error
+        }
+      }
+      if (
+        typeof payload.symbolColor === 'string' &&
+        hexRe.test(payload.symbolColor) &&
+        typeof mainWindow.setTitleBarOverlay === 'function'
+      ) {
+        try {
+          mainWindow.setTitleBarOverlay({
+            color: '#00000000',
+            symbolColor: payload.symbolColor,
+            height: 40,
+          });
+        } catch {
+          // Ignore on platforms where titleBarOverlay is unavailable
+        }
+      }
     });
 
     app.on('activate', () => {
