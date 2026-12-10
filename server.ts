@@ -8,13 +8,41 @@ import { createProjectToolsRouter } from './server/projectToolsRouter.ts';
 
 const require = createRequire(import.meta.url);
 const workspaceSync = require('./desktop/workspaceSync.cjs') as {
-  readWorkspaceSyncState: () => {
+  sanitizeAccountId: (raw?: unknown) => string;
+  readAccountsRegistry: () => {
+    version: number;
+    activeAccountId: string;
+    accounts: Array<{ id: string; label: string; isTest: boolean; createdAt: number }>;
+  };
+  selectActiveAccount: (accountId: unknown) => {
+    ok: boolean;
+    activeAccountId?: string;
+    accounts?: Array<{ id: string; label: string; isTest: boolean; createdAt: number }>;
+    error?: string;
+  };
+  createWorkspaceAccount: (input: { label?: unknown; isTest?: boolean }) => {
+    ok: boolean;
+    account?: { id: string; label: string; isTest: boolean; createdAt: number };
+    activeAccountId?: string;
+    accounts?: Array<{ id: string; label: string; isTest: boolean; createdAt: number }>;
+    error?: string;
+  };
+  resetAccountSyncState: (accountId: unknown) => {
+    ok: boolean;
+    accountId?: string;
+    error?: string;
+  };
+  readWorkspaceSyncState: (overrideDir?: string, accountId?: string) => {
     version: number;
     mode: 'unsealed' | 'sealed';
     updatedAt: number;
     payload: string;
   } | null;
-  writeWorkspaceSyncState: (envelope: unknown) => {
+  writeWorkspaceSyncState: (
+    envelope: unknown,
+    overrideDir?: string,
+    accountId?: string,
+  ) => {
     ok: boolean;
     state?: unknown;
     error?: string;
@@ -35,12 +63,40 @@ export function createApiApp(): express.Express {
     res.json({ status: 'ok', app: 'LowCon' });
   });
 
-  app.get('/api/workspace/sync', (_req, res) => {
-    res.json({ ok: true, state: workspaceSync.readWorkspaceSyncState() });
+  app.get('/api/accounts', (_req, res) => {
+    res.json({ ok: true, ...workspaceSync.readAccountsRegistry() });
+  });
+
+  app.post('/api/accounts/select', (req, res) => {
+    const result = workspaceSync.selectActiveAccount(req.body?.accountId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/accounts/create', (req, res) => {
+    const result = workspaceSync.createWorkspaceAccount({
+      label: req.body?.label,
+      isTest: req.body?.isTest === true,
+    });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/accounts/reset', (req, res) => {
+    const result = workspaceSync.resetAccountSyncState(req.body?.accountId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.get('/api/workspace/sync', (req, res) => {
+    const accountId = workspaceSync.sanitizeAccountId(req.query.account);
+    res.json({
+      ok: true,
+      accountId,
+      state: workspaceSync.readWorkspaceSyncState(undefined, accountId),
+    });
   });
 
   const handlePutWorkspaceSync = (req: express.Request, res: express.Response) => {
-    const result = workspaceSync.writeWorkspaceSyncState(req.body);
+    const accountId = workspaceSync.sanitizeAccountId(req.query.account);
+    const result = workspaceSync.writeWorkspaceSyncState(req.body, undefined, accountId);
     res.status(result.ok ? 200 : 400).json(result);
   };
   app.put('/api/workspace/sync', handlePutWorkspaceSync);

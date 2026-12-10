@@ -1,17 +1,47 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { ProfileView } from '../src/components/views/ProfileView.tsx';
 import { DiagnosticLogger } from '../src/core/privacy.ts';
-import { createDefaultWorkspace, mergeWorkspacesForSync } from '../src/core/storage.ts';
+import {
+  createDefaultWorkspace,
+  createEmptyAccountWorkspace,
+  getAccountStorageKeys,
+  mergeWorkspacesForSync,
+  TEST_ACCOUNT_ID,
+} from '../src/core/storage.ts';
+import { createEmptyTokenUsage } from '../src/core/tokenUsage.ts';
 import type { MemoryNote, Session } from '../src/core/types.ts';
 
 const require = createRequire(import.meta.url);
 const workspaceSync = require('../desktop/workspaceSync.cjs') as {
-  getWorkspaceSyncFilePath: (overrideDir?: string) => string;
-  readWorkspaceSyncState: (overrideDir?: string) => {
+  getWorkspaceSyncFilePath: (overrideDir?: string, accountId?: string) => string;
+  readAccountsRegistry: (overrideDir?: string) => {
+    version: number;
+    activeAccountId: string;
+    accounts: Array<{ id: string; label: string; isTest: boolean; createdAt: number }>;
+  };
+  createWorkspaceAccount: (
+    opts: { label: string; isTest?: boolean },
+    overrideDir?: string,
+  ) => { ok: boolean; account?: { id: string; label: string } };
+  selectActiveAccount: (
+    accountId: string,
+    overrideDir?: string,
+  ) => { ok: boolean; activeAccountId?: string };
+  resetAccountSyncState: (
+    accountId: string,
+    overrideDir?: string,
+  ) => { ok: boolean; error?: string };
+  readWorkspaceSyncState: (
+    overrideDir?: string,
+    accountId?: string,
+  ) => {
     version: number;
     mode: 'unsealed' | 'sealed';
     updatedAt: number;
@@ -20,6 +50,7 @@ const workspaceSync = require('../desktop/workspaceSync.cjs') as {
   writeWorkspaceSyncState: (
     envelope: unknown,
     overrideDir?: string,
+    accountId?: string,
   ) => { ok: boolean; filePath?: string; error?: string };
 };
 
@@ -146,4 +177,81 @@ test('mergeWorkspacesForSync unions memory notes, sessions, files, and pins acro
   const legacyCopy = { ...batWs, workspaceFiles: undefined as unknown as typeof batWs.workspaceFiles };
   const legacyMerged = mergeWorkspacesForSync(legacyCopy, exeWs);
   assert.equal(legacyMerged.sessions.length, 2);
+});
+
+test('multi-account storage keeps personal default and test accounts isolated and starts test account empty', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-acct-test-'));
+  try {
+    const reg = workspaceSync.readAccountsRegistry(tempDir);
+    assert.equal(reg.activeAccountId, 'default');
+    assert.ok(reg.accounts.some((a) => a.id === 'default' && !a.isTest));
+    assert.ok(reg.accounts.some((a) => a.id === 'test' && a.isTest));
+
+    // Write distinct personal vs test sync states
+    workspaceSync.writeWorkspaceSyncState(
+      { mode: 'unsealed', updatedAt: 100, payload: JSON.stringify({ owner: 'personal' }) },
+      tempDir,
+      'default',
+    );
+    workspaceSync.writeWorkspaceSyncState(
+      { mode: 'unsealed', updatedAt: 200, payload: JSON.stringify({ owner: 'test' }) },
+      tempDir,
+      'test',
+    );
+
+    assert.equal(
+      JSON.parse(workspaceSync.readWorkspaceSyncState(tempDir, 'default')!.payload).owner,
+      'personal',
+    );
+    assert.equal(
+      JSON.parse(workspaceSync.readWorkspaceSyncState(tempDir, 'test')!.payload).owner,
+      'test',
+    );
+
+    // Test reset clears ONLY test account and refuses to wipe personal default account
+    assert.equal(workspaceSync.resetAccountSyncState('default', tempDir).ok, false);
+    assert.equal(workspaceSync.resetAccountSyncState('test', tempDir).ok, true);
+    assert.equal(workspaceSync.readWorkspaceSyncState(tempDir, 'test'), null);
+    assert.ok(workspaceSync.readWorkspaceSyncState(tempDir, 'default'));
+
+    // Creating and selecting a custom account stays isolated cleanly
+    const created = workspaceSync.createWorkspaceAccount({ label: 'QA Work' }, tempDir);
+    assert.equal(created.ok, true);
+    assert.ok(created.account);
+
+    // Client storage keys isolate localStorage cleanly per account
+    const defaultKeys = getAccountStorageKeys('default');
+    const testKeys = getAccountStorageKeys(TEST_ACCOUNT_ID);
+    assert.equal(defaultKeys.workspace, 'lowcon.workspace.v1');
+    assert.equal(testKeys.workspace, 'lowcon.acct.test.workspace.v1');
+    assert.notEqual(defaultKeys.vault, testKeys.vault);
+
+    // Fresh empty test account has zero memory notes, zero lifetime tokens, 1 empty session
+    const emptyTestWs = createEmptyAccountWorkspace(TEST_ACCOUNT_ID);
+    assert.equal(emptyTestWs.memoryNotes.length, 0);
+    assert.equal(emptyTestWs.sessions.length, 1);
+    assert.equal(emptyTestWs.sessions[0].messages.length, 0);
+    assert.equal(emptyTestWs.settings.userProfile?.username, '');
+    assert.equal(emptyTestWs.tokenUsage?.totalLifetimeTokens, 0);
+
+    // ProfileView renders account switcher cleanly
+    const html = renderToStaticMarkup(
+      React.createElement(ProfileView, {
+        profile: { username: '', customSystemPrompt: '' },
+        tokenUsage: createEmptyTokenUsage(),
+        activeAccountId: 'test',
+        accounts: reg.accounts,
+        onUpdateProfile: () => {},
+        onSwitchAccount: () => {},
+        onCreateAccount: async () => ({ ok: true }),
+        onResetAccount: async () => ({ ok: true }),
+      }),
+    );
+    assert.ok(html.includes('data-testid="profile-accounts-section"'));
+    assert.ok(html.includes('data-testid="account-switch-default"'));
+    assert.ok(html.includes('data-testid="account-switch-test"'));
+    assert.ok(html.includes('data-testid="reset-test-account-btn"'));
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });

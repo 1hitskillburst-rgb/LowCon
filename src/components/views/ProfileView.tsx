@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { RotateCcw, Sparkles, Upload, User, X } from 'lucide-react';
+import { Check, FlaskConical, Plus, RotateCcw, Sparkles, Upload, User, Users, X } from 'lucide-react';
 import { estimateTokensConservative } from '../../core/context';
 import {
   IMAGE_FILE_UPLOAD_ACCEPT,
@@ -19,6 +19,7 @@ import {
   formatStreakDays,
   type CalendarDayCell,
 } from '../../core/tokenUsage';
+import type { WorkspaceAccountInfo } from '../../core/storage';
 import type { TokenUsageHistory, UserProfileSettings } from '../../core/types';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
 import { UserAvatar } from '../layout/UserAvatar';
@@ -28,6 +29,12 @@ interface ProfileViewProps {
   profile: UserProfileSettings;
   tokenUsage: TokenUsageHistory;
   onUpdateProfile: (patch: Partial<UserProfileSettings>) => void;
+  activeAccountId?: string;
+  accounts?: WorkspaceAccountInfo[];
+  isUrlPinnedAccount?: boolean;
+  onSwitchAccount?: (accountId: string) => void;
+  onCreateAccount?: (label: string) => Promise<{ ok: boolean; error?: string }>;
+  onResetAccount?: (accountId: string) => Promise<{ ok: boolean; error?: string }>;
   leftSidebarOpen?: boolean;
   onToggleLeftSidebar?: () => void;
   onClose?: () => void;
@@ -39,11 +46,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   tokenUsage,
   onUpdateProfile,
+  activeAccountId = 'default',
+  accounts = [],
+  isUrlPinnedAccount = false,
+  onSwitchAccount,
+  onCreateAccount,
+  onResetAccount,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
   onClose,
 }) => {
   const now = useMemo(() => new Date(), []);
+  const [newAccountLabel, setNewAccountLabel] = useState('');
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
+  const [isAccountBusy, setIsAccountBusy] = useState(false);
   const heatmapCardRef = useRef<HTMLDivElement | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [avatarError, setAvatarError] = useState<string | null>(null);
@@ -143,6 +159,120 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               daily and lifetime token usage locally.
             </p>
           </div>
+
+          {onSwitchAccount && accounts.length > 0 && (
+            <section
+              data-testid="profile-accounts-section"
+              className="rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="h-4 w-4 text-[var(--lc-surf-ink)]" />
+                  <h2 className="text-[15px] font-bold text-[var(--lc-surf-ink)]">
+                    Local Accounts &amp; Test Isolation
+                  </h2>
+                </div>
+                {activeAccountId !== 'default' && onResetAccount && (
+                  <button
+                    type="button"
+                    data-testid="reset-test-account-btn"
+                    disabled={isAccountBusy}
+                    onClick={async () => {
+                      setIsAccountBusy(true);
+                      setAccountNotice(null);
+                      const res = await onResetAccount(activeAccountId);
+                      setIsAccountBusy(false);
+                      setAccountNotice(
+                        res.ok ? 'Reset account back to a fresh empty state.' : res.error || 'Reset failed.',
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--lc-danger)]/40 bg-[var(--lc-danger)]/10 px-2.5 py-1 text-[12px] font-medium text-[var(--lc-danger)] hover:bg-[var(--lc-danger)]/18 disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reset Empty State</span>
+                  </button>
+                )}
+              </div>
+              <p className="mt-1 text-[12.5px] text-[var(--lc-surf-mute)]">
+                Your Personal account and the Test Account store chats, memory notes, files, and settings separately.
+                {isUrlPinnedAccount ? ' This tab is pinned via URL query (?account=...).' : ''}
+              </p>
+
+              <div className="mt-3.5 flex flex-wrap gap-2">
+                {accounts.map((acct) => {
+                  const isActive = acct.id === activeAccountId;
+                  return (
+                    <button
+                      key={acct.id}
+                      type="button"
+                      data-testid={`account-switch-${acct.id}`}
+                      aria-pressed={isActive}
+                      disabled={isAccountBusy || isUrlPinnedAccount}
+                      onClick={() => {
+                        setAccountNotice(null);
+                        onSwitchAccount(acct.id);
+                      }}
+                      className={`inline-flex items-center gap-2 rounded-[8px] border px-3 py-1.5 text-[12.5px] font-medium transition-colors ${
+                        isActive
+                          ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/12 text-[var(--lc-surf-ink)]'
+                          : 'border-[var(--lc-surf-line)] bg-[var(--lc-bg)]/50 text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]'
+                      } disabled:opacity-60`}
+                    >
+                      {acct.isTest ? (
+                        <FlaskConical className="h-3.5 w-3.5 text-[var(--lc-warn)]" />
+                      ) : (
+                        <User className="h-3.5 w-3.5 text-[var(--lc-accent)]" />
+                      )}
+                      <span>{acct.label}</span>
+                      {isActive && <Check className="h-3.5 w-3.5 text-[var(--lc-accent)]" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {onCreateAccount && !isUrlPinnedAccount && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const trimmed = newAccountLabel.trim();
+                    if (!trimmed) return;
+                    setIsAccountBusy(true);
+                    setAccountNotice(null);
+                    const res = await onCreateAccount(trimmed);
+                    setIsAccountBusy(false);
+                    if (res.ok) {
+                      setNewAccountLabel('');
+                      setAccountNotice(`Created and switched to "${trimmed}".`);
+                    } else {
+                      setAccountNotice(res.error || 'Could not create account.');
+                    }
+                  }}
+                  className="mt-3 flex flex-wrap items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={newAccountLabel}
+                    onChange={(e) => setNewAccountLabel(e.target.value)}
+                    placeholder="New local account name..."
+                    aria-label="New local account name"
+                    className="h-[34px] min-w-[200px] flex-1 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]/50 px-3 text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newAccountLabel.trim() || isAccountBusy}
+                    className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)] disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add Account</span>
+                  </button>
+                </form>
+              )}
+
+              {accountNotice && (
+                <p className="mt-2 text-[12px] text-[var(--lc-surf-ink2)]">{accountNotice}</p>
+              )}
+            </section>
+          )}
 
           {/* 1. User Identity & Custom System Prompt */}
           <section className="rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5 text-[var(--lc-surf-ink)]">

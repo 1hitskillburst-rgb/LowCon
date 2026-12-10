@@ -26,6 +26,7 @@ interface SidebarNavProps {
   username?: string;
   avatarDataUrl?: string;
   avatarColor?: string;
+  accountBadgeLabel?: string;
   totalLifetimeTokens?: number;
   width?: number;
   onResizeWidth?: (width: number) => void;
@@ -46,6 +47,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   username,
   avatarDataUrl,
   avatarColor,
+  accountBadgeLabel,
   totalLifetimeTokens = 0,
   width = LEFT_SIDEBAR_DEFAULT,
   onResizeWidth,
@@ -260,12 +262,22 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             testId="sidebar-profile-avatar"
           />
           <div className="min-w-0 flex-1">
-            <div
-              className={`truncate text-[13px] leading-tight font-semibold ${
-                isProfileActive ? 'text-[var(--lc-surf-ink)]' : 'text-[var(--lc-side-ink)]'
-              }`}
-            >
-              {displayName}
+            <div className="flex items-center gap-1.5">
+              <div
+                className={`truncate text-[13px] leading-tight font-semibold ${
+                  isProfileActive ? 'text-[var(--lc-surf-ink)]' : 'text-[var(--lc-side-ink)]'
+                }`}
+              >
+                {displayName}
+              </div>
+              {accountBadgeLabel && (
+                <span
+                  data-testid="sidebar-account-badge"
+                  className="shrink-0 rounded bg-[var(--lc-warn)]/18 px-1 py-[1px] text-[9.5px] font-semibold text-[var(--lc-warn)] uppercase"
+                >
+                  {accountBadgeLabel}
+                </span>
+              )}
             </div>
             <div
               className={`truncate text-[11px] leading-tight tabular-nums ${

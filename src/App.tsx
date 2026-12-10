@@ -113,23 +113,34 @@ import {
   type SidebarLayoutState,
 } from './core/sidebarLayout';
 import {
-  createDefaultWorkspace,
+  clearActiveVaultKey,
   createUuid,
+  createWorkspaceAccountApi,
+  createWorkspaceStarterForAccount,
+  DEFAULT_ACCOUNT_ID,
   disableVaultEncryption,
+  fetchWorkspaceAccountsApi,
+  flushUnsealedWorkspaceOnExit,
+  getActiveAccountId,
+  getUrlPinnedAccountId,
   isVaultModeActive,
   isVaultSealed,
   loadUnsealedWorkspace,
   lockActiveVaultNow,
   persistActiveWorkspace,
   pruneExpiredSessions,
-  pushWorkspaceSyncEnvelope,
   resetAndWipeVault,
+  resetIsolatedAccountWorkspace,
   resolveOrCreateEmptySession,
   saveThemePreference,
   saveTypographyPreference,
   sealWorkspaceVault,
+  selectWorkspaceAccountApi,
+  setActiveAccountId as persistSelectedAccountId,
   syncWorkspaceWithServer,
+  TEST_ACCOUNT_ID,
   unsealWorkspaceVault,
+  type WorkspaceAccountInfo,
 } from './core/storage';
 import { loadFontFamilyStylesheets } from './core/fontLoader';
 import { applyThemeToDocument } from './core/theme';
@@ -647,16 +658,26 @@ export const App: React.FC = () => {
   }
   const logger = loggerRef.current;
 
-  const [vaultLocked, setVaultLocked] = useState<boolean>(() => isVaultSealed());
+  const urlPinnedAccountId = useMemo(() => getUrlPinnedAccountId(), []);
+  const [activeAccountId, setActiveAccountId] = useState<string>(() => getActiveAccountId());
+  const activeAccountIdRef = useRef<string>(activeAccountId);
+  activeAccountIdRef.current = activeAccountId;
+  const [accounts, setAccounts] = useState<WorkspaceAccountInfo[]>(() => [
+    { id: DEFAULT_ACCOUNT_ID, label: 'Personal', isTest: false, createdAt: 0 },
+    { id: TEST_ACCOUNT_ID, label: 'Test Account', isTest: true, createdAt: 0 },
+  ]);
+
+  const [vaultLocked, setVaultLocked] = useState<boolean>(() => isVaultSealed(getActiveAccountId()));
   const [vaultModeActive, setVaultModeActive] = useState<boolean>(() => isVaultModeActive());
   const [bannerError, setBannerError] = useState<string | null>(null);
   const initialStorageWarningRef = useRef<string | null>(null);
 
   const [workspace, setWorkspace] = useState<PersistedWorkspace>(() => {
-    if (isVaultSealed()) {
-      return createDefaultWorkspace();
+    const acctId = getActiveAccountId();
+    if (isVaultSealed(acctId)) {
+      return createWorkspaceStarterForAccount(acctId);
     }
-    const loaded = loadUnsealedWorkspace(logger);
+    const loaded = loadUnsealedWorkspace(logger, acctId);
     if (loaded.storageWarning) {
       initialStorageWarningRef.current = loaded.storageWarning;
     }
@@ -865,21 +886,7 @@ export const App: React.FC = () => {
         persistDebounceTimerRef.current = null;
       }
       if (!vaultLockedRef.current && !isVaultModeActive()) {
-        try {
-          const payload = JSON.stringify(workspaceRef.current);
-          localStorage.setItem('lowcon.workspace.v1', payload);
-          void pushWorkspaceSyncEnvelope(
-            {
-              version: 1,
-              mode: 'unsealed',
-              updatedAt: Date.now(),
-              payload,
-            },
-            { keepalive: true },
-          );
-        } catch {
-          // Ignore exit storage quota errors
-        }
+        flushUnsealedWorkspaceOnExit(workspaceRef.current, activeAccountIdRef.current);
       }
       controllerRef.current?.cancelGeneration();
       controllerRef.current?.unloadModel();
@@ -1021,7 +1028,8 @@ export const App: React.FC = () => {
     persistDebounceTimerRef.current = setTimeout(() => {
       persistDebounceTimerRef.current = null;
       lastPersistedAtRef.current = Date.now();
-      void persistActiveWorkspace(workspaceRef.current, logger).then((res) => {
+      const targetAcct = activeAccountIdRef.current;
+      void persistActiveWorkspace(workspaceRef.current, logger, targetAcct).then((res) => {
         if (!cancelled && !res.ok) {
           setBannerError(res.error);
         }
@@ -1031,16 +1039,25 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [workspace, vaultLocked, generatingSessionId, logger]);
+  }, [workspace, vaultLocked, generatingSessionId, activeAccountId, logger]);
 
-  // Sync shared disk workspace (shared across `.bat` web server and compiled `.exe`) on boot & window focus
+  // Sync shared disk workspace (isolated per account across `.bat` and `.exe`) on boot & window focus
   useEffect(() => {
     if (vaultLocked) return;
     let active = true;
     const runSync = async () => {
+      const targetAcct = activeAccountIdRef.current;
       if (vaultLockedRef.current || generatingSessionIdRef.current) return;
-      const res = await syncWorkspaceWithServer(workspaceRef.current, logger);
-      if (!active) return;
+
+      // Refresh account list from local server (respecting ?account= URL override)
+      const acctData = await fetchWorkspaceAccountsApi();
+      if (active && acctData) {
+        setAccounts(acctData.accounts);
+      }
+
+      if (targetAcct !== activeAccountIdRef.current) return;
+      const res = await syncWorkspaceWithServer(workspaceRef.current, logger, targetAcct);
+      if (!active || targetAcct !== activeAccountIdRef.current) return;
       if ('vaultSealedFromServer' in res && res.vaultSealedFromServer) {
         setVaultLocked(true);
         setVaultModeActive(false);
@@ -1060,7 +1077,7 @@ export const App: React.FC = () => {
       active = false;
       window.removeEventListener('focus', onWindowFocus);
     };
-  }, [vaultLocked, logger]);
+  }, [vaultLocked, activeAccountId, logger]);
 
   // Periodically prune expired chats when a timed retention policy is active
   useEffect(() => {
@@ -7338,16 +7355,104 @@ export const App: React.FC = () => {
     }));
   }, []);
 
+  const handleSwitchAccount = useCallback(
+    async (nextAccountId: string) => {
+      if (urlPinnedAccountId) return;
+      const prevId = activeAccountIdRef.current;
+      if (nextAccountId === prevId) return;
+
+      if (persistDebounceTimerRef.current) {
+        clearTimeout(persistDebounceTimerRef.current);
+        persistDebounceTimerRef.current = null;
+      }
+      controllerRef.current?.cancelGeneration();
+      controllerRef.current?.unloadModel();
+
+      if (!vaultLockedRef.current) {
+        await persistActiveWorkspace(workspaceRef.current, logger, prevId);
+      }
+      clearActiveVaultKey();
+      const safeNextId = persistSelectedAccountId(nextAccountId);
+      activeAccountIdRef.current = safeNextId;
+      setActiveAccountId(safeNextId);
+      setPreviewFile(null);
+      setLastTurnInspection(null);
+      setActiveOverlay(null);
+      setBannerError(null);
+      void selectWorkspaceAccountApi(safeNextId);
+
+      if (isVaultSealed(safeNextId)) {
+        setWorkspace(createWorkspaceStarterForAccount(safeNextId));
+        setVaultModeActive(true);
+        setVaultLocked(true);
+        return;
+      }
+
+      const loaded = loadUnsealedWorkspace(logger, safeNextId);
+      setVaultModeActive(false);
+      setVaultLocked(false);
+      setWorkspace(loaded.workspace);
+      const synced = await syncWorkspaceWithServer(loaded.workspace, logger, safeNextId);
+      if (activeAccountIdRef.current === safeNextId) {
+        if ('vaultSealedFromServer' in synced && synced.vaultSealedFromServer) {
+          setVaultLocked(true);
+          setVaultModeActive(false);
+        } else if ('changed' in synced && synced.changed) {
+          setWorkspace(synced.workspace);
+        }
+      }
+    },
+    [logger, urlPinnedAccountId],
+  );
+
+  const handleCreateAccount = useCallback(
+    async (label: string): Promise<{ ok: boolean; error?: string }> => {
+      const res = await createWorkspaceAccountApi(label);
+      if (!res.ok || !res.account) {
+        return { ok: false, error: res.error || 'Could not create account.' };
+      }
+      if (Array.isArray(res.accounts)) {
+        setAccounts(res.accounts);
+      }
+      await handleSwitchAccount(res.account.id);
+      return { ok: true };
+    },
+    [handleSwitchAccount],
+  );
+
+  const handleResetAccount = useCallback(
+    async (accountId: string): Promise<{ ok: boolean; error?: string }> => {
+      controllerRef.current?.cancelGeneration();
+      controllerRef.current?.unloadModel();
+      const res = await resetIsolatedAccountWorkspace(accountId, logger);
+      if (!res.ok) return res;
+      if (activeAccountIdRef.current === accountId) {
+        setWorkspace(res.workspace);
+        setPreviewFile(null);
+        setLastTurnInspection(null);
+        setVaultModeActive(false);
+        setVaultLocked(false);
+      }
+      return { ok: true };
+    },
+    [logger],
+  );
+
   const handleLockVault = useCallback(
     async (passphrase: string): Promise<{ ok: true } | { ok: false; error: string }> => {
       controllerRef.current?.cancelGeneration();
       controllerRef.current?.unloadModel();
-      const res = await sealWorkspaceVault(workspaceRef.current, passphrase, logger);
+      const res = await sealWorkspaceVault(
+        workspaceRef.current,
+        passphrase,
+        logger,
+        activeAccountIdRef.current,
+      );
       if (res.ok) {
         setVaultModeActive(true);
         setPreviewFile(null);
         setLastTurnInspection(null);
-        setWorkspace(createDefaultWorkspace());
+        setWorkspace(createWorkspaceStarterForAccount(activeAccountIdRef.current));
         setVaultLocked(true);
       }
       return res;
@@ -7357,7 +7462,11 @@ export const App: React.FC = () => {
 
   const handleUnlockVault = useCallback(
     async (passphrase: string): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const res = await unsealWorkspaceVault(passphrase, logger);
+      const res = await unsealWorkspaceVault(
+        passphrase,
+        logger,
+        activeAccountIdRef.current,
+      );
       if (!res.ok) {
         return res;
       }
@@ -7373,19 +7482,27 @@ export const App: React.FC = () => {
   const handleLockActiveVaultNow = useCallback(async () => {
     controllerRef.current?.cancelGeneration();
     controllerRef.current?.unloadModel();
-    const res = await lockActiveVaultNow(workspaceRef.current, logger);
+    const res = await lockActiveVaultNow(
+      workspaceRef.current,
+      logger,
+      activeAccountIdRef.current,
+    );
     if (!res.ok) {
       setBannerError(res.error);
       return;
     }
     setPreviewFile(null);
     setLastTurnInspection(null);
-    setWorkspace(createDefaultWorkspace());
+    setWorkspace(createWorkspaceStarterForAccount(activeAccountIdRef.current));
     setVaultLocked(true);
   }, [logger]);
 
   const handleDisableVaultEncryption = useCallback(() => {
-    const res = disableVaultEncryption(workspaceRef.current, logger);
+    const res = disableVaultEncryption(
+      workspaceRef.current,
+      logger,
+      activeAccountIdRef.current,
+    );
     if (!res.ok) {
       setBannerError(res.error);
       return;
@@ -7397,7 +7514,7 @@ export const App: React.FC = () => {
   const handleResetVault = useCallback(() => {
     controllerRef.current?.cancelGeneration();
     controllerRef.current?.unloadModel();
-    const fresh = resetAndWipeVault(logger);
+    const fresh = resetAndWipeVault(logger, activeAccountIdRef.current);
     setWorkspace(fresh);
     setVaultModeActive(false);
     setPreviewFile(null);
@@ -7575,6 +7692,11 @@ export const App: React.FC = () => {
               username={workspace.settings.userProfile?.username}
               avatarDataUrl={workspace.settings.userProfile?.avatarDataUrl}
               avatarColor={workspace.settings.userProfile?.avatarColor}
+              accountBadgeLabel={
+                activeAccountId !== DEFAULT_ACCOUNT_ID
+                  ? accounts.find((a) => a.id === activeAccountId)?.label ?? activeAccountId
+                  : undefined
+              }
               totalLifetimeTokens={workspace.tokenUsage?.totalLifetimeTokens ?? 0}
               width={isCompactViewport ? compactLeftWidth : desktopLeftWidth}
               onResizeWidth={isCompactViewport ? undefined : handleResizeLeftSidebar}
@@ -8067,6 +8189,12 @@ export const App: React.FC = () => {
             }
           }
           tokenUsage={workspace.tokenUsage ?? createEmptyTokenUsage()}
+          activeAccountId={activeAccountId}
+          accounts={accounts}
+          isUrlPinnedAccount={Boolean(urlPinnedAccountId)}
+          onSwitchAccount={(id) => void handleSwitchAccount(id)}
+          onCreateAccount={handleCreateAccount}
+          onResetAccount={handleResetAccount}
           onClose={() => setActiveOverlay(null)}
           onUpdateProfile={(patch) => {
             setLastTurnInspection(null);

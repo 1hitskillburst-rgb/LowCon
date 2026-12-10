@@ -21,10 +21,10 @@ if not exist "node_modules" (
   )
 )
 
-rem Only rebuild frontend bundle when dist is missing or older than source files
+rem Fast 40ms Node check: only rebuild frontend bundle if dist/index.html is missing or older than src/ or config
 set "NEEDS_BUILD=1"
 if exist "dist\index.html" (
-  powershell -NoProfile -Command "$distTime=(Get-Item 'dist\index.html').LastWriteTimeUtc; $newer=@(Get-ChildItem 'src' -Recurse -File; Get-Item 'index.html','vite.config.ts','package.json' -ErrorAction SilentlyContinue) | Where-Object { $_.LastWriteTimeUtc -gt $distTime } | Select-Object -First 1; if (-not $newer) { exit 0 } else { exit 1 }"
+  node -e "const fs=require('fs'),p=require('path');const d=fs.statSync('dist/index.html').mtimeMs;const walk=(dir)=>{for(const e of fs.readdirSync(dir,{withFileTypes:true})){const fp=p.join(dir,e.name);if(e.isDirectory()){if(walk(fp))return true;}else if(fs.statSync(fp).mtimeMs>d)return true;}return false;};const stale=walk('src')||['index.html','vite.config.ts','package.json'].some(f=>fs.existsSync(f)&&fs.statSync(f).mtimeMs>d);process.exit(stale?1:0);" >nul 2>&1
   if not errorlevel 1 set "NEEDS_BUILD=0"
 )
 

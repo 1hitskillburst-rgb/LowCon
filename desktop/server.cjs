@@ -1188,10 +1188,68 @@ function startDesktopServer(distDir, options = {}) {
       }
       return;
     }
+    const parsedReqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const requestedAccountId = workspaceSync.sanitizeAccountId(
+      parsedReqUrl.searchParams.get('account') || '',
+    );
+
+    if (urlPath === '/api/accounts' && req.method === 'GET') {
+      if (validateProxyRequestOrigin(req, res)) {
+        const reg = workspaceSync.readAccountsRegistry();
+        sendJson(res, 200, { ok: true, ...reg });
+      }
+      return;
+    }
+    if (urlPath === '/api/accounts/select' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        readJsonBody(req, 64 * 1024)
+          .then((body) => {
+            const result = workspaceSync.selectActiveAccount(body && body.accountId);
+            sendJson(res, result.ok ? 200 : 400, result);
+          })
+          .catch((err) => {
+            const status = err instanceof HttpError ? err.statusCode : 500;
+            sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          });
+      }
+      return;
+    }
+    if (urlPath === '/api/accounts/create' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        readJsonBody(req, 64 * 1024)
+          .then((body) => {
+            const result = workspaceSync.createWorkspaceAccount({
+              label: body && body.label,
+              isTest: body && body.isTest === true,
+            });
+            sendJson(res, result.ok ? 200 : 400, result);
+          })
+          .catch((err) => {
+            const status = err instanceof HttpError ? err.statusCode : 500;
+            sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          });
+      }
+      return;
+    }
+    if (urlPath === '/api/accounts/reset' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        readJsonBody(req, 64 * 1024)
+          .then((body) => {
+            const result = workspaceSync.resetAccountSyncState(body && body.accountId);
+            sendJson(res, result.ok ? 200 : 400, result);
+          })
+          .catch((err) => {
+            const status = err instanceof HttpError ? err.statusCode : 500;
+            sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          });
+      }
+      return;
+    }
+
     if (urlPath === '/api/workspace/sync' && req.method === 'GET') {
       if (validateProxyRequestOrigin(req, res)) {
-        const state = workspaceSync.readWorkspaceSyncState();
-        sendJson(res, 200, { ok: true, state });
+        const state = workspaceSync.readWorkspaceSyncState(undefined, requestedAccountId);
+        sendJson(res, 200, { ok: true, accountId: requestedAccountId, state });
       }
       return;
     }
@@ -1202,7 +1260,11 @@ function startDesktopServer(distDir, options = {}) {
       if (validateProxyRequestOrigin(req, res)) {
         readJsonBody(req, 16 * 1024 * 1024)
           .then((body) => {
-            const writeRes = workspaceSync.writeWorkspaceSyncState(body);
+            const writeRes = workspaceSync.writeWorkspaceSyncState(
+              body,
+              undefined,
+              requestedAccountId,
+            );
             sendJson(res, writeRes.ok ? 200 : 400, writeRes);
           })
           .catch((err) => {
