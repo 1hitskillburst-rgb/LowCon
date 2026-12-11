@@ -1273,9 +1273,11 @@ export function shouldNudgeIncompletePlan(params: {
   sessionKind: 'chat' | 'agent';
   steps: AgentPlanStep[];
   stopReason?: string;
-  autoContinueEnabled: boolean;
+  autoContinueEnabled?: boolean;
   incompletePlanNudgesUsed: number;
+  consecutiveIncompletePlanNudges?: number;
   maxIncompletePlanNudges?: number;
+  maxConsecutivePlanNudges?: number;
   round: number;
   maxTotalSteps: number;
   toolRoundsCompleted: number;
@@ -1286,13 +1288,18 @@ export function shouldNudgeIncompletePlan(params: {
   cancelledDuringApproval: boolean;
   hasVisibleText: boolean;
 }): boolean {
-  const maxNudges = params.maxIncompletePlanNudges ?? 2;
+  const maxNudges =
+    params.maxIncompletePlanNudges ?? Math.min(12, Math.max(4, params.steps.length * 2));
+  const maxConsecutive = params.maxConsecutivePlanNudges ?? 2;
+  const consecutiveUsed =
+    params.consecutiveIncompletePlanNudges ?? params.incompletePlanNudgesUsed;
+
   if (
     params.sessionKind !== 'agent' ||
     params.steps.length === 0 ||
-    !params.autoContinueEnabled ||
     params.stopReason === 'max_tokens' ||
     params.incompletePlanNudgesUsed >= maxNudges ||
+    consecutiveUsed >= maxConsecutive ||
     params.round >= params.maxTotalSteps - 1 ||
     params.toolRoundsCompleted >= params.maxToolRounds ||
     params.forceFinalTextRound ||
@@ -1337,7 +1344,7 @@ export function buildIncompletePlanNudge(steps: AgentPlanStep[]): string {
     })
     .join('; ');
   const first = unfinished[0];
-  return `Execution plan is still incomplete (${doneCount}/${steps.length} done). Remaining steps: ${listing}. Do NOT skip unfinished steps. Execute step ${first.index} ("${first.step.title}") now using your tools, and call \`update_plan\` with the full checklist to mark each step \`done\` as you finish it (or \`skipped\` if genuinely unnecessary) before giving your final answer.`;
+  return `Execution plan is still incomplete (${doneCount}/${steps.length} done). Remaining steps: ${listing}. Do NOT pause to ask the user to continue or confirm, and do NOT skip unfinished steps. Execute step ${first.index} ("${first.step.title}") automatically right now using your tools, and call \`update_plan\` with the full checklist to mark each step \`done\` as you finish it (or \`skipped\` if genuinely unnecessary) until every step is complete.`;
 }
 
 function normalizePlanTitleKey(title: string): string {

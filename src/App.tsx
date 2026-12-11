@@ -2554,6 +2554,7 @@ export const App: React.FC = () => {
     let currentTurnThinkingText = existingThinkingText;
     let autoContinuationHops = 0;
     let incompletePlanNudgesUsed = 0;
+    let consecutiveIncompletePlanNudges = 0;
     let roundsSincePlanUpdate = 0;
     let didEmptyAnswerNudge = false;
     let currentStepReasoningOverride: 'low' | 'medium' | 'high' | undefined =
@@ -2565,7 +2566,8 @@ export const App: React.FC = () => {
 
     const maxToolRounds =
       sessionKind === 'agent' ? agentProfile.maxToolRounds : MAX_TOOL_ROUNDS;
-    const maxTotalSteps = maxToolRounds + MAX_AUTO_CONTINUATION_HOPS + 4;
+    const maxTotalSteps =
+      maxToolRounds + MAX_AUTO_CONTINUATION_HOPS + (sessionKind === 'agent' ? 12 : 4);
     let toolRoundsCompleted = 0;
     let didInjectFinalRoundWrapUp = false;
 
@@ -2788,6 +2790,7 @@ export const App: React.FC = () => {
 
       if (!hasToolCalls) {
         const autoContinueEnabled =
+          sessionKind === 'agent' ||
           workspaceRef.current.settings.autoContinueOnMaxTokens !== false;
         const canAutoContinue =
           autoContinueEnabled &&
@@ -2821,7 +2824,12 @@ export const App: React.FC = () => {
             currentStepReasoningOverride = undefined;
           } else {
             const hasNonPlanToolWork = toolActivityLabels.some((l) => !l.startsWith('Plan:'));
-            if (hasNonPlanToolWork || autoContinuationHops >= MAX_AUTO_CONTINUATION_HOPS) {
+            const hasRemainingPlanSteps =
+              sessionKind === 'agent' && getIncompletePlanSteps(activePlanSteps).length > 0;
+            if (
+              !hasRemainingPlanSteps &&
+              (hasNonPlanToolWork || autoContinuationHops >= MAX_AUTO_CONTINUATION_HOPS)
+            ) {
               forceFinalTextRound = true;
             }
             inTurnToolTurns.push({
@@ -2829,7 +2837,7 @@ export const App: React.FC = () => {
               role: 'user',
               content: buildThinkingHandoffInstruction(
                 currentTurnThinkingText,
-                !forceFinalTextRound && !hasNonPlanToolWork,
+                !forceFinalTextRound && (hasRemainingPlanSteps || !hasNonPlanToolWork),
                 toolActivityLabels,
               ),
             });
@@ -2849,6 +2857,65 @@ export const App: React.FC = () => {
           logger.warn(
             'chat',
             `Auto-continue context assembly failed (${contAssembly.code}); finalizing current output.`,
+          );
+        }
+
+        // In Agent mode, automatically advance through remaining execution plan steps without
+        // asking the user to click Continue. Check this BEFORE empty-answer finalization so a
+        // silent pause mid-plan keeps tools enabled instead of forcing a premature text wrap-up.
+        if (
+          shouldNudgeIncompletePlan({
+            sessionKind,
+            steps: activePlanSteps,
+            stopReason: outcome.stopReason,
+            autoContinueEnabled,
+            incompletePlanNudgesUsed,
+            consecutiveIncompletePlanNudges,
+            round,
+            maxTotalSteps,
+            toolRoundsCompleted,
+            maxToolRounds,
+            forceFinalTextRound,
+            hadUnresolvedToolError,
+            hadDeniedApproval,
+            cancelledDuringApproval,
+            hasVisibleText: accumulatedVisibleText.trim().length > 0,
+          })
+        ) {
+          incompletePlanNudgesUsed += 1;
+          consecutiveIncompletePlanNudges += 1;
+          const remaining = getIncompletePlanSteps(activePlanSteps);
+          logger.info(
+            'chat',
+            `Agent stopped with ${remaining.length} incomplete plan step(s); automatically advancing to next step (nudge #${incompletePlanNudgesUsed}, consecutive ${consecutiveIncompletePlanNudges}/2).`,
+          );
+          if (cleanedStepRaw.trim().length > 0) {
+            inTurnToolTurns.push({
+              id: `plan_pause_asst_${round}_${createUuid().slice(0, 6)}`,
+              role: 'assistant',
+              content: cleanedStepRaw,
+            });
+          }
+          inTurnToolTurns.push({
+            id: `plan_nudge_${round}_${createUuid().slice(0, 6)}`,
+            role: 'user',
+            content: buildIncompletePlanNudge(activePlanSteps),
+          });
+          currentStepOverlapPrefix = undefined;
+          currentStepReasoningOverride = undefined;
+          const planNudgeAssembly = assembleWithCompaction(inTurnToolTurns);
+          if (planNudgeAssembly.ok) {
+            currentInspection = planNudgeAssembly.inspection;
+            setLastTurnInspection(currentInspection);
+            updateAssistantMessage((m) => ({
+              ...m,
+              turnBudget: buildTurnContextBudget(currentInspection),
+            }));
+            continue;
+          }
+          logger.warn(
+            'chat',
+            `Incomplete-plan nudge assembly failed (${planNudgeAssembly.code}); finalizing with current plan state.`,
           );
         }
 
@@ -2891,64 +2958,6 @@ export const App: React.FC = () => {
           );
         }
 
-        // In Agent mode, if the model stopped cleanly while execution plan steps remain unfinished
-        // (e.g., it narrated next steps without calling a tool or skipped ahead), issue a bounded
-        // nudge so it actually completes or explicitly skips the remaining steps in order.
-        if (
-          shouldNudgeIncompletePlan({
-            sessionKind,
-            steps: activePlanSteps,
-            stopReason: outcome.stopReason,
-            autoContinueEnabled,
-            incompletePlanNudgesUsed,
-            maxIncompletePlanNudges: 2,
-            round,
-            maxTotalSteps,
-            toolRoundsCompleted,
-            maxToolRounds,
-            forceFinalTextRound,
-            hadUnresolvedToolError,
-            hadDeniedApproval,
-            cancelledDuringApproval,
-            hasVisibleText: accumulatedVisibleText.trim().length > 0,
-          })
-        ) {
-          incompletePlanNudgesUsed += 1;
-          const remaining = getIncompletePlanSteps(activePlanSteps);
-          logger.info(
-            'chat',
-            `Agent stopped with ${remaining.length} incomplete plan step(s); issuing plan continuation nudge (${incompletePlanNudgesUsed}/2).`,
-          );
-          if (cleanedStepRaw.trim().length > 0) {
-            inTurnToolTurns.push({
-              id: `plan_pause_asst_${round}_${createUuid().slice(0, 6)}`,
-              role: 'assistant',
-              content: cleanedStepRaw,
-            });
-          }
-          inTurnToolTurns.push({
-            id: `plan_nudge_${round}_${createUuid().slice(0, 6)}`,
-            role: 'user',
-            content: buildIncompletePlanNudge(activePlanSteps),
-          });
-          currentStepOverlapPrefix = undefined;
-          currentStepReasoningOverride = undefined;
-          const planNudgeAssembly = assembleWithCompaction(inTurnToolTurns);
-          if (planNudgeAssembly.ok) {
-            currentInspection = planNudgeAssembly.inspection;
-            setLastTurnInspection(currentInspection);
-            updateAssistantMessage((m) => ({
-              ...m,
-              turnBudget: buildTurnContextBudget(currentInspection),
-            }));
-            continue;
-          }
-          logger.warn(
-            'chat',
-            `Incomplete-plan nudge assembly failed (${planNudgeAssembly.code}); finalizing with current plan state.`,
-          );
-        }
-
         if (
           incompletePlanNudgesUsed > 0 &&
           getIncompletePlanSteps(activePlanSteps).length > 0
@@ -2976,9 +2985,10 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Tool round succeeded — reset continuation step hints for subsequent response
+      // Tool round succeeded — reset continuation step hints and consecutive stall nudges
       pauseThinkingTimer();
       toolRoundsCompleted += 1;
+      consecutiveIncompletePlanNudges = 0;
       currentStepOverlapPrefix = undefined;
       currentStepReasoningOverride = undefined;
 

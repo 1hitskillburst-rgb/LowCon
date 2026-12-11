@@ -743,7 +743,28 @@ test('shouldNudgeIncompletePlan, compact update_plan schema, and Working State s
     }),
     true,
   );
-  // Bounded after 2 nudges
+  // Automatic step progression works across multi-step plans even when chat autoContinueEnabled is false
+  assert.equal(
+    shouldNudgeIncompletePlan({
+      sessionKind: 'agent',
+      steps: unfinished,
+      stopReason: 'stop',
+      autoContinueEnabled: false,
+      incompletePlanNudgesUsed: 3,
+      consecutiveIncompletePlanNudges: 0,
+      round: 5,
+      maxTotalSteps: 22,
+      toolRoundsCompleted: 4,
+      maxToolRounds: 10,
+      forceFinalTextRound: false,
+      hadUnresolvedToolError: false,
+      hadDeniedApproval: false,
+      cancelledDuringApproval: false,
+      hasVisibleText: true,
+    }),
+    true,
+  );
+  // Bounded after 2 consecutive stalls with no tool progress (prevents infinite loops)
   assert.equal(
     shouldNudgeIncompletePlan({
       sessionKind: 'agent',
@@ -751,8 +772,9 @@ test('shouldNudgeIncompletePlan, compact update_plan schema, and Working State s
       stopReason: 'stop',
       autoContinueEnabled: true,
       incompletePlanNudgesUsed: 2,
+      consecutiveIncompletePlanNudges: 2,
       round: 4,
-      maxTotalSteps: 14,
+      maxTotalSteps: 22,
       toolRoundsCompleted: 2,
       maxToolRounds: 10,
       forceFinalTextRound: false,
@@ -775,8 +797,9 @@ test('shouldNudgeIncompletePlan, compact update_plan schema, and Working State s
       stopReason: 'stop',
       autoContinueEnabled: true,
       incompletePlanNudgesUsed: 0,
+      consecutiveIncompletePlanNudges: 0,
       round: 3,
-      maxTotalSteps: 14,
+      maxTotalSteps: 22,
       toolRoundsCompleted: 3,
       maxToolRounds: 10,
       forceFinalTextRound: false,
@@ -791,7 +814,8 @@ test('shouldNudgeIncompletePlan, compact update_plan schema, and Working State s
   const nudgeText = buildIncompletePlanNudge(unfinished);
   assert.match(nudgeText, /1\/3 done/);
   assert.match(nudgeText, /Edit app\.ts/);
-  assert.match(nudgeText, /Do NOT skip unfinished steps/);
+  assert.match(nudgeText, /Do NOT pause to ask the user to continue or confirm/);
+  assert.match(nudgeText, /do NOT skip unfinished steps/i);
 
   // Compact tool schema for 8K models retains status enum and sequential instructions
   const ws = createDefaultWorkspace();
