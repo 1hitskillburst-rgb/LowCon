@@ -81,11 +81,30 @@ export const PromptInspectorModal: React.FC<PromptInspectorModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          {inspection.totalTokens > inspection.budgetPartition.promptBudget && (
+            <div
+              role="alert"
+              data-testid="prompt-inspector-overflow-alert"
+              className="rounded-[6px] border border-[var(--lc-danger)]/40 bg-[var(--lc-danger)]/10 px-3.5 py-2.5 text-[12.5px] leading-snug text-[var(--lc-danger)]"
+            >
+              Mandatory prompt content ({formatNumber(inspection.totalTokens)} tokens) exceeds the{' '}
+              {formatNumber(inspection.budgetPartition.promptBudget)}-token prompt budget by{' '}
+              {formatNumber(inspection.totalTokens - inspection.budgetPartition.promptBudget)} tokens.
+              Shorten your message, unpin notes, or raise the Working Context Cap in Settings.
+            </div>
+          )}
+
           {/* Quick Budget Stats Summary Card */}
           <div className="grid grid-cols-4 gap-3 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-3.5 py-2.5 text-[var(--lc-panel-ink)]">
             <div>
               <div className="text-[11px] text-[var(--lc-panel-mute)]">Prompt Packed</div>
-              <div className="text-[13px] font-bold text-[var(--lc-panel-ink)]">
+              <div
+                className={`text-[13px] font-bold ${
+                  inspection.totalTokens > inspection.budgetPartition.promptBudget
+                    ? 'text-[var(--lc-danger)]'
+                    : 'text-[var(--lc-panel-ink)]'
+                }`}
+              >
                 {formatNumber(inspection.totalTokens)} / {formatNumber(inspection.budgetPartition.promptBudget)}
               </div>
             </div>
@@ -103,7 +122,13 @@ export const PromptInspectorModal: React.FC<PromptInspectorModalProps> = ({
             </div>
             <div>
               <div className="text-[11px] text-[var(--lc-panel-mute)]">Remaining Free</div>
-              <div className="text-[13px] font-bold text-[var(--lc-success)]">
+              <div
+                className={`text-[13px] font-bold ${
+                  inspection.totalTokens > inspection.budgetPartition.promptBudget
+                    ? 'text-[var(--lc-danger)]'
+                    : 'text-[var(--lc-success)]'
+                }`}
+              >
                 {formatNumber(inspection.remainingCapacity)} tokens
               </div>
             </div>
@@ -136,8 +161,8 @@ export const PromptInspectorModal: React.FC<PromptInspectorModalProps> = ({
                 INCLUDED IN THIS PROMPT ({inspection.includedItems.length})
               </div>
               <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-2.5 text-[12px]">
-                {inspection.includedItems.map((item) => (
-                  <div key={`${item.kind}-${item.id}`} className="text-[var(--lc-surf-ink)]">
+                {inspection.includedItems.map((item, idx) => (
+                  <div key={`${item.kind}-${item.id}-${idx}`} className="text-[var(--lc-surf-ink)]">
                     <span className="font-semibold text-[var(--lc-success)]">✓</span> {item.label}{' '}
                     <span className="text-[var(--lc-surf-mute)]">({formatNumber(item.tokens)} tok)</span>
                   </div>
@@ -155,8 +180,8 @@ export const PromptInspectorModal: React.FC<PromptInspectorModalProps> = ({
                     No candidates trimmed — all items fit cleanly within the prompt budget.
                   </p>
                 ) : (
-                  inspection.excludedCandidates.map((ex) => (
-                    <div key={`${ex.kind}-${ex.id}`}>
+                  inspection.excludedCandidates.map((ex, idx) => (
+                    <div key={`${ex.kind}-${ex.id}-${idx}`}>
                       <div className="font-semibold text-[var(--lc-surf-ink2)]">✕ {ex.label}</div>
                       <div className="pl-3 text-[11px] text-[var(--lc-surf-mute)]">{ex.reason}</div>
                     </div>

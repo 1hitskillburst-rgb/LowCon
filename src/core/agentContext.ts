@@ -187,6 +187,7 @@ export function formatWorkingStateDigest(
   state: AgentWorkingState,
   planSteps: AgentPlanStep[] = [],
   maxChars = 760,
+  options?: { stalePlanRounds?: number },
 ): string {
   if (!hasWorkingStateContent(state, planSteps)) {
     return '';
@@ -221,7 +222,12 @@ export function formatWorkingStateDigest(
         : nextPending
           ? `next="${nextPending.title.slice(0, 48)}"`
           : 'all done';
-    lines.push(`Plan (${doneCount}/${planSteps.length}, ${focusNote}): ${stepSummary}`);
+    const hasUnfinished = doneCount < planSteps.length;
+    const staleHint =
+      hasUnfinished && (options?.stalePlanRounds ?? 0) >= 2
+        ? ' — call update_plan to mark finished steps done before advancing'
+        : '';
+    lines.push(`Plan (${doneCount}/${planSteps.length}, ${focusNote}): ${stepSummary}${staleHint}`);
   }
 
   const modEntries = Object.entries(state.modifiedFiles);

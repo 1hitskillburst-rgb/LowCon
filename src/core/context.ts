@@ -81,7 +81,12 @@ export interface AssemblyOptions {
 
 export type AssemblyResult =
   | { ok: true; inspection: PromptInspection }
-  | { ok: false; code: 'EMPTY_USER_MESSAGE' | 'INVALID_BUDGET' | 'MANDATORY_EXCEEDS_BUDGET'; message: string };
+  | {
+      ok: false;
+      code: 'EMPTY_USER_MESSAGE' | 'INVALID_BUDGET' | 'MANDATORY_EXCEEDS_BUDGET';
+      message: string;
+      overflowInspection?: PromptInspection;
+    };
 
 const SPECIAL_TOKEN_PATTERNS = [
   '<|im_start|>',
@@ -215,6 +220,8 @@ export function renderFullChatTemplate(
 ): string {
   const sys = systemContent?.trim() ?? '';
   const userTrimmed = currentUserContent.trim();
+  const omitTrailingEmptyUser =
+    !userTrimmed && history.length > 0 && history[history.length - 1].role === 'assistant';
 
   switch (templateType) {
     case 'ChatML': {
@@ -223,7 +230,9 @@ export function renderFullChatTemplate(
       for (const h of history) {
         out += `<|im_start|>${h.role}\n${h.content.trim()}<|im_end|>\n`;
       }
-      out += `<|im_start|>user\n${userTrimmed}<|im_end|>\n<|im_start|>assistant\n`;
+      if (!omitTrailingEmptyUser) {
+        out += `<|im_start|>user\n${userTrimmed}<|im_end|>\n<|im_start|>assistant\n`;
+      }
       return out;
     }
     case 'Llama3': {
@@ -232,7 +241,9 @@ export function renderFullChatTemplate(
       for (const h of history) {
         out += `<|start_header_id|>${h.role}<|end_header_id|>\n\n${h.content.trim()}<|eot_id|>`;
       }
-      out += `<|start_header_id|>user<|end_header_id|>\n\n${userTrimmed}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n`;
+      if (!omitTrailingEmptyUser) {
+        out += `<|start_header_id|>user<|end_header_id|>\n\n${userTrimmed}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n`;
+      }
       return out;
     }
     case 'Llama2': {
@@ -254,7 +265,11 @@ export function renderFullChatTemplate(
           out += ` ${h.content.trim()} </s>`;
         }
       }
-      out += `<s>[INST] ${userTrimmed} [/INST] `;
+      if (!omitTrailingEmptyUser) {
+        out += firstUser
+          ? `[INST] ${sysBlock}${userTrimmed} [/INST] `
+          : `<s>[INST] ${userTrimmed} [/INST] `;
+      }
       return out;
     }
     case 'Mistral': {
@@ -276,7 +291,11 @@ export function renderFullChatTemplate(
           out += ` ${h.content.trim()}</s>`;
         }
       }
-      out += `[INST] ${userTrimmed} [/INST]`;
+      if (!omitTrailingEmptyUser) {
+        out += firstUser
+          ? `[INST] ${sysPrefix}${userTrimmed} [/INST]`
+          : `[INST] ${userTrimmed} [/INST]`;
+      }
       return out;
     }
     case 'Gemma': {
@@ -286,7 +305,9 @@ export function renderFullChatTemplate(
         const gRole = h.role === 'assistant' ? 'model' : 'user';
         out += `<start_of_turn>${gRole}\n${h.content.trim()}<end_of_turn>\n`;
       }
-      out += `<start_of_turn>user\n${userTrimmed}<end_of_turn>\n<start_of_turn>model\n`;
+      if (!omitTrailingEmptyUser) {
+        out += `<start_of_turn>user\n${userTrimmed}<end_of_turn>\n<start_of_turn>model\n`;
+      }
       return out;
     }
     case 'Raw': {
@@ -296,7 +317,9 @@ export function renderFullChatTemplate(
         const label = h.role === 'assistant' ? 'Assistant' : 'User';
         out += `${label}: ${h.content.trim()}\n\n`;
       }
-      out += `User: ${userTrimmed}\n\nAssistant:\n`;
+      if (!omitTrailingEmptyUser) {
+        out += `User: ${userTrimmed}\n\nAssistant:\n`;
+      }
       return out;
     }
   }
@@ -444,14 +467,17 @@ function renderStructuredAndPrompt(
   const hasTrailingUserContent = finalUserText.length > 0 || userImageUrls.length > 0;
   const isContinuationWithoutNewUser = !hasTrailingUserContent && turns.length > 0;
   const templateTurns = turns.map(formatTurnForTemplate);
-  const exactRenderedPrompt = isContinuationWithoutNewUser
-    ? renderFullChatTemplate(
-        templateType,
-        systemText,
-        templateTurns.slice(0, -1),
-        templateTurns[templateTurns.length - 1].content,
-      )
-    : renderFullChatTemplate(templateType, systemText, templateTurns, finalUserText);
+  const lastTemplateTurnIsUser =
+    templateTurns.length > 0 && templateTurns[templateTurns.length - 1].role === 'user';
+  const exactRenderedPrompt =
+    isContinuationWithoutNewUser && lastTemplateTurnIsUser
+      ? renderFullChatTemplate(
+          templateType,
+          systemText,
+          templateTurns.slice(0, -1),
+          templateTurns[templateTurns.length - 1].content,
+        )
+      : renderFullChatTemplate(templateType, systemText, templateTurns, finalUserText);
 
   const structuredMessages: StructuredChatMessage[] = [];
   if (systemText.trim()) {
@@ -698,6 +724,22 @@ export function assembleContext(
     while (workingTurns.length > 0 && workingTurns[0].role === 'tool' && !workingTurns[0].isPinned) {
       removedGroup.push(workingTurns.shift()!);
     }
+    // If removing the oldest plain user turn exposed an orphaned leading plain assistant reply
+    // (and another turn or current user message remains), drop that paired reply too so
+    // role-alternating templates (Llama2/Mistral/Gemma) never begin with an assistant turn.
+    if (
+      removeIdx === 0 &&
+      candidate.role === 'user' &&
+      workingTurns.length > 0 &&
+      workingTurns[0].role === 'assistant' &&
+      !workingTurns[0].isPinned &&
+      !(workingTurns[0].toolCalls && workingTurns[0].toolCalls.length > 0) &&
+      (workingTurns.length > 1 ||
+        candidates.currentUserMessage.trim().length > 0 ||
+        currentUserImageUrls.length > 0)
+    ) {
+      removedGroup.push(workingTurns.shift()!);
+    }
 
     for (const removed of removedGroup) {
       const removedPreview =
@@ -758,22 +800,15 @@ export function assembleContext(
     currentTokens = calcRenderedTokens(rendered.exactRenderedPrompt, workingTurns);
   }
 
-  // Stage 5: Mandatory Content Verification (NEVER silently clip)
-  if (currentTokens > promptBudget) {
-    const coreTok = estimateTokensConservative(coreInstruction) + toolsTokens;
-    const userTok =
-      estimateTokensConservative(candidates.currentUserMessage) +
-      estimateImageTokensConservative(currentUserImageUrls.length);
-    const pinnedTok = pinnedFacts.reduce(
-      (sum, f) => sum + estimateTokensConservative(`${f.title}: ${f.content}`),
-      0,
-    );
-    return {
-      ok: false,
-      code: 'MANDATORY_EXCEEDS_BUDGET',
-      message: `Mandatory content requires ${currentTokens} tokens (User message: ${userTok}, Core: ${coreTok}, Pinned rules: ${pinnedTok}), exceeding the ${promptBudget}-token prompt budget (Model limit: ${partition.modelLimit}, Output reserve: ${partition.outputReserve}, Safety margin: ${partition.safetyMargin}). Shorten your message, unpin notes, or increase the context limit in Settings.`,
-    };
-  }
+  const exceedsMandatoryBudget = currentTokens > promptBudget;
+  const coreTokForError = estimateTokensConservative(coreInstruction) + toolsTokens;
+  const userTokForError =
+    estimateTokensConservative(candidates.currentUserMessage) +
+    estimateImageTokensConservative(currentUserImageUrls.length);
+  const pinnedTokForError = pinnedFacts.reduce(
+    (sum, f) => sum + estimateTokensConservative(`${f.title}: ${f.content}`),
+    0,
+  );
 
   // Section breakdown using explicit segmentKey (fixes section-name mismatch bug)
   const sections: SectionTokenBreakdown[] = [];
@@ -914,9 +949,19 @@ export function assembleContext(
   const hasCurrentUserMsg =
     candidates.currentUserMessage.trim().length > 0 || currentUserImageUrls.length > 0;
   const currentImgTokens = estimateImageTokensConservative(currentUserImageUrls.length);
+  const effectiveCurrentUserText = (() => {
+    let txt = candidates.currentUserMessage.trim();
+    if (!txt && currentUserImageUrls.length > 0) {
+      txt = 'Please analyze the attached image(s).';
+    }
+    if (includeMetadata && candidates.currentUserMetadata?.trim()) {
+      txt += `\n[Context Metadata: ${candidates.currentUserMetadata.trim()}]`;
+    }
+    return txt;
+  })();
   const userTokens =
-    (candidates.currentUserMessage.trim().length > 0
-      ? estimateTokensConservative(candidates.currentUserMessage)
+    (effectiveCurrentUserText.length > 0
+      ? estimateTokensConservative(effectiveCurrentUserText)
       : 0) + currentImgTokens;
   const recentTotal = turnsTokens + userTokens;
   sections.push({
@@ -987,23 +1032,35 @@ export function assembleContext(
     ...workingSummaries.map((s) => s.id),
   ];
 
+  const inspection: PromptInspection = {
+    exactRenderedPrompt: rendered.exactRenderedPrompt,
+    structuredMessages: rendered.structuredMessages,
+    ...(activeTools ? { tools: activeTools } : {}),
+    totalTokens: packedTotal,
+    isExactCount: false,
+    tokenizerName: 'Conservative Token Estimator (heuristic + 15% cushion)',
+    templateType: options.templateType,
+    budgetPartition: partition,
+    remainingCapacity,
+    sections,
+    includedItems,
+    excludedCandidates,
+    includedMemoryIds,
+  };
+
+  // Stage 5: Mandatory Content Verification (NEVER silently clip, while exposing true overflow breakdown for preview)
+  if (exceedsMandatoryBudget) {
+    return {
+      ok: false,
+      code: 'MANDATORY_EXCEEDS_BUDGET',
+      message: `Mandatory content requires ${currentTokens} tokens (User message: ${userTokForError}, Core: ${coreTokForError}, Pinned rules: ${pinnedTokForError}), exceeding the ${promptBudget}-token prompt budget (Model limit: ${partition.modelLimit}, Output reserve: ${partition.outputReserve}, Safety margin: ${partition.safetyMargin}). Shorten your message, unpin notes, or increase the context limit in Settings.`,
+      overflowInspection: inspection,
+    };
+  }
+
   return {
     ok: true,
-    inspection: {
-      exactRenderedPrompt: rendered.exactRenderedPrompt,
-      structuredMessages: rendered.structuredMessages,
-      ...(activeTools ? { tools: activeTools } : {}),
-      totalTokens: packedTotal,
-      isExactCount: false,
-      tokenizerName: 'Conservative Token Estimator (heuristic + 15% cushion)',
-      templateType: options.templateType,
-      budgetPartition: partition,
-      remainingCapacity,
-      sections,
-      includedItems,
-      excludedCandidates,
-      includedMemoryIds,
-    },
+    inspection,
   };
 }
 
@@ -1077,6 +1134,22 @@ export function getPackedTokens(budget: TurnContextBudget): number {
 
 export function getFreeTokens(budget: TurnContextBudget): number {
   return budget.segments.find((s) => s.key === 'free')?.tokens ?? 0;
+}
+
+export function getHeldTokens(budget: TurnContextBudget): number {
+  return budget.segments
+    .filter((s) => s.isHeld)
+    .reduce((sum, s) => sum + s.tokens, 0);
+}
+
+export function getPromptBudgetTokens(budget: TurnContextBudget): number {
+  return Math.max(0, budget.totalLimit - getHeldTokens(budget));
+}
+
+export function getOverflowTokens(budget: TurnContextBudget): number {
+  const promptBudget = getPromptBudgetTokens(budget);
+  const packed = getPackedTokens(budget);
+  return Math.max(0, packed - promptBudget);
 }
 
 export function getPackedPercentage(budget: TurnContextBudget): number {

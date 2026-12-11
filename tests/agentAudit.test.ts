@@ -15,11 +15,14 @@ import {
   parseModelParameterCountBillions,
   resolveAgentExecutionProfile,
 } from '../src/core/agentPolicy';
+import { createEmptyWorkingState, formatWorkingStateDigest } from '../src/core/agentContext';
 import { assembleContext } from '../src/core/context';
 import { extractFallbackToolCallsFromText } from '../src/core/inference';
 import {
+  buildIncompletePlanNudge,
   buildLocalToolsPolicySection,
   EDIT_PROJECT_FILE_TOOL_NAME,
+  executeUpdatePlanTool,
   finalizeCompletedPlanSteps,
   LIST_FILES_TOOL_NAME,
   parseEditProjectFileArgs,
@@ -28,6 +31,7 @@ import {
   RUN_CHECK_TOOL_NAME,
   SEARCH_IN_FILES_TOOL_NAME,
   selectOptInLocalAndMcpTools,
+  shouldNudgeIncompletePlan,
   UPDATE_PLAN_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
 } from '../src/core/localTools';
@@ -562,3 +566,254 @@ test('Express /api/project/preview-diff and /api/project/edit-file enforce appro
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Agent update_plan merges partial updates, preserves done progress, enforces single active step, and warns on skipped steps', () => {
+  const initial = executeUpdatePlanTool(
+    JSON.stringify({
+      steps: [
+        { title: 'Inspect app.ts', status: 'in_progress' },
+        { title: 'Edit app.ts', status: 'in_progress' },
+        { title: 'Update styles.css', status: 'pending' },
+        { title: 'Run tests', status: 'pending' },
+      ],
+    }),
+  );
+  assert.equal(initial.ok, true);
+  if (!initial.ok) return;
+  // Duplicate in_progress is normalized to a single active step
+  assert.deepEqual(
+    initial.steps.map((s) => s.status),
+    ['in_progress', 'pending', 'pending', 'pending'],
+  );
+
+  // Partial 1-step update by title merges into previousSteps instead of wiping the checklist
+  const partialByTitle = executeUpdatePlanTool(
+    JSON.stringify({
+      steps: [{ title: 'Inspect app.ts', status: 'done' }],
+    }),
+    initial.steps,
+  );
+  assert.equal(partialByTitle.ok, true);
+  if (!partialByTitle.ok) return;
+  assert.equal(partialByTitle.steps.length, 4);
+  assert.deepEqual(
+    partialByTitle.steps.map((s) => s.status),
+    ['done', 'in_progress', 'pending', 'pending'],
+  );
+
+  // Single-step update by 1-based step_index also merges cleanly
+  const byIndex = executeUpdatePlanTool(
+    JSON.stringify({ step_index: 2, status: 'done' }),
+    partialByTitle.steps,
+  );
+  assert.equal(byIndex.ok, true);
+  if (!byIndex.ok) return;
+  assert.deepEqual(
+    byIndex.steps.map((s) => s.status),
+    ['done', 'done', 'in_progress', 'pending'],
+  );
+
+  // Copying initial template where earlier done steps were accidentally left as `pending`
+  // while marking the last step `done` preserves earlier `done` progress AND warns about unfinished step 3
+  const outOfOrder = executeUpdatePlanTool(
+    JSON.stringify({
+      steps: [
+        { title: 'Inspect app.ts', status: 'pending' },
+        { title: 'Edit app.ts', status: 'pending' },
+        { title: 'Update styles.css', status: 'pending' },
+        { title: 'Run tests', status: 'done' },
+      ],
+    }),
+    byIndex.steps,
+  );
+  assert.equal(outOfOrder.ok, true);
+  if (!outOfOrder.ok) return;
+  assert.deepEqual(
+    outOfOrder.steps.map((s) => s.status),
+    ['done', 'done', 'in_progress', 'done'],
+  );
+  assert.ok(outOfOrder.warning && outOfOrder.warning.includes('Out-of-order plan update'));
+  assert.ok(outOfOrder.warning.includes('Update styles.css'));
+  const payload = JSON.parse(outOfOrder.toolResultJson) as Record<string, unknown>;
+  assert.equal(payload.remaining_count, 1);
+  assert.ok(Array.isArray(payload.skipped_earlier_steps));
+  assert.ok(Array.isArray(payload.steps));
+});
+
+test('reconcilePlanStepsAfterToolAction blocks out-of-order jumps, handles sandbox tools, and finalizeCompletedPlanSteps refuses false completion', () => {
+  const plan: AgentPlanStep[] = [
+    { title: 'Inspect app.ts', status: 'in_progress' },
+    { title: 'Implement feature in app.ts', status: 'pending' },
+    { title: 'Review and check app.ts changes', status: 'pending' },
+    { title: 'Run tests to verify', status: 'pending' },
+  ];
+
+  // Running a baseline check before implementation finishes must NOT check off step 4
+  const afterEarlyCheck = reconcilePlanStepsAfterToolAction(plan, {
+    toolName: RUN_CHECK_TOOL_NAME,
+    ok: true,
+  });
+  assert.equal(afterEarlyCheck, plan);
+  assert.equal(afterEarlyCheck[3].status, 'pending');
+
+  // Reading app.ts matches step 1 (active), NOT step 3 ("Review and check app.ts")
+  const afterRead = reconcilePlanStepsAfterToolAction(plan, {
+    toolName: READ_FILE_LINES_TOOL_NAME,
+    targetPath: 'src/app.ts',
+    ok: true,
+  });
+  assert.deepEqual(
+    afterRead.map((s) => s.status),
+    ['done', 'in_progress', 'pending', 'pending'],
+  );
+
+  // Reading app.ts again while step 2 (edit) is open must NOT jump over step 2 to check off step 3
+  const afterSecondRead = reconcilePlanStepsAfterToolAction(afterRead, {
+    toolName: READ_FILE_LINES_TOOL_NAME,
+    targetPath: 'src/app.ts',
+    ok: true,
+  });
+  assert.deepEqual(
+    afterSecondRead.map((s) => s.status),
+    ['done', 'in_progress', 'pending', 'pending'],
+  );
+
+  // Sandbox create_file / edit_file reconciles active edit steps too
+  const sandboxPlan: AgentPlanStep[] = [
+    { title: 'Create index.html layout', status: 'in_progress' },
+    { title: 'Update app.js logic', status: 'pending' },
+    { title: 'Summarize final changes', status: 'pending' },
+  ];
+  const afterCreate = reconcilePlanStepsAfterToolAction(sandboxPlan, {
+    toolName: 'create_file',
+    targetPath: 'index.html',
+    ok: true,
+  });
+  assert.deepEqual(
+    afterCreate.map((s) => s.status),
+    ['done', 'in_progress', 'pending'],
+  );
+
+  // finalizeCompletedPlanSteps must NEVER rubber-stamp untouched pending steps
+  const prematureFinalize = finalizeCompletedPlanSteps(afterCreate, 'stop');
+  assert.deepEqual(
+    prematureFinalize.map((s) => s.status),
+    ['done', 'in_progress', 'pending'],
+  );
+
+  // Also respects hadUnresolvedIncompletePlan even when only 1 active step remains
+  const afterEdit = reconcilePlanStepsAfterToolAction(afterCreate, {
+    toolName: 'edit_file',
+    targetPath: 'app.js',
+    ok: true,
+  });
+  assert.deepEqual(
+    afterEdit.map((s) => s.status),
+    ['done', 'done', 'in_progress'],
+  );
+  assert.equal(
+    finalizeCompletedPlanSteps(afterEdit, 'stop', { hadUnresolvedIncompletePlan: true })[2].status,
+    'in_progress',
+  );
+  assert.equal(finalizeCompletedPlanSteps(afterEdit, 'stop')[2].status, 'done');
+});
+
+test('shouldNudgeIncompletePlan, compact update_plan schema, and Working State stale-plan hint enforce step completion', () => {
+  const unfinished: AgentPlanStep[] = [
+    { title: 'Inspect files', status: 'done' },
+    { title: 'Edit app.ts', status: 'in_progress' },
+    { title: 'Run tests', status: 'pending' },
+  ];
+  assert.equal(
+    shouldNudgeIncompletePlan({
+      sessionKind: 'agent',
+      steps: unfinished,
+      stopReason: 'stop',
+      autoContinueEnabled: true,
+      incompletePlanNudgesUsed: 0,
+      round: 2,
+      maxTotalSteps: 14,
+      toolRoundsCompleted: 2,
+      maxToolRounds: 10,
+      forceFinalTextRound: false,
+      hadUnresolvedToolError: false,
+      hadDeniedApproval: false,
+      cancelledDuringApproval: false,
+      hasVisibleText: true,
+    }),
+    true,
+  );
+  // Bounded after 2 nudges
+  assert.equal(
+    shouldNudgeIncompletePlan({
+      sessionKind: 'agent',
+      steps: unfinished,
+      stopReason: 'stop',
+      autoContinueEnabled: true,
+      incompletePlanNudgesUsed: 2,
+      round: 4,
+      maxTotalSteps: 14,
+      toolRoundsCompleted: 2,
+      maxToolRounds: 10,
+      forceFinalTextRound: false,
+      hadUnresolvedToolError: false,
+      hadDeniedApproval: false,
+      cancelledDuringApproval: false,
+      hasVisibleText: true,
+    }),
+    false,
+  );
+  // Pure final summary step with visible text should finish cleanly without nudging
+  const onlySummaryLeft: AgentPlanStep[] = [
+    { title: 'Inspect files', status: 'done' },
+    { title: 'Summarize verified changes', status: 'in_progress' },
+  ];
+  assert.equal(
+    shouldNudgeIncompletePlan({
+      sessionKind: 'agent',
+      steps: onlySummaryLeft,
+      stopReason: 'stop',
+      autoContinueEnabled: true,
+      incompletePlanNudgesUsed: 0,
+      round: 3,
+      maxTotalSteps: 14,
+      toolRoundsCompleted: 3,
+      maxToolRounds: 10,
+      forceFinalTextRound: false,
+      hadUnresolvedToolError: false,
+      hadDeniedApproval: false,
+      cancelledDuringApproval: false,
+      hasVisibleText: true,
+    }),
+    false,
+  );
+
+  const nudgeText = buildIncompletePlanNudge(unfinished);
+  assert.match(nudgeText, /1\/3 done/);
+  assert.match(nudgeText, /Edit app\.ts/);
+  assert.match(nudgeText, /Do NOT skip unfinished steps/);
+
+  // Compact tool schema for 8K models retains status enum and sequential instructions
+  const ws = createDefaultWorkspace();
+  const compactProfile = resolveAgentExecutionProfile({ effectiveContextLimit: 8192, modelId: 'qwen-7b' });
+  const tools = selectOptInLocalAndMcpTools(ws.settings, 'agent', {
+    profile: compactProfile,
+    modelContextLimit: 8192,
+  }).definitions;
+  const planTool = tools.find((t) => t.function.name === UPDATE_PLAN_TOOL_NAME);
+  assert.ok(planTool);
+  assert.match(planTool.function.description, /sequentially/i);
+  const statusSchema = (
+    ((planTool.function.parameters.properties as Record<string, unknown>).steps as Record<string, unknown>)
+      .items as Record<string, unknown>
+  ).properties as Record<string, { enum?: string[] }>;
+  assert.deepEqual(statusSchema.status.enum, ['pending', 'in_progress', 'done', 'failed', 'skipped']);
+
+  // Stale plan hint appears in Working State digest after 2+ rounds without update_plan
+  const workingState = createEmptyWorkingState();
+  const freshDigest = formatWorkingStateDigest(workingState, unfinished, 720, { stalePlanRounds: 1 });
+  assert.ok(!freshDigest.includes('call update_plan'));
+  const staleDigest = formatWorkingStateDigest(workingState, unfinished, 720, { stalePlanRounds: 2 });
+  assert.match(staleDigest, /call update_plan to mark finished steps done/);
+});
+

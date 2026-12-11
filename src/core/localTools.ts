@@ -436,7 +436,7 @@ export const UPDATE_PLAN_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: UPDATE_PLAN_TOOL_NAME,
     description:
-      'Create or update your visible multi-step Agent execution plan (3-8 short imperative steps). Call at the start of non-trivial tasks and update step statuses (pending, in_progress, done, failed, skipped) as you progress.',
+      'Create or update your visible multi-step Agent execution plan (3-8 short imperative steps). Call first on multi-step tasks, work through steps in order with at most one step in_progress, and mark each step done as soon as you complete it (never skip unfinished steps or check off only the last step).',
     parameters: {
       type: 'object',
       properties: {
@@ -581,7 +581,7 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
     [INSPECT_MEDIA_TOOL_NAME]: 'InspectMedia',
     [REVERT_PROJECT_CHANGES_TOOL_NAME]: 'Revert',
     [RUN_CHECK_TOOL_NAME]: 'Check',
-    [UPDATE_PLAN_TOOL_NAME]: 'Plan',
+    [UPDATE_PLAN_TOOL_NAME]: 'Plan steps sequentially; mark each done.',
   };
   const compactDesc =
     shortDescriptions[def.function.name] ??
@@ -711,7 +711,10 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
             type: 'object',
             properties: {
               title: { type: 'string' },
-              status: { type: 'string' },
+              status: {
+                type: 'string',
+                enum: ['pending', 'in_progress', 'done', 'failed', 'skipped'],
+              },
             },
             required: ['title', 'status'],
           },
@@ -894,9 +897,9 @@ export function buildLocalToolsPolicySection(
   if (hasUpdatePlan) {
     sections.push(
       compact
-        ? `[Plan] update_plan tracks steps.`
+        ? `[Plan] update_plan: run steps in order, mark each done.`
         : `[Agent Execution Plan]
-- \`update_plan\`: Track your visible task checklist (\`pending\`, \`in_progress\`, \`done\`, \`failed\`, \`skipped\`). For multi-step work, set an initial 3-6 step plan first, keep the active step \`in_progress\`, and mark steps \`done\` as they finish so your current step remains anchored.`,
+- \`update_plan\`: Track your visible task checklist (\`pending\`, \`in_progress\`, \`done\`, \`failed\`, \`skipped\`). For multi-step work, set an initial 3-6 step plan first, keep exactly one active step \`in_progress\`, work in order, and call \`update_plan\` to mark each step \`done\` as it finishes (or \`skipped\` if no longer needed). Never jump ahead to check off only the last step while earlier steps remain unfinished.`,
     );
   }
 
@@ -952,15 +955,33 @@ function normalizePlanStepStatus(raw: unknown): AgentPlanStepStatus {
   return 'pending';
 }
 
+export function enforceSingleInProgressPlanStep(steps: AgentPlanStep[]): AgentPlanStep[] {
+  let seenInProgress = false;
+  let changed = false;
+  const normalized = steps.map((s) => {
+    if (s.status === 'in_progress') {
+      if (!seenInProgress) {
+        seenInProgress = true;
+        return s;
+      }
+      changed = true;
+      return { ...s, status: 'pending' as const };
+    }
+    return s;
+  });
+  return changed ? normalized : steps;
+}
+
 export function promoteFirstPendingPlanStep(steps: AgentPlanStep[]): AgentPlanStep[] {
-  if (steps.length === 0 || steps.some((s) => s.status === 'in_progress')) {
-    return steps;
+  const singleActive = enforceSingleInProgressPlanStep(steps);
+  if (singleActive.length === 0 || singleActive.some((s) => s.status === 'in_progress')) {
+    return singleActive;
   }
-  const firstPendingIdx = steps.findIndex((s) => s.status === 'pending');
+  const firstPendingIdx = singleActive.findIndex((s) => s.status === 'pending');
   if (firstPendingIdx < 0) {
-    return steps;
+    return singleActive;
   }
-  return steps.map((s, idx) => (idx === firstPendingIdx ? { ...s, status: 'in_progress' } : s));
+  return singleActive.map((s, idx) => (idx === firstPendingIdx ? { ...s, status: 'in_progress' } : s));
 }
 
 function buildTargetKeywordRegex(rawTarget: string): RegExp | null {
@@ -978,6 +999,73 @@ function buildTargetKeywordRegex(rawTarget: string): RegExp | null {
   return null;
 }
 
+const PLAN_VERIFY_STEP_RE = /\b(test|tests|build|check|verify|verification|lint|compile|run|validate|pytest)\b/i;
+const PLAN_EDIT_STEP_RE =
+  /\b(fix|edit|update|modify|implement|create|write|add|wire|connect|refactor|change|build|remove|delete|save|patch|rename|move)\b/i;
+const PLAN_EXPLORE_STEP_RE =
+  /\b(explore|list|discover|scan|search|find|locate|understand|project structure|codebase|workspace)\b/i;
+const PLAN_READ_STEP_RE = /\b(inspect|read|review|examine|check|open|analyze|locate)\b/i;
+const PLAN_FINAL_SUMMARY_STEP_RE =
+  /^\s*(summarize|report|explain|present|deliver|share|outline|recap|respond|answer|conclude|wrap\s+up|final\s+summary)\b/i;
+
+export function isFinalSummaryPlanStepTitle(title: string): boolean {
+  const clean = title.trim();
+  if (!clean) return false;
+  if (PLAN_EDIT_STEP_RE.test(clean) && !/\b(changes|edits|fixes|results|findings|outcome)\b/i.test(clean)) {
+    return false;
+  }
+  if (/\b(run|execute)\s+(tests?|build|check|lint|pytest|npm|node)\b/i.test(clean)) {
+    return false;
+  }
+  return PLAN_FINAL_SUMMARY_STEP_RE.test(clean);
+}
+
+const SANDBOX_EXPLORE_TOOLS = new Set([
+  LIST_FILES_TOOL_NAME,
+  FIND_FILES_TOOL_NAME,
+  SEARCH_IN_FILES_TOOL_NAME,
+  'list_workspace_files',
+  'search_attached_file',
+]);
+
+const SANDBOX_READ_TOOLS = new Set([
+  READ_FILE_LINES_TOOL_NAME,
+  READ_FILES_BATCH_TOOL_NAME,
+  FILE_OUTLINE_TOOL_NAME,
+  'read_attached_chunk',
+]);
+
+function isOpenPlanStatus(status: AgentPlanStepStatus): boolean {
+  return status === 'in_progress' || status === 'pending';
+}
+
+function isReconcilablePlanStatus(status: AgentPlanStepStatus): boolean {
+  return status === 'in_progress' || status === 'pending' || status === 'failed';
+}
+
+/**
+ * Searches candidate indices in priority order: active `in_progress` step first,
+ * then earlier/subsequent open steps up to `maxIndexInclusive`.
+ */
+function findPrioritizedPlanStepIndex(
+  steps: AgentPlanStep[],
+  predicate: (step: AgentPlanStep, idx: number) => boolean,
+  maxIndexInclusive = steps.length - 1,
+): number {
+  const activeIdx = steps.findIndex((s) => s.status === 'in_progress');
+  if (activeIdx >= 0 && activeIdx <= maxIndexInclusive && predicate(steps[activeIdx], activeIdx)) {
+    return activeIdx;
+  }
+  const bound = Math.min(steps.length - 1, maxIndexInclusive);
+  for (let i = 0; i <= bound; i++) {
+    if (i === activeIdx) continue;
+    if (predicate(steps[i], i)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export function reconcilePlanStepsAfterToolAction(
   steps: AgentPlanStep[],
   action: { toolName: string; targetPath?: string; ok: boolean },
@@ -989,10 +1077,9 @@ export function reconcilePlanStepsAfterToolAction(
   // Handle failed check runs by marking the matching verification step failed (until a later pass)
   if (!action.ok) {
     if (action.toolName === RUN_CHECK_TOOL_NAME) {
-      const idx = steps.findIndex(
-        (s) =>
-          (s.status === 'in_progress' || s.status === 'pending') &&
-          /\b(test|tests|build|check|verify|lint|compile|run)\b/i.test(s.title),
+      const idx = findPrioritizedPlanStepIndex(
+        steps,
+        (s) => isOpenPlanStatus(s.status) && PLAN_VERIFY_STEP_RE.test(s.title),
       );
       if (idx >= 0) {
         return steps.map((s, i) => (i === idx ? { ...s, status: 'failed' as const } : s));
@@ -1001,89 +1088,123 @@ export function reconcilePlanStepsAfterToolAction(
     return steps;
   }
 
+  // Boundary guard: never let an early read/list/search jump past an unfinished
+  // edit/write/create/implement step to prematurely check off a trailing review/verify step.
+  const firstOpenEditIdx = steps.findIndex(
+    (s) =>
+      isReconcilablePlanStatus(s.status) &&
+      !/^\s*(inspect|read|review|examine|explore|list|search|find)\b/i.test(s.title) &&
+      PLAN_EDIT_STEP_RE.test(s.title),
+  );
+  const readSearchMaxIdx = firstOpenEditIdx >= 0 ? firstOpenEditIdx - 1 : steps.length - 1;
+
   let matchedIdx = -1;
-  if (
-    action.toolName === LIST_FILES_TOOL_NAME ||
-    action.toolName === FIND_FILES_TOOL_NAME ||
-    action.toolName === SEARCH_IN_FILES_TOOL_NAME
-  ) {
-    matchedIdx = steps.findIndex(
-      (s) =>
-        (s.status === 'in_progress' || s.status === 'pending') &&
-        /\b(explore|list|discover|scan|search|find|locate|understand|project structure|codebase)\b/i.test(
-          s.title,
-        ),
-    );
-  } else if (
-    (action.toolName === READ_FILE_LINES_TOOL_NAME ||
-      action.toolName === READ_FILES_BATCH_TOOL_NAME ||
-      action.toolName === FILE_OUTLINE_TOOL_NAME) &&
-    action.targetPath?.trim()
-  ) {
+  if (SANDBOX_EXPLORE_TOOLS.has(action.toolName)) {
+    if (readSearchMaxIdx >= 0) {
+      matchedIdx = findPrioritizedPlanStepIndex(
+        steps,
+        (s) => isOpenPlanStatus(s.status) && PLAN_EXPLORE_STEP_RE.test(s.title),
+        readSearchMaxIdx,
+      );
+    }
+  } else if (SANDBOX_READ_TOOLS.has(action.toolName) && action.targetPath?.trim()) {
     const rawTarget = action.targetPath.trim().toLowerCase();
     const baseName = rawTarget.split(/[\\/]/).pop() ?? rawTarget;
     const kwRegex = buildTargetKeywordRegex(baseName);
-    matchedIdx = steps.findIndex(
-      (s) =>
-        (s.status === 'in_progress' || s.status === 'pending') &&
-        /\b(inspect|read|review|examine|check|open|analyze)\b/i.test(s.title) &&
-        (s.title.toLowerCase().includes(rawTarget) ||
-          (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
-    );
-    if (matchedIdx < 0 && kwRegex) {
-      matchedIdx = steps.findIndex(
+    if (readSearchMaxIdx >= 0) {
+      matchedIdx = findPrioritizedPlanStepIndex(
+        steps,
         (s) =>
-          (s.status === 'in_progress' || s.status === 'pending') &&
-          /\b(inspect|read|review|examine|check|open|analyze)\b/i.test(s.title) &&
-          kwRegex.test(s.title),
+          isOpenPlanStatus(s.status) &&
+          PLAN_READ_STEP_RE.test(s.title) &&
+          !PLAN_FINAL_SUMMARY_STEP_RE.test(s.title) &&
+          (s.title.toLowerCase().includes(rawTarget) ||
+            (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
+        readSearchMaxIdx,
       );
+      if (matchedIdx < 0 && kwRegex) {
+        matchedIdx = findPrioritizedPlanStepIndex(
+          steps,
+          (s) =>
+            isOpenPlanStatus(s.status) &&
+            PLAN_READ_STEP_RE.test(s.title) &&
+            !PLAN_FINAL_SUMMARY_STEP_RE.test(s.title) &&
+            kwRegex.test(s.title),
+          readSearchMaxIdx,
+        );
+      }
+      // Generic inspect/read active step fallback (only when it is the active step)
+      if (matchedIdx < 0) {
+        const activeIdx = steps.findIndex((s) => s.status === 'in_progress');
+        if (
+          activeIdx >= 0 &&
+          activeIdx <= readSearchMaxIdx &&
+          /^\s*(inspect|read|examine|analyze|open)\b/i.test(steps[activeIdx].title) &&
+          !PLAN_EDIT_STEP_RE.test(steps[activeIdx].title)
+        ) {
+          matchedIdx = activeIdx;
+        }
+      }
+    }
+  } else if (action.toolName === RUN_CHECK_TOOL_NAME) {
+    // Only mark a verify/test/build step done when it is already active/failed OR
+    // all earlier non-verify implementation steps are already done/skipped.
+    // This prevents an early baseline test from prematurely checking off the final verify step.
+    const candidateIdx = findPrioritizedPlanStepIndex(
+      steps,
+      (s) => isReconcilablePlanStatus(s.status) && PLAN_VERIFY_STEP_RE.test(s.title),
+    );
+    if (candidateIdx >= 0) {
+      const candidate = steps[candidateIdx];
+      const hasEarlierUnfinishedWork = steps
+        .slice(0, candidateIdx)
+        .some((s) => s.status === 'pending' || s.status === 'in_progress' || s.status === 'failed');
+      if (candidate.status === 'in_progress' || candidate.status === 'failed' || !hasEarlierUnfinishedWork) {
+        matchedIdx = candidateIdx;
+      }
     }
   } else if (action.targetPath?.trim()) {
     const rawTarget = action.targetPath.trim().toLowerCase();
     const baseName = rawTarget.split(/[\\/]/).pop() ?? rawTarget;
     const kwRegex = buildTargetKeywordRegex(baseName);
-    // 1. Exact path / basename match on non-read steps
-    matchedIdx = steps.findIndex(
+    // 1. Exact path / basename match on non-read, non-summary steps (active step prioritized)
+    matchedIdx = findPrioritizedPlanStepIndex(
+      steps,
       (s) =>
-        (s.status === 'in_progress' || s.status === 'pending' || s.status === 'failed') &&
+        isReconcilablePlanStatus(s.status) &&
         !/^\s*(inspect|read|review|examine)\b/i.test(s.title) &&
+        !PLAN_FINAL_SUMMARY_STEP_RE.test(s.title) &&
         (s.title.toLowerCase().includes(rawTarget) ||
           (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
     );
-    // 2. Exact path / basename match on any open step
+    // 2. Exact path / basename match on any open non-summary step
     if (matchedIdx < 0) {
-      matchedIdx = steps.findIndex(
+      matchedIdx = findPrioritizedPlanStepIndex(
+        steps,
         (s) =>
-          (s.status === 'in_progress' || s.status === 'pending' || s.status === 'failed') &&
+          isReconcilablePlanStatus(s.status) &&
+          !PLAN_FINAL_SUMMARY_STEP_RE.test(s.title) &&
           (s.title.toLowerCase().includes(rawTarget) ||
             (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
       );
     }
     // 3. Extension/domain keyword match (e.g. "Fix any missing HTML elements" <-> "index.html")
     if (matchedIdx < 0 && kwRegex) {
-      matchedIdx = steps.findIndex(
+      matchedIdx = findPrioritizedPlanStepIndex(
+        steps,
         (s) =>
-          (s.status === 'in_progress' || s.status === 'pending' || s.status === 'failed') &&
+          isReconcilablePlanStatus(s.status) &&
           !/^\s*(inspect|read|review|examine|test|verify|run)\b/i.test(s.title) &&
+          !PLAN_FINAL_SUMMARY_STEP_RE.test(s.title) &&
           kwRegex.test(s.title),
       );
     }
     // 4. Active in_progress edit/fix/implement step fallback
     if (matchedIdx < 0) {
       matchedIdx = steps.findIndex(
-        (s) =>
-          s.status === 'in_progress' &&
-          /\b(fix|edit|update|modify|implement|create|write|add|wire|connect|refactor|change|build)\b/i.test(
-            s.title,
-          ),
+        (s) => s.status === 'in_progress' && PLAN_EDIT_STEP_RE.test(s.title),
       );
     }
-  } else if (action.toolName === RUN_CHECK_TOOL_NAME) {
-    matchedIdx = steps.findIndex(
-      (s) =>
-        (s.status === 'in_progress' || s.status === 'pending' || s.status === 'failed') &&
-        /\b(test|tests|build|check|verify|lint|compile|run)\b/i.test(s.title),
-    );
   }
 
   if (matchedIdx < 0) {
@@ -1102,6 +1223,7 @@ export function finalizeCompletedPlanSteps(
     hadDeniedApproval?: boolean;
     hitRoundLimit?: boolean;
     cancelled?: boolean;
+    hadUnresolvedIncompletePlan?: boolean;
   },
 ): AgentPlanStep[] {
   if (
@@ -1111,62 +1233,363 @@ export function finalizeCompletedPlanSteps(
     options?.hadDeniedApproval ||
     options?.hitRoundLimit ||
     options?.cancelled ||
+    options?.hadUnresolvedIncompletePlan ||
     steps.some((s) => s.status === 'failed')
   ) {
     return steps;
   }
-  let changed = false;
-  const next = steps.map((s) => {
-    if (s.status === 'in_progress' || s.status === 'pending') {
-      changed = true;
-      return { ...s, status: 'done' as const };
-    }
-    return s;
-  });
-  return changed ? next : steps;
+
+  // Never falsely rubber-stamp untouched `pending` steps as `done`.
+  // Only auto-complete the single final active `in_progress` step when zero `pending` steps remain.
+  if (steps.some((s) => s.status === 'pending')) {
+    return steps;
+  }
+
+  const inProgressIndices = steps
+    .map((s, idx) => (s.status === 'in_progress' ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  if (inProgressIndices.length !== 1) {
+    return steps;
+  }
+
+  const finalIdx = inProgressIndices[0];
+  return steps.map((s, idx) => (idx === finalIdx ? { ...s, status: 'done' as const } : s));
 }
 
-export function executeUpdatePlanTool(rawArgs: string):
-  | { ok: true; steps: AgentPlanStep[]; completedCount: number; guidance: string; toolResultJson: string }
+export function getIncompletePlanSteps(
+  steps: AgentPlanStep[],
+): Array<{ index: number; step: AgentPlanStep }> {
+  const result: Array<{ index: number; step: AgentPlanStep }> = [];
+  steps.forEach((step, idx) => {
+    if (step.status === 'pending' || step.status === 'in_progress' || step.status === 'failed') {
+      result.push({ index: idx + 1, step });
+    }
+  });
+  return result;
+}
+
+export function shouldNudgeIncompletePlan(params: {
+  sessionKind: 'chat' | 'agent';
+  steps: AgentPlanStep[];
+  stopReason?: string;
+  autoContinueEnabled: boolean;
+  incompletePlanNudgesUsed: number;
+  maxIncompletePlanNudges?: number;
+  round: number;
+  maxTotalSteps: number;
+  toolRoundsCompleted: number;
+  maxToolRounds: number;
+  forceFinalTextRound: boolean;
+  hadUnresolvedToolError: boolean;
+  hadDeniedApproval: boolean;
+  cancelledDuringApproval: boolean;
+  hasVisibleText: boolean;
+}): boolean {
+  const maxNudges = params.maxIncompletePlanNudges ?? 2;
+  if (
+    params.sessionKind !== 'agent' ||
+    params.steps.length === 0 ||
+    !params.autoContinueEnabled ||
+    params.stopReason === 'max_tokens' ||
+    params.incompletePlanNudgesUsed >= maxNudges ||
+    params.round >= params.maxTotalSteps - 1 ||
+    params.toolRoundsCompleted >= params.maxToolRounds ||
+    params.forceFinalTextRound ||
+    params.hadUnresolvedToolError ||
+    params.hadDeniedApproval ||
+    params.cancelledDuringApproval
+  ) {
+    return false;
+  }
+
+  const unfinished = getIncompletePlanSteps(params.steps);
+  if (unfinished.length === 0) {
+    return false;
+  }
+
+  // If only one step remains, it is currently `in_progress`, it is a pure final summary/report step,
+  // and the model already emitted visible answer text, let it finish cleanly without another round.
+  if (
+    unfinished.length === 1 &&
+    unfinished[0].step.status === 'in_progress' &&
+    params.hasVisibleText &&
+    isFinalSummaryPlanStepTitle(unfinished[0].step.title)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+export function buildIncompletePlanNudge(steps: AgentPlanStep[]): string {
+  const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+  const unfinished = getIncompletePlanSteps(steps);
+  if (unfinished.length === 0) {
+    return 'All plan steps are complete. Provide a concise final summary.';
+  }
+  const listing = unfinished
+    .slice(0, 6)
+    .map(({ index, step }) => {
+      const marker =
+        step.status === 'in_progress' ? '[>]' : step.status === 'failed' ? '[!]' : '[ ]';
+      return `${index}. ${marker} ${step.title}`;
+    })
+    .join('; ');
+  const first = unfinished[0];
+  return `Execution plan is still incomplete (${doneCount}/${steps.length} done). Remaining steps: ${listing}. Do NOT skip unfinished steps. Execute step ${first.index} ("${first.step.title}") now using your tools, and call \`update_plan\` with the full checklist to mark each step \`done\` as you finish it (or \`skipped\` if genuinely unnecessary) before giving your final answer.`;
+}
+
+function normalizePlanTitleKey(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function findMatchingPreviousPlanIndex(
+  title: string,
+  previousSteps: AgentPlanStep[],
+  usedIndices: Set<number>,
+): number {
+  const key = normalizePlanTitleKey(title);
+  if (!key) return -1;
+  // 1. Exact normalized title match
+  for (let i = 0; i < previousSteps.length; i++) {
+    if (usedIndices.has(i)) continue;
+    if (normalizePlanTitleKey(previousSteps[i].title) === key) {
+      return i;
+    }
+  }
+  // 2. Substring match for minor rewording on partial updates
+  for (let i = 0; i < previousSteps.length; i++) {
+    if (usedIndices.has(i)) continue;
+    const prevKey = normalizePlanTitleKey(previousSteps[i].title);
+    if (prevKey.length >= 6 && key.length >= 6 && (prevKey.includes(key) || key.includes(prevKey))) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function formatCompactPlanList(steps: AgentPlanStep[]): string[] {
+  return steps.map((s, idx) => {
+    const tag =
+      s.status === 'done'
+        ? 'x'
+        : s.status === 'in_progress'
+          ? '>'
+          : s.status === 'failed'
+            ? '!'
+            : s.status === 'skipped'
+              ? '-'
+              : ' ';
+    return `${idx + 1}[${tag}] ${s.title}`;
+  });
+}
+
+function parseSinglePlanStatusUpdate(
+  parsed: Record<string, unknown>,
+  previousSteps: AgentPlanStep[],
+): AgentPlanStep[] | null {
+  if (previousSteps.length === 0) return null;
+  const rawStatus = parsed.status;
+  if (typeof rawStatus !== 'string') return null;
+
+  const rawIdx = parseFiniteInt(parsed.step_index ?? parsed.stepIndex ?? parsed.index);
+  const rawTitle = pickFirstString(parsed, ['title', 'step', 'label']);
+  let targetIdx = -1;
+
+  if (rawIdx !== undefined) {
+    // Support 1-based indexing (most common from models reading `1. [x] ...`) as well as 0-based `0`
+    if (rawIdx >= 1 && rawIdx <= previousSteps.length) {
+      targetIdx = rawIdx - 1;
+    } else if (rawIdx === 0) {
+      targetIdx = 0;
+    }
+  } else if (rawTitle) {
+    targetIdx = findMatchingPreviousPlanIndex(rawTitle, previousSteps, new Set());
+  }
+
+  if (targetIdx < 0) return null;
+  const nextStatus = normalizePlanStepStatus(rawStatus);
+  return previousSteps.map((s, idx) => (idx === targetIdx ? { ...s, status: nextStatus } : s));
+}
+
+export function executeUpdatePlanTool(
+  rawArgs: string,
+  previousSteps: AgentPlanStep[] = [],
+):
+  | {
+      ok: true;
+      steps: AgentPlanStep[];
+      completedCount: number;
+      guidance: string;
+      warning?: string;
+      toolResultJson: string;
+    }
   | { ok: false; error: string; toolResultJson: string } {
   const parsed = parseToolArgumentsJson(rawArgs);
-  if (!parsed || !Array.isArray(parsed.steps)) {
+  if (!parsed) {
     const error = 'update_plan requires a "steps" array of { title, status } items.';
     return { ok: false, error, toolResultJson: JSON.stringify({ status: 'error', error }) };
   }
 
-  const parsedSteps: AgentPlanStep[] = [];
-  for (const item of parsed.steps.slice(0, 10)) {
-    if (!item || typeof item !== 'object') continue;
-    const obj = item as Record<string, unknown>;
-    const rawTitle =
-      typeof obj.title === 'string'
-        ? obj.title
-        : typeof obj.step === 'string'
-          ? obj.step
-          : typeof obj.label === 'string'
-            ? obj.label
-            : '';
-    const title = rawTitle.trim();
-    if (!title) continue;
-    parsedSteps.push({
-      title: title.slice(0, 180),
-      status: normalizePlanStepStatus(obj.status),
-    });
+  let candidateSteps: AgentPlanStep[] | null = null;
+  const rawList = Array.isArray(parsed.steps)
+    ? parsed.steps
+    : Array.isArray(parsed.updates)
+      ? parsed.updates
+      : null;
+
+  if (!rawList) {
+    // Allow graceful single-step update calls like { step_index: 2, status: "done" }
+    candidateSteps = parseSinglePlanStatusUpdate(parsed, previousSteps);
+    if (!candidateSteps) {
+      const error = 'update_plan requires a "steps" array of { title, status } items.';
+      return { ok: false, error, toolResultJson: JSON.stringify({ status: 'error', error }) };
+    }
+  } else {
+    const parsedItems: Array<{ title: string; status: AgentPlanStepStatus; explicitIdx?: number }> = [];
+    for (const item of rawList.slice(0, 10)) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const rawTitle =
+        typeof obj.title === 'string'
+          ? obj.title
+          : typeof obj.step === 'string'
+            ? obj.step
+            : typeof obj.label === 'string'
+              ? obj.label
+              : '';
+      const title = rawTitle.trim();
+      const explicitIdx = parseFiniteInt(obj.step_index ?? obj.stepIndex ?? obj.index);
+      if (!title && explicitIdx === undefined) continue;
+      parsedItems.push({
+        title: title.slice(0, 180),
+        status: normalizePlanStepStatus(obj.status),
+        explicitIdx,
+      });
+    }
+
+    if (parsedItems.length === 0) {
+      const error = 'update_plan requires at least 1 step with a non-empty "title".';
+      return { ok: false, error, toolResultJson: JSON.stringify({ status: 'error', error }) };
+    }
+
+    // If the model sent a partial subset matching existing steps in `previousSteps`,
+    // merge those status updates into `previousSteps` instead of erasing the rest of the plan!
+    if (previousSteps.length > 0 && parsedItems.length < previousSteps.length) {
+      const usedIndices = new Set<number>();
+      const matchedPairs: Array<{ prevIdx: number; status: AgentPlanStepStatus; title?: string }> = [];
+      let allMatched = true;
+      for (const item of parsedItems) {
+        let matchIdx = -1;
+        if (item.explicitIdx !== undefined) {
+          if (item.explicitIdx >= 1 && item.explicitIdx <= previousSteps.length) {
+            matchIdx = item.explicitIdx - 1;
+          } else if (item.explicitIdx === 0) {
+            matchIdx = 0;
+          }
+        }
+        if (matchIdx < 0 && item.title) {
+          matchIdx = findMatchingPreviousPlanIndex(item.title, previousSteps, usedIndices);
+        }
+        if (matchIdx >= 0 && !usedIndices.has(matchIdx)) {
+          usedIndices.add(matchIdx);
+          matchedPairs.push({ prevIdx: matchIdx, status: item.status, title: item.title || undefined });
+        } else {
+          allMatched = false;
+          break;
+        }
+      }
+      if (allMatched && matchedPairs.length > 0) {
+        const merged = previousSteps.map((s) => ({ ...s }));
+        for (const pair of matchedPairs) {
+          merged[pair.prevIdx] = {
+            ...merged[pair.prevIdx],
+            status: pair.status,
+          };
+        }
+        candidateSteps = merged;
+      }
+    }
+
+    if (!candidateSteps) {
+      // Full-list update: filter to items with non-empty titles and preserve already-`done`
+      // progress if the model copied its initial template and accidentally left prior done steps as `pending`.
+      const fullItems = parsedItems.filter((item) => item.title.length > 0);
+      if (fullItems.length === 0) {
+        const error = 'update_plan requires at least 1 step with a non-empty "title".';
+        return { ok: false, error, toolResultJson: JSON.stringify({ status: 'error', error }) };
+      }
+
+      const prevUsed = new Set<number>();
+      const matchedCount = fullItems.reduce((count, item) => {
+        const idx = findMatchingPreviousPlanIndex(item.title, previousSteps, prevUsed);
+        if (idx >= 0) {
+          prevUsed.add(idx);
+          return count + 1;
+        }
+        return count;
+      }, 0);
+      const isSamePlanRevision =
+        previousSteps.length > 0 &&
+        matchedCount >= Math.max(1, Math.ceil(Math.min(fullItems.length, previousSteps.length) * 0.6));
+
+      const usedForMerge = new Set<number>();
+      candidateSteps = fullItems.map((item) => {
+        let nextStatus = item.status;
+        if (isSamePlanRevision && nextStatus === 'pending') {
+          const prevIdx = findMatchingPreviousPlanIndex(item.title, previousSteps, usedForMerge);
+          if (prevIdx >= 0) {
+            usedForMerge.add(prevIdx);
+            if (previousSteps[prevIdx].status === 'done') {
+              nextStatus = 'done';
+            }
+          }
+        }
+        return {
+          title: item.title,
+          status: nextStatus,
+        };
+      });
+    }
   }
 
-  if (parsedSteps.length === 0) {
-    const error = 'update_plan requires at least 1 step with a non-empty "title".';
-    return { ok: false, error, toolResultJson: JSON.stringify({ status: 'error', error }) };
-  }
-
-  const steps = promoteFirstPendingPlanStep(parsedSteps);
+  const steps = promoteFirstPendingPlanStep(candidateSteps);
   const completedCount = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
   const activeStep = steps.find((s) => s.status === 'in_progress');
   const nextPendingStep = steps.find((s) => s.status === 'pending');
 
+  // Detect out-of-order completion: any step marked `done` while earlier steps remain `pending`/`in_progress`
+  let lastDoneIdx = -1;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i].status === 'done') {
+      lastDoneIdx = i;
+      break;
+    }
+  }
+  const skippedEarlierSteps =
+    lastDoneIdx > 0
+      ? steps
+          .slice(0, lastDoneIdx)
+          .map((step, idx) => ({ index: idx + 1, title: step.title, status: step.status }))
+          .filter((entry) => entry.status === 'pending' || entry.status === 'in_progress')
+      : [];
+
+  let warning: string | undefined;
+  if (skippedEarlierSteps.length > 0) {
+    const skippedList = skippedEarlierSteps
+      .map((s) => `${s.index}: "${s.title}" (${s.status})`)
+      .join(', ');
+    warning = `Out-of-order plan update: step ${lastDoneIdx + 1} ("${steps[lastDoneIdx].title}") was marked done while earlier step(s) remain unfinished (${skippedList}). Complete earlier steps in order, mark them done if already completed, or mark them skipped.`;
+  }
+
   let guidance: string;
-  if (activeStep) {
+  if (warning) {
+    guidance = `${warning} Current focus: "${activeStep?.title ?? skippedEarlierSteps[0].title}".`;
+  } else if (activeStep) {
     guidance = `Plan active (${completedCount}/${steps.length} done). Focus on current step: "${activeStep.title}".${nextPendingStep ? ` Next pending: "${nextPendingStep.title}".` : ''}`;
   } else if (nextPendingStep) {
     guidance = `Plan recorded (${completedCount}/${steps.length} done). Begin "${nextPendingStep.title}" next and update it to in_progress when working through steps.`;
@@ -1179,12 +1602,21 @@ export function executeUpdatePlanTool(rawArgs: string):
     steps,
     completedCount,
     guidance,
+    ...(warning ? { warning } : {}),
     toolResultJson: JSON.stringify({
       status: 'ok',
       completed_count: completedCount,
       total_count: steps.length,
+      remaining_count: steps.length - completedCount,
       current_step: activeStep?.title ?? null,
       next_pending_step: nextPendingStep?.title ?? null,
+      steps: formatCompactPlanList(steps),
+      ...(warning
+        ? {
+            warning,
+            skipped_earlier_steps: skippedEarlierSteps.map((s) => `${s.index}. ${s.title}`),
+          }
+        : {}),
       guidance,
     }),
   };

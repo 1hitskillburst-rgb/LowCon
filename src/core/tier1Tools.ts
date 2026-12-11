@@ -4267,10 +4267,19 @@ export function executeSearchMemoryTool(
   }
   const pinnedOnly = args.pinned_only === true;
 
-  if (args.query !== undefined && typeof args.query !== 'string') {
+  const rawQueryArg =
+    args.query !== undefined
+      ? args.query
+      : args.keyword !== undefined
+        ? args.keyword
+        : args.search !== undefined
+          ? args.search
+          : args.term;
+
+  if (rawQueryArg !== undefined && typeof rawQueryArg !== 'string') {
     return makeSearchMemoryError('search_memory "query" must be a string.');
   }
-  const query = typeof args.query === 'string' ? args.query.trim() : '';
+  const query = typeof rawQueryArg === 'string' ? rawQueryArg.trim() : '';
 
   if (!pinnedOnly && !query) {
     return makeSearchMemoryError(
@@ -4304,6 +4313,10 @@ export function executeSearchMemoryTool(
     score: Number(hit.finalScore.toFixed(4)),
   }));
 
+  const activeNoteCount = notes.filter(
+    (n) => !n.isDisabled && (!n.isSummary || n.userApproved),
+  ).length;
+
   return {
     ok: true,
     results,
@@ -4312,6 +4325,7 @@ export function executeSearchMemoryTool(
       status: 'ok',
       query,
       count: results.length,
+      totalSavedNotes: activeNoteCount,
       results,
     }),
   };

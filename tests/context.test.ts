@@ -6,10 +6,13 @@ import {
   calculateBudgetPartition,
   estimateTokensConservative,
   getFreeTokens,
+  getHeldTokens,
+  getOverflowTokens,
   getPackedTokens,
+  getPromptBudgetTokens,
 } from '../src/core/context';
 import { createDefaultModels } from '../src/core/storage';
-import { getEffectiveContextLimit } from '../src/core/types';
+import { getEffectiveContextLimit, type ChatTemplateType } from '../src/core/types';
 
 test('budget partition enforces prompt + output + safety <= limit across 2K..128K', () => {
   for (const limit of [2048, 4096, 8192, 16384, 32768, 65536, 131072]) {
@@ -358,5 +361,132 @@ test('Stage 3 overflow preserves the sole active user query on tool continuation
   if (res.ok) {
     assert.ok(res.inspection.structuredMessages.some((m) => m.role === 'user'));
     assert.equal(res.inspection.structuredMessages.find((m) => m.role === 'user')?.content, 'Implement app functionality');
+  }
+});
+
+test('idle preview after assistant turn keeps assistant role intact across all chat templates', () => {
+  const templates: ChatTemplateType[] = ['ChatML', 'Llama3', 'Llama2', 'Mistral', 'Gemma', 'Raw'];
+  for (const templateType of templates) {
+    const res = assembleContext(
+      {
+        coreInstruction: 'You are LowCon.',
+        currentUserMessage: '',
+        pinnedFacts: [],
+        retrievedMemories: [],
+        summaries: [],
+        conversationTurns: [
+          { id: 'u1', role: 'user', content: 'What is 2 + 2?' },
+          { id: 'a1', role: 'assistant', content: 'The answer is 4.' },
+        ],
+      },
+      {
+        modelContextLimit: 4096,
+        outputReservePct: 20,
+        safetyMarginPct: 5,
+        templateType,
+        allowEmptyUserMessage: true,
+      },
+    );
+    assert.equal(res.ok, true, `Expected ok for template ${templateType}`);
+    if (res.ok) {
+      const prompt = res.inspection.exactRenderedPrompt;
+      if (templateType === 'ChatML') {
+        assert.ok(prompt.includes('<|im_start|>assistant\nThe answer is 4.<|im_end|>'));
+        assert.equal(prompt.includes('<|im_start|>user\nThe answer is 4.'), false);
+      } else if (templateType === 'Llama3') {
+        assert.ok(prompt.includes('<|start_header_id|>assistant<|end_header_id|>\n\nThe answer is 4.<|eot_id|>'));
+        assert.equal(prompt.includes('<|start_header_id|>user<|end_header_id|>\n\nThe answer is 4.'), false);
+      } else if (templateType === 'Gemma') {
+        assert.ok(prompt.includes('<start_of_turn>model\nThe answer is 4.<end_of_turn>'));
+        assert.equal(prompt.includes('<start_of_turn>user\nThe answer is 4.'), false);
+      } else if (templateType === 'Raw') {
+        assert.ok(prompt.includes('Assistant: The answer is 4.'));
+        assert.equal(prompt.includes('User: The answer is 4.'), false);
+      } else {
+        // Llama2 / Mistral keep assistant reply outside [INST]...[/INST]
+        assert.equal(prompt.includes('[INST] The answer is 4. [/INST]'), false);
+        assert.ok(prompt.includes('The answer is 4.'));
+      }
+    }
+  }
+});
+
+test('Stage 3 drops orphaned leading assistant reply when its preceding user turn is trimmed', () => {
+  const res = assembleContext(
+    {
+      coreInstruction: 'You are LowCon.',
+      currentUserMessage: 'Final question.',
+      pinnedFacts: [],
+      retrievedMemories: [],
+      summaries: [],
+      conversationTurns: [
+        { id: 'u1', role: 'user', content: 'First long question '.repeat(90) },
+        { id: 'a1', role: 'assistant', content: 'Short reply to first question.' },
+        { id: 'u2', role: 'user', content: 'Second question.' },
+        { id: 'a2', role: 'assistant', content: 'Second reply.' },
+      ],
+    },
+    {
+      modelContextLimit: 512,
+      outputReservePct: 20,
+      safetyMarginPct: 5,
+      templateType: 'Llama2',
+    },
+  );
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    const nonSystem = res.inspection.structuredMessages.filter((m) => m.role !== 'system');
+    assert.equal(nonSystem[0]?.role, 'user', 'First non-system turn must remain a user turn');
+    assert.ok(res.inspection.excludedCandidates.some((c) => c.id === 'u1'));
+    assert.ok(res.inspection.excludedCandidates.some((c) => c.id === 'a1'));
+    assert.ok(res.inspection.exactRenderedPrompt.startsWith('[INST] <<SYS>>'));
+  }
+});
+
+test('MANDATORY_EXCEEDS_BUDGET exposes accurate overflowInspection for live preview & Prompt Inspector', () => {
+  const hugePrompt = 'constraint '.repeat(1200);
+  const res = assembleContext(
+    {
+      coreInstruction: 'You are LowCon.',
+      currentUserMessage: hugePrompt,
+      pinnedFacts: [
+        { id: 'pin-keep', title: 'Stay local', content: 'Never upload private data.' },
+      ],
+      retrievedMemories: [
+        { id: 'mem-trim', title: 'Trimmed note', excerpt: 'Extra context.', relevanceScore: 0.9, isPinned: false },
+      ],
+      conversationTurns: [],
+      summaries: [],
+    },
+    {
+      modelContextLimit: 512,
+      outputReservePct: 20,
+      safetyMarginPct: 5,
+      templateType: 'ChatML',
+    },
+  );
+
+  assert.equal(res.ok, false);
+  if (!res.ok) {
+    assert.equal(res.code, 'MANDATORY_EXCEEDS_BUDGET');
+    assert.ok(res.overflowInspection, 'Expected overflowInspection to be returned');
+    const ov = res.overflowInspection!;
+    assert.ok(ov.totalTokens > ov.budgetPartition.promptBudget);
+    assert.equal(ov.remainingCapacity, 0);
+    assert.ok(ov.includedMemoryIds.includes('pin-keep'));
+    assert.ok(ov.excludedCandidates.some((c) => c.id === 'mem-trim'));
+
+    const budget = buildTurnContextBudget(ov);
+    assert.equal(getFreeTokens(budget), 0);
+    assert.equal(getPackedTokens(budget), ov.totalTokens);
+    assert.equal(getPromptBudgetTokens(budget), ov.budgetPartition.promptBudget);
+    assert.equal(
+      getOverflowTokens(budget),
+      ov.totalTokens - ov.budgetPartition.promptBudget,
+    );
+    assert.equal(
+      getHeldTokens(budget),
+      ov.budgetPartition.outputReserve + ov.budgetPartition.safetyMargin,
+    );
   }
 });

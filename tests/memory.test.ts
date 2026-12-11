@@ -202,3 +202,59 @@ test('buildDraftSessionSummary creates unapproved summary note from valid sessio
     assert.ok(draft.content.includes('Assistant: Reserve output space first'));
   }
 });
+
+test('memories saved in an earlier session remain searchable, ranked, and pinned in new chats', () => {
+  const fromChat1 = makeNote({
+    id: 'mem-chat-1',
+    sessionId: 'sess-chat-1',
+    title: 'Favorite Drink',
+    content: "User's favorite drink is matcha latte.",
+    isPinned: false,
+  });
+  const pinnedFromChat1 = makeNote({
+    id: 'pin-chat-1',
+    sessionId: 'sess-chat-1',
+    title: 'Tone Rule',
+    content: 'Keep answers brief and direct.',
+    isPinned: true,
+  });
+  const fromChat2 = makeNote({
+    id: 'mem-chat-2',
+    sessionId: 'sess-chat-2',
+    title: 'Current Chat Matcha Note',
+    content: 'Drinking iced matcha right now.',
+    isPinned: false,
+  });
+
+  // 1. New chat (sess-chat-2) recalls unpinned memory created in sess-chat-1
+  const hitsInChat2 = retrieveMemoryNotes([fromChat1, pinnedFromChat1], {
+    query: 'matcha',
+    sessionId: 'sess-chat-2',
+    requireApproved: true,
+  });
+  assert.equal(hitsInChat2.length, 1);
+  assert.equal(hitsInChat2[0].note.id, 'mem-chat-1');
+
+  // 2. When both sessions match, current session ranks higher via sessionWeight boost
+  const ranked = retrieveMemoryNotes([fromChat1, fromChat2], {
+    query: 'matcha',
+    sessionId: 'sess-chat-2',
+    requireApproved: true,
+  });
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].note.id, 'mem-chat-2');
+  assert.equal(ranked[1].note.id, 'mem-chat-1');
+
+  // 3. Durable pinned rule saved in sess-chat-1 still applies in sess-chat-2
+  const pinnedInChat2 = getPinnedNotesForPrompt([fromChat1, pinnedFromChat1], 'sess-chat-2');
+  assert.equal(pinnedInChat2.length, 1);
+  assert.equal(pinnedInChat2[0].id, 'pin-chat-1');
+
+  // 4. Opt-in strictSessionScope still isolates when explicitly requested
+  const strict = retrieveMemoryNotes([fromChat1], {
+    query: 'matcha',
+    sessionId: 'sess-chat-2',
+    strictSessionScope: true,
+  });
+  assert.equal(strict.length, 0);
+});

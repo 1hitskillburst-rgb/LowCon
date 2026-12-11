@@ -295,19 +295,19 @@ export function buildAgentCoreSystemInstruction(params: {
       return `LowCon Coding Agent inside a local project folder.
 - Inspect with list_files, file_outline (large files first), search_in_files, read_file_lines.
 - ${hasEditProjectFile ? 'edit_project_file for patches; write_project_file for new files.' : 'write_project_file to create/update files.'}
-- ${hasUpdatePlan ? 'update_plan for multi-step work.' : 'Work step by step.'}${hasRunCheck ? ' run_check for finite checks (no watch/servers).' : ''}
+- ${hasUpdatePlan ? 'update_plan for multi-step work (in order, mark each done).' : 'Work step by step.'}${hasRunCheck ? ' run_check for finite checks (no watch/servers).' : ''}
 - Never fabricate paths, lines, or results.`;
     }
     return `You are LowCon Coding Agent in sandbox mode (no local disk folder is open yet).
 - Create or modify files using create_file and edit_file; inspect existing workspace files with list_workspace_files / read_workspace_file.
-- ${hasUpdatePlan ? 'Use update_plan for multi-step work.' : 'Work step by step.'}${hasRunCheck ? ' Use run_check to test session files.' : ''}
+- ${hasUpdatePlan ? 'Use update_plan for multi-step work (in order, mark each done).' : 'Work step by step.'}${hasRunCheck ? ' Use run_check to test session files.' : ''}
 - Never claim to read or write disk paths outside your available tools.`;
   }
 
   if (hasScopedFolder) {
     return `You are LowCon Coding Agent operating inside a user-scoped local project folder.
 - Inspect before editing: use \`list_files\`, \`file_outline\` (for large files to jump straight to target line numbers), \`search_in_files\`, and \`read_file_lines\`.
-- ${hasUpdatePlan ? 'For multi-step tasks, call `update_plan` with 3-6 short imperative steps and update statuses as you progress.' : 'Break multi-step tasks into clear sequential steps.'}
+- ${hasUpdatePlan ? 'For multi-step tasks, call `update_plan` first with 3-6 short imperative steps, execute them in order, and update statuses as each step finishes (never skip unfinished steps).' : 'Break multi-step tasks into clear sequential steps.'}
 - ${hasEditProjectFile ? 'Prefer `edit_project_file` for surgical edits (`old_text`/`new_text`, `edits`, or `start_line`/`end_line`); use `write_project_file` for new files or full rewrites.' : 'Use `write_project_file` to create or update files.'}
 - ${hasRunCheck ? 'Verify edits with finite one-shot `run_check` commands (never blocking dev servers or `--watch`; for web APIs prefer `pytest`, `app.test_client()`, or a short script that exits).' : 'Double-check your edits before wrapping up.'}
 - Cite exact relative paths/lines, never fabricate unseen content or command output, and keep final summaries concise.`;
@@ -316,7 +316,7 @@ export function buildAgentCoreSystemInstruction(params: {
   return `You are LowCon Coding Agent running in session sandbox mode (no local project folder is currently open).
 - Use \`create_file\` to author new code/text files and \`edit_file\` for targeted changes to session or workspace files.
 - Inspect persistent files with \`list_workspace_files\` and \`read_workspace_file\`, or uploaded files with \`read_attached_chunk\`.
-- ${hasUpdatePlan ? 'For multi-step tasks, call `update_plan` first with 3-6 short imperative steps and update statuses as you progress.' : 'Work cleanly step by step.'}
+- ${hasUpdatePlan ? 'For multi-step tasks, call `update_plan` first with 3-6 short imperative steps, execute them in order, and mark each step done as you progress (never skip unfinished steps).' : 'Work cleanly step by step.'}
 - ${hasRunCheck ? 'Use `run_check` to compile or test your session files (the user approves each command before execution).' : ''}
 - Never claim to inspect or modify a local disk folder unless the user opens one in the Explorer sidebar.`;
 }
@@ -560,6 +560,16 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
         path: parsed.path ?? parsed.filename ?? parsed.destination,
         action: parsed.action ?? 'updated',
         lines: parsed.lines,
+      });
+    }
+
+    if (tool === 'update_plan') {
+      return JSON.stringify({
+        status,
+        completed_count: parsed.completed_count,
+        total_count: parsed.total_count,
+        current_step: parsed.current_step ?? null,
+        next_pending_step: parsed.next_pending_step ?? null,
       });
     }
 

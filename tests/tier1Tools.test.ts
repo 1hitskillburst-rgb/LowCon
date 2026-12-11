@@ -583,7 +583,7 @@ test('executeReadAttachedChunkTool can inspect generated session files before ex
 // 4. search_memory & save_memory_note
 // ---------------------------------------------------------------------------
 
-test('executeSearchMemoryTool uses BM25 retrieval, respects disabled/unapproved/session filters, and caps limit 1..8', () => {
+test('executeSearchMemoryTool uses BM25 retrieval, recalls cross-chat notes, excludes disabled/unapproved, and caps limit 1..8', () => {
   const notes: MemoryNote[] = [
     ...Array.from({ length: 12 }, (_, i) =>
       makeMemoryNote({
@@ -610,11 +610,11 @@ test('executeSearchMemoryTool uses BM25 retrieval, respects disabled/unapproved/
       id: 'other_session',
       sessionId: 'sess_other',
       title: 'Other Session Note',
-      content: 'lowcon_cache isolated session detail',
+      content: 'Unique cross-chat codename zephyr_falcon saved in earlier chat',
     }),
   ];
 
-  // Limit > 8 is capped to 8; disabled, unapproved summary, and other-session notes are excluded
+  // Limit > 8 is capped to 8; disabled and unapproved summary notes are excluded
   const res = executeSearchMemoryTool(
     JSON.stringify({ query: 'lowcon_cache', limit: 50 }),
     notes,
@@ -627,11 +627,57 @@ test('executeSearchMemoryTool uses BM25 retrieval, respects disabled/unapproved/
     const ids = new Set(res.results.map((r) => r.id));
     assert.equal(ids.has('disabled_hit'), false);
     assert.equal(ids.has('unapproved_summary'), false);
-    assert.equal(ids.has('other_session'), false);
     for (const item of res.results) {
       assert.equal(typeof item.score, 'number');
       assert.ok(item.score > 0);
       assert.ok(typeof item.sourceReference === 'string');
+    }
+  }
+
+  // Notes saved in an earlier session MUST be recallable when searching in a brand-new chat
+  const crossChat = executeSearchMemoryTool(
+    JSON.stringify({ query: 'zephyr_falcon' }),
+    notes,
+    'sess_brand_new',
+  );
+  assert.equal(crossChat.ok, true);
+  if (crossChat.ok) {
+    assert.equal(crossChat.count, 1);
+    assert.equal(crossChat.results[0].id, 'other_session');
+  }
+
+  // End-to-end: save a memory via save_memory_note in Chat 1, then recall it via search_memory in Chat 2
+  const savedInChat1 = executeSaveMemoryNoteTool(
+    JSON.stringify({
+      title: 'User Dog Name',
+      content: "The user's dog is named Barnaby.",
+    }),
+    () => 'dog12345',
+    'Chat 1',
+    'sess_chat_1',
+  );
+  assert.equal(savedInChat1.ok, true);
+  if (savedInChat1.ok) {
+    const recalledInChat2 = executeSearchMemoryTool(
+      JSON.stringify({ query: "Barnaby's" }),
+      [savedInChat1.note],
+      'sess_chat_2',
+    );
+    assert.equal(recalledInChat2.ok, true);
+    if (recalledInChat2.ok) {
+      assert.equal(recalledInChat2.count, 1);
+      assert.equal(recalledInChat2.results[0].id, savedInChat1.note.id);
+    }
+
+    const pluralRecall = executeSearchMemoryTool(
+      JSON.stringify({ query: 'dogs' }),
+      [savedInChat1.note],
+      'sess_chat_2',
+    );
+    assert.equal(pluralRecall.ok, true);
+    if (pluralRecall.ok) {
+      assert.equal(pluralRecall.count, 1);
+      assert.equal(pluralRecall.results[0].id, savedInChat1.note.id);
     }
   }
 

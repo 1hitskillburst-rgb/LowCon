@@ -4,7 +4,13 @@ import {
   RIGHT_SIDEBAR_MAX,
   RIGHT_SIDEBAR_MIN,
 } from '../../core/sidebarLayout';
-import type { ContextSegmentKey, MemoryNote, TurnContextBudget, WorkspaceFile } from '../../core/types';
+import type {
+  ContextSegmentKey,
+  ExcludedCandidate,
+  MemoryNote,
+  TurnContextBudget,
+  WorkspaceFile,
+} from '../../core/types';
 import { ProjectExplorerPanel } from '../agent/ProjectExplorerPanel';
 import { SidebarResizeHandle } from '../layout/SidebarToggleIcons';
 import { ContextPanel } from './ContextPanel';
@@ -26,6 +32,8 @@ interface RightSidebarPanelProps {
   // Context panel props
   budget: TurnContextBudget;
   previewWarning?: string | null;
+  excludedCandidates?: ExcludedCandidate[];
+  activeSessionId?: string;
   taskGoal?: string;
   onUpdateTaskGoal: (goal: string) => void;
   memoryNotes: MemoryNote[];
@@ -59,6 +67,8 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
   onAttachProjectFile,
   budget,
   previewWarning,
+  excludedCandidates,
+  activeSessionId,
   taskGoal,
   onUpdateTaskGoal,
   memoryNotes,
@@ -201,6 +211,8 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
           embedded
           budget={budget}
           previewWarning={previewWarning}
+          excludedCandidates={excludedCandidates}
+          activeSessionId={activeSessionId}
           taskGoal={taskGoal}
           onUpdateTaskGoal={onUpdateTaskGoal}
           memoryNotes={memoryNotes}

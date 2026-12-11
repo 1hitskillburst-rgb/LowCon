@@ -207,6 +207,7 @@ import {
   buildMcpToolRegistry,
   callMcpToolApi,
   COPY_PROJECT_FILE_TOOL_NAME,
+  buildIncompletePlanNudge,
   copyProjectFileApi,
   CREATE_DIRECTORY_TOOL_NAME,
   createProjectDirectoryApi,
@@ -221,6 +222,7 @@ import {
   finalizeCompletedPlanSteps,
   FIND_FILES_TOOL_NAME,
   findProjectFilesApi,
+  getIncompletePlanSteps,
   GIT_DIFF_TOOL_NAME,
   GIT_LOG_TOOL_NAME,
   GIT_STATUS_TOOL_NAME,
@@ -268,6 +270,7 @@ import {
   searchInProjectFilesApi,
   selectOptInLocalAndMcpTools,
   shouldAutoApproveToolAction,
+  shouldNudgeIncompletePlan,
   UPDATE_PLAN_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
   writeProjectFileApi,
@@ -473,21 +476,25 @@ function buildLivePreviewInspection(
 
   const nonSummaryNotes = memoryNotes.filter((n) => !n.isSummary);
   const pinnedNotes = getPinnedNotesForPrompt(nonSummaryNotes, sessionId);
+  const lastUserMsg = [...(session?.messages ?? [])].reverse().find((m) => m.role === 'user')?.content;
+  const rawTitle = session?.title?.trim() ?? '';
+  const isDefaultPlaceholderTitle =
+    !rawTitle || /^(?:new conversation|new agent session|untitled)$/i.test(rawTitle);
   const queryBasis =
     composerText.trim() ||
-    [...(session?.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ||
-    session?.title ||
-    'context budget';
+    lastUserMsg?.trim() ||
+    (!isDefaultPlaceholderTitle ? rawTitle : '');
 
-  const retrievedScored = settings.memoryRetrievalEnabled
-    ? retrieveMemoryNotes(nonSummaryNotes, {
-        query: queryBasis,
-        sessionId,
-        excludePinned: true,
-        requireApproved: true,
-        limit: 8,
-      })
-    : [];
+  const retrievedScored =
+    settings.memoryRetrievalEnabled && queryBasis
+      ? retrieveMemoryNotes(nonSummaryNotes, {
+          query: queryBasis,
+          sessionId,
+          excludePinned: true,
+          requireApproved: true,
+          limit: 8,
+        })
+      : [];
 
   const summaries = buildSummaryCandidates(memoryNotes, sessionId);
   const historyTurns = mapSessionHistoryTurns(session?.messages ?? []);
@@ -579,9 +586,15 @@ function buildLivePreviewInspection(
       content: n.content,
       sourceReference: n.sourceReference,
     })),
-    taskState: session?.taskGoal
-      ? { goal: session.taskGoal }
-      : undefined,
+    taskState:
+      session?.taskGoal || (session?.activePlan && session.activePlan.length > 0)
+        ? {
+            ...(session?.taskGoal ? { goal: session.taskGoal } : {}),
+            ...(session?.activePlan && session.activePlan.length > 0
+              ? { planSteps: session.activePlan }
+              : {}),
+          }
+        : undefined,
     retrievedMemories: retrievedScored.map((s) => ({
       id: s.note.id,
       title: s.note.title,
@@ -605,6 +618,10 @@ function buildLivePreviewInspection(
 
   if (result.ok) {
     return { inspection: result.inspection, previewWarning: null };
+  }
+
+  if (result.overflowInspection) {
+    return { inspection: result.overflowInspection, previewWarning: result.message };
   }
 
   // Fallback inspection solely for read-only idle preview if user shrinks slider below pinned rules
@@ -1590,33 +1607,68 @@ export const App: React.FC = () => {
 
       const summaryCandidates = buildSummaryCandidates(currentWs.memoryNotes, targetSessionId);
       const historyTurns = mapSessionHistoryTurns(priorMessages);
-      const continuationSeedTurns: ConversationTurnCandidate[] = continueTargetMsg
-        ? existingVisibleText.trim().length > 0
-          ? [
-              {
-                id: `cont_prev_${continueTargetMsg.id}`,
-                role: 'assistant',
-                content: existingVisibleText,
-              },
-              {
-                id: `cont_inst_${continueTargetMsg.id}`,
-                role: 'user',
-                content: buildContinuationInstruction(existingVisibleText),
-              },
-            ]
-          : [
-              {
-                id: `cont_handoff_${continueTargetMsg.id}`,
-                role: 'user',
-                content: buildThinkingHandoffInstruction(
-                  existingThinkingText,
-                  false,
-                  continueTargetMsg.toolActivity,
-                ),
-              },
-            ]
-        : [];
       const sessionKind: SessionKind = targetSession.kind ?? 'chat';
+      const initialTaskPlan =
+        continueTargetMsg && sessionKind === 'agent'
+          ? continueTargetMsg.planSteps?.some(
+              (s) => s.status === 'pending' || s.status === 'in_progress' || s.status === 'failed',
+            )
+            ? continueTargetMsg.planSteps
+            : targetSession.activePlan?.some(
+                  (s) =>
+                    s.status === 'pending' || s.status === 'in_progress' || s.status === 'failed',
+                )
+              ? targetSession.activePlan
+              : undefined
+          : undefined;
+      const isResumingIncompletePlan = Boolean(
+        continueTargetMsg &&
+          initialTaskPlan &&
+          continueTargetMsg.stopReason !== 'max_tokens',
+      );
+      const continuationSeedTurns: ConversationTurnCandidate[] = continueTargetMsg
+        ? isResumingIncompletePlan && initialTaskPlan
+          ? [
+              ...(existingVisibleText.trim().length > 0
+                ? [
+                    {
+                      id: `cont_prev_${continueTargetMsg.id}`,
+                      role: 'assistant' as const,
+                      content: existingVisibleText,
+                    },
+                  ]
+                : []),
+              {
+                id: `cont_plan_${continueTargetMsg.id}`,
+                role: 'user' as const,
+                content: buildIncompletePlanNudge(initialTaskPlan),
+              },
+            ]
+          : existingVisibleText.trim().length > 0
+            ? [
+                {
+                  id: `cont_prev_${continueTargetMsg.id}`,
+                  role: 'assistant',
+                  content: existingVisibleText,
+                },
+                {
+                  id: `cont_inst_${continueTargetMsg.id}`,
+                  role: 'user',
+                  content: buildContinuationInstruction(existingVisibleText),
+                },
+              ]
+            : [
+                {
+                  id: `cont_handoff_${continueTargetMsg.id}`,
+                  role: 'user',
+                  content: buildThinkingHandoffInstruction(
+                    existingThinkingText,
+                    false,
+                    continueTargetMsg.toolActivity,
+                  ),
+                },
+              ]
+        : [];
       const hasScopedProjectFolder = Boolean(currentWs.settings.projectTools?.rootDir?.trim());
       const agentProfile = resolveAgentExecutionProfile({
         effectiveContextLimit: effectiveLimit,
@@ -1690,18 +1742,6 @@ export const App: React.FC = () => {
         });
       };
 
-      const initialTaskPlan =
-        continueTargetMsg && sessionKind === 'agent'
-          ? continueTargetMsg.planSteps?.some(
-              (s) => s.status === 'pending' || s.status === 'in_progress',
-            )
-            ? continueTargetMsg.planSteps
-            : targetSession.activePlan?.some(
-                  (s) => s.status === 'pending' || s.status === 'in_progress',
-                )
-              ? targetSession.activePlan
-              : undefined
-          : undefined;
       let activePlanSteps: AgentPlanStep[] = initialTaskPlan ? [...initialTaskPlan] : [];
       const workingState = createEmptyWorkingState();
 
@@ -2067,6 +2107,7 @@ export const App: React.FC = () => {
       let hadDeniedApproval = false;
       let hitRoundLimit = false;
       let cancelledDuringApproval = false;
+      let hadUnresolvedIncompletePlan = false;
       let usePromptToolFallback = false;
 
       const finalizeStream = (completion: NonNullable<typeof streamCompletion>) => {
@@ -2075,6 +2116,7 @@ export const App: React.FC = () => {
         hadDeniedApproval,
         hitRoundLimit,
         cancelled: cancelledDuringApproval,
+        hadUnresolvedIncompletePlan,
       });
       if (finalizedPlan !== activePlanSteps) {
         applyPlanStepsUpdate(finalizedPlan);
@@ -2511,11 +2553,13 @@ export const App: React.FC = () => {
     let accumulatedVisibleText = existingVisibleText;
     let currentTurnThinkingText = existingThinkingText;
     let autoContinuationHops = 0;
+    let incompletePlanNudgesUsed = 0;
+    let roundsSincePlanUpdate = 0;
     let didEmptyAnswerNudge = false;
     let currentStepReasoningOverride: 'low' | 'medium' | 'high' | undefined =
       isThinkingHandoffResume ? 'low' : undefined;
     let currentStepOverlapPrefix: string | undefined =
-      continueTargetMsg && existingVisibleText.trim().length > 0
+      continueTargetMsg && !isResumingIncompletePlan && existingVisibleText.trim().length > 0
         ? existingVisibleText
         : undefined;
 
@@ -2847,6 +2891,71 @@ export const App: React.FC = () => {
           );
         }
 
+        // In Agent mode, if the model stopped cleanly while execution plan steps remain unfinished
+        // (e.g., it narrated next steps without calling a tool or skipped ahead), issue a bounded
+        // nudge so it actually completes or explicitly skips the remaining steps in order.
+        if (
+          shouldNudgeIncompletePlan({
+            sessionKind,
+            steps: activePlanSteps,
+            stopReason: outcome.stopReason,
+            autoContinueEnabled,
+            incompletePlanNudgesUsed,
+            maxIncompletePlanNudges: 2,
+            round,
+            maxTotalSteps,
+            toolRoundsCompleted,
+            maxToolRounds,
+            forceFinalTextRound,
+            hadUnresolvedToolError,
+            hadDeniedApproval,
+            cancelledDuringApproval,
+            hasVisibleText: accumulatedVisibleText.trim().length > 0,
+          })
+        ) {
+          incompletePlanNudgesUsed += 1;
+          const remaining = getIncompletePlanSteps(activePlanSteps);
+          logger.info(
+            'chat',
+            `Agent stopped with ${remaining.length} incomplete plan step(s); issuing plan continuation nudge (${incompletePlanNudgesUsed}/2).`,
+          );
+          if (cleanedStepRaw.trim().length > 0) {
+            inTurnToolTurns.push({
+              id: `plan_pause_asst_${round}_${createUuid().slice(0, 6)}`,
+              role: 'assistant',
+              content: cleanedStepRaw,
+            });
+          }
+          inTurnToolTurns.push({
+            id: `plan_nudge_${round}_${createUuid().slice(0, 6)}`,
+            role: 'user',
+            content: buildIncompletePlanNudge(activePlanSteps),
+          });
+          currentStepOverlapPrefix = undefined;
+          currentStepReasoningOverride = undefined;
+          const planNudgeAssembly = assembleWithCompaction(inTurnToolTurns);
+          if (planNudgeAssembly.ok) {
+            currentInspection = planNudgeAssembly.inspection;
+            setLastTurnInspection(currentInspection);
+            updateAssistantMessage((m) => ({
+              ...m,
+              turnBudget: buildTurnContextBudget(currentInspection),
+            }));
+            continue;
+          }
+          logger.warn(
+            'chat',
+            `Incomplete-plan nudge assembly failed (${planNudgeAssembly.code}); finalizing with current plan state.`,
+          );
+        }
+
+        if (
+          incompletePlanNudgesUsed > 0 &&
+          getIncompletePlanSteps(activePlanSteps).length > 0
+        ) {
+          hadUnresolvedIncompletePlan = true;
+        }
+
         logger.info(
           'chat',
           `Generation complete (session=${targetSessionId.slice(0, 8)}, tokens=${cumulativeTokens}, stop=${outcome.stopReason}, tps=${latestTps})`,
@@ -2945,6 +3054,16 @@ export const App: React.FC = () => {
               status: 'ok',
             });
             toolActivityLabels.push(`Created ${exec.artifact.filename}`);
+            if (sessionKind === 'agent' && activePlanSteps.length > 0) {
+              const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                toolName: CREATE_FILE_TOOL_NAME,
+                targetPath: exec.artifact.filename,
+                ok: true,
+              });
+              if (reconciled !== activePlanSteps) {
+                applyPlanStepsUpdate(reconciled);
+              }
+            }
             logger.info(
               'chat',
               `Tool create_file wrote file (${countLines(exec.artifact.content)} lines)`,
@@ -3359,6 +3478,16 @@ export const App: React.FC = () => {
                   : `Renamed ${exec.renamedFrom} → ${updatedArtifact.filename}`
                 : `Updated ${updatedArtifact.filename} (${exec.linesChanged} ${exec.linesChanged === 1 ? 'line' : 'lines'})`,
             );
+            if (sessionKind === 'agent' && activePlanSteps.length > 0) {
+              const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                toolName: EDIT_FILE_TOOL_NAME,
+                targetPath: updatedArtifact.filename,
+                ok: true,
+              });
+              if (reconciled !== activePlanSteps) {
+                applyPlanStepsUpdate(reconciled);
+              }
+            }
             hadUnresolvedToolError = false;
             const beforeContent = mergedEditableByLower.get(previousFilenameLower)?.content ?? '';
             const beforeLines = beforeContent ? beforeContent.split('\n') : [];
@@ -3560,6 +3689,16 @@ export const App: React.FC = () => {
               toolActivityLabels.push(
                 `Read ${exec.filename} L${exec.startLine}-${exec.endLine}`,
               );
+              if (sessionKind === 'agent' && activePlanSteps.length > 0) {
+                const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                  toolName: READ_ATTACHED_CHUNK_TOOL_NAME,
+                  targetPath: exec.filename,
+                  ok: true,
+                });
+                if (reconciled !== activePlanSteps) {
+                  applyPlanStepsUpdate(reconciled);
+                }
+              }
               logger.info(
                 'chat',
                 `Tool read_attached_chunk read L${exec.startLine}-${exec.endLine}/${exec.totalLines}`,
@@ -3592,6 +3731,16 @@ export const App: React.FC = () => {
               toolActivityLabels.push(
                 `Searched ${exec.filename ?? `${exec.filesSearched} file(s)`} (${exec.totalMatches} match${exec.totalMatches === 1 ? '' : 'es'})`,
               );
+              if (sessionKind === 'agent' && activePlanSteps.length > 0) {
+                const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                  toolName: SEARCH_ATTACHED_FILE_TOOL_NAME,
+                  targetPath: exec.filename,
+                  ok: true,
+                });
+                if (reconciled !== activePlanSteps) {
+                  applyPlanStepsUpdate(reconciled);
+                }
+              }
               logger.info(
                 'chat',
                 `Tool search_attached_file matched ${exec.totalMatches} hit(s) across ${exec.filesSearched} file(s)`,
@@ -3660,7 +3809,7 @@ export const App: React.FC = () => {
             tc.function.arguments,
             createUuid,
             targetSession.title,
-            targetSessionId,
+            undefined,
             { existingNotes: sessionMemoryNotes },
           );
           if (exec.ok) {
@@ -3836,6 +3985,15 @@ export const App: React.FC = () => {
               status: 'ok',
             });
             toolActivityLabels.push(`Listed Files tab (${exec.count} file(s))`);
+            if (sessionKind === 'agent' && activePlanSteps.length > 0) {
+              const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                toolName: LIST_WORKSPACE_FILES_TOOL_NAME,
+                ok: true,
+              });
+              if (reconciled !== activePlanSteps) {
+                applyPlanStepsUpdate(reconciled);
+              }
+            }
           } else {
             pushActionEntry({
               id: `act_${tc.id}`,
@@ -3927,6 +4085,16 @@ export const App: React.FC = () => {
             toolActivityLabels.push(
               `${exec.action === 'updated' ? 'Updated Files' : 'Saved to Files'}: ${exec.file.filename}`,
             );
+            if (sessionKind === 'agent' && activePlanSteps.length > 0) {
+              const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                toolName: SAVE_WORKSPACE_FILE_TOOL_NAME,
+                targetPath: exec.file.filename,
+                ok: true,
+              });
+              if (reconciled !== activePlanSteps) {
+                applyPlanStepsUpdate(reconciled);
+              }
+            }
             logger.info(
               'files',
               `Tool save_workspace_file ${exec.action} file ${exec.file.id} (${exec.file.sizeBytes} bytes)`,
@@ -6787,10 +6955,14 @@ export const App: React.FC = () => {
             ),
           });
         } else if (tc.function.name === UPDATE_PLAN_TOOL_NAME) {
-          const exec = executeUpdatePlanTool(tc.function.arguments);
+          const exec = executeUpdatePlanTool(tc.function.arguments, activePlanSteps);
           if (exec.ok) {
+            roundsSincePlanUpdate = 0;
             applyPlanStepsUpdate(exec.steps);
             logger.info('chat', `Tool update_plan set ${exec.steps.length} step(s) (${exec.completedCount} done)`);
+            if (exec.warning) {
+              logger.warn('chat', `Tool update_plan warning: ${exec.warning}`);
+            }
           } else {
             toolActivityLabels.push(`Failed update_plan: ${exec.error}`);
             logger.warn('chat', `Tool update_plan error: ${exec.error}`);
@@ -6869,10 +7041,17 @@ export const App: React.FC = () => {
       // message never mutates mid-turn (preserving KV prefix cache) and compacted older
       // tool turns never cause compaction amnesia.
       if (sessionKind === 'agent') {
+        const calledPlanThisRound = roundToolCalls.some(
+          (c) => c.function.name === UPDATE_PLAN_TOOL_NAME,
+        );
+        if (!calledPlanThisRound && activePlanSteps.length > 0) {
+          roundsSincePlanUpdate += 1;
+        }
         const digest = formatWorkingStateDigest(
           workingState,
           activePlanSteps,
           agentProfile.contextTier === 'micro' ? 420 : 720,
+          { stalePlanRounds: roundsSincePlanUpdate },
         );
         if (digest) {
           for (let ti = inTurnToolTurns.length - 1; ti >= 0; ti -= 1) {
@@ -7059,7 +7238,7 @@ export const App: React.FC = () => {
       const firstLine = content.split('\n')[0] || 'Saved assistant note';
       const newNote: MemoryNote = {
         id: `note_${createUuid().slice(0, 8)}`,
-        sessionId: activeSession?.id,
+        sessionId: undefined,
         title: safeTruncateChars(firstLine, 48),
         content: safeTruncateChars(content, 400),
         sourceReference: `Session "${activeSession?.title ?? 'Chat'}"`,
@@ -7984,6 +8163,8 @@ export const App: React.FC = () => {
                   }}
                   budget={activeTurnBudget}
                   previewWarning={previewWarning}
+                  excludedCandidates={activeInspection.excludedCandidates}
+                  activeSessionId={activeSession.id}
                   taskGoal={activeSession.taskGoal}
                   onUpdateTaskGoal={handleUpdateTaskGoal}
                   memoryNotes={workspace.memoryNotes}

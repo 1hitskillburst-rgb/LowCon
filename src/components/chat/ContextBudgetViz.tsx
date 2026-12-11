@@ -20,7 +20,9 @@ interface StripProps {
 }
 
 export const ContextStrip: React.FC<StripProps> = ({ budget, hoveredKey, onHoverChange }) => {
-  const total = Math.max(1, budget.totalLimit);
+  const visibleSegments = budget.segments.filter((seg) => seg.tokens > 0);
+  const sumVisible = visibleSegments.reduce((sum, seg) => sum + seg.tokens, 0);
+  const total = Math.max(1, budget.totalLimit, sumVisible);
 
   return (
     <div
@@ -28,8 +30,8 @@ export const ContextStrip: React.FC<StripProps> = ({ budget, hoveredKey, onHover
       onMouseLeave={() => onHoverChange(null)}
       aria-label="Turn context token breakdown strip"
     >
-      {budget.segments.map((seg) => {
-        const pct = Math.max(1.2, (seg.tokens / total) * 100);
+      {visibleSegments.map((seg) => {
+        const pct = (seg.tokens / total) * 100;
         const isHovered = hoveredKey === seg.key;
         const isDimmed = hoveredKey !== null && !isHovered;
 
@@ -37,12 +39,14 @@ export const ContextStrip: React.FC<StripProps> = ({ budget, hoveredKey, onHover
           <div
             key={`${seg.key}-${seg.name}`}
             style={{
-              width: `${pct}%`,
+              flexGrow: Math.max(1.2, pct),
+              flexBasis: 0,
+              minWidth: '4px',
               backgroundColor: seg.isFree ? 'transparent' : SEGMENT_CSS_VARS[seg.key] || seg.color,
               opacity: isDimmed ? 0.3 : 1,
             }}
             onMouseEnter={() => onHoverChange(seg.key)}
-            title={`${seg.name}: ${formatNumber(seg.tokens)} tokens (${((seg.tokens / total) * 100).toFixed(1)}%) — ${seg.description}`}
+            title={`${seg.name}: ${formatNumber(seg.tokens)} tokens (${((seg.tokens / Math.max(1, budget.totalLimit)) * 100).toFixed(1)}%) — ${seg.description}`}
             className={`h-full rounded-[2px] transition-opacity ${
               seg.isFree ? 'border border-[var(--lc-seg-tpl)]' : ''
             }`}
@@ -64,7 +68,9 @@ export const VerticalContextStack: React.FC<VerticalStackProps> = ({
   hoveredKey,
   onHoverChange,
 }) => {
-  const total = Math.max(1, budget.totalLimit);
+  const visibleSegments = budget.segments.filter((seg) => seg.tokens > 0);
+  const sumVisible = visibleSegments.reduce((sum, seg) => sum + seg.tokens, 0);
+  const total = Math.max(1, budget.totalLimit, sumVisible);
 
   return (
     <div
@@ -72,7 +78,7 @@ export const VerticalContextStack: React.FC<VerticalStackProps> = ({
       onMouseLeave={() => onHoverChange(null)}
       aria-label="Vertical context budget stack"
     >
-      {budget.segments.map((seg) => {
+      {visibleSegments.map((seg) => {
         const pct = Math.max(2.5, (seg.tokens / total) * 100);
         const isHovered = hoveredKey === seg.key;
         const isDimmed = hoveredKey !== null && !isHovered;
@@ -136,7 +142,9 @@ export const ContextSegmentRow: React.FC<RowProps> = ({
       </div>
       <span
         className={`shrink-0 text-[12.5px] font-semibold tabular-nums ${
-          segment.isFree ? 'text-[var(--lc-success)]' : 'text-[var(--lc-panel-ink2)]'
+          segment.isFree && segment.tokens > 0
+            ? 'text-[var(--lc-success)]'
+            : 'text-[var(--lc-panel-ink2)]'
         }`}
       >
         {formatNumber(segment.tokens)}

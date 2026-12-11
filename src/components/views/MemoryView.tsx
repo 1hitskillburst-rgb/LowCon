@@ -34,7 +34,7 @@ interface MemoryViewProps {
 export const MemoryView: React.FC<MemoryViewProps> = ({
   notes,
   includedMemoryIds,
-  activeSessionId,
+  activeSessionId: _activeSessionId,
   canSummarizeActiveSession,
   requestedFilter,
   leftSidebarOpen = true,
@@ -88,9 +88,8 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
   const isNoteInActivePrompt = useMemo(
     () => (note: MemoryNote) =>
       !note.isDisabled &&
-      (includedSet.has(note.id) ||
-        (note.isPinned && !note.isSummary && (!note.sessionId || note.sessionId === activeSessionId))),
-    [includedSet, activeSessionId],
+      (includedSet.has(note.id) || (note.isPinned && !note.isSummary)),
+    [includedSet],
   );
 
   const filteredNotes = useMemo(() => {

@@ -37,20 +37,40 @@ export interface RetrievalQueryOptions {
   pinnedOnly?: boolean;
   excludePinned?: boolean;
   summariesOnly?: boolean;
+  /** When true, exclude notes tagged with a different sessionId instead of using sessionId as a ranking boost. */
+  strictSessionScope?: boolean;
   weights?: ScoringWeights;
   nowMs?: number;
 }
 
 /**
- * Tokenizes and sanitizes raw text for full-text matching (strips FTS5 operators & punctuation).
+ * Tokenizes and sanitizes raw text for full-text matching (strips FTS5 operators, quotes & punctuation).
  */
 export function tokenizeSearchTerms(input: string): string[] {
-  return input
+  const raw = input
     .toLowerCase()
-    .replace(/["*:()^[\]{}.,!?;:/\\|<>~`@#$%&+=_-]+/g, ' ')
+    .replace(/["'‘’“”*:()^[\]{}.,!?;:/\\|<>~`@#$%&+=_-]+/g, ' ')
     .split(/\s+/)
     .map((w) => w.trim())
-    .filter((w) => w.length >= 2);
+    .filter((w) => w.length > 0);
+  const standard = raw.filter((w) => w.length >= 2);
+  return standard.length > 0 ? standard : raw;
+}
+
+function getTokenMatchWeight(docTok: string, qTerm: string): number {
+  if (docTok === qTerm) return 1.0;
+  if (qTerm.length >= 2 && (docTok.startsWith(qTerm) || docTok.includes(qTerm))) {
+    return 0.75;
+  }
+  if (
+    qTerm.length >= 4 &&
+    docTok.length >= 3 &&
+    qTerm.startsWith(docTok) &&
+    qTerm.length - docTok.length <= 3
+  ) {
+    return 0.6;
+  }
+  return 0;
 }
 
 /**
@@ -92,9 +112,6 @@ export function findDuplicateMemoryNote(
 
   for (const note of notes) {
     if (note.isDisabled || note.isSummary) continue;
-    if (candidate.sessionId && note.sessionId && note.sessionId !== candidate.sessionId) {
-      continue;
-    }
 
     const normNoteTitle = normalizeMemoryComparisonText(note.title);
     const normNoteContent = normalizeMemoryComparisonText(note.content);
@@ -171,12 +188,13 @@ function computeBm25(
   let score = 0;
 
   for (const qTerm of new Set(queryTerms)) {
-    // Support exact token match or prefix substring match for interactive FTS feel
+    // Support exact token match, prefix/substring match, and simple plural/stem tolerance
     let tf = termCounts.get(qTerm) ?? 0;
     if (tf === 0) {
       for (const [docTok, count] of termCounts.entries()) {
-        if (docTok.startsWith(qTerm) || docTok.includes(qTerm)) {
-          tf += count * 0.75;
+        const w = getTokenMatchWeight(docTok, qTerm);
+        if (w > 0) {
+          tf += count * w;
         }
       }
     }
@@ -194,6 +212,7 @@ function computeBm25(
 /**
  * Returns all active pinned rules so they are ALWAYS packed into prompt context
  * regardless of whether their text lexically matches the current user query.
+ * Durable non-summary pinned rules apply across all chats; pinned summaries stay session-scoped.
  */
 export function getPinnedNotesForPrompt(
   notes: MemoryNote[],
@@ -203,7 +222,7 @@ export function getPinnedNotesForPrompt(
     .filter((n) => {
       if (!n.isPinned || n.isDisabled) return false;
       if (n.isSummary && !n.userApproved) return false;
-      if (sessionId && n.sessionId && n.sessionId !== sessionId) return false;
+      if (n.isSummary && sessionId && n.sessionId && n.sessionId !== sessionId) return false;
       return true;
     })
     .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
@@ -226,7 +245,14 @@ export function retrieveMemoryNotes(
     if (options.pinnedOnly && !n.isPinned) return false;
     if (options.excludePinned && n.isPinned) return false;
     if (options.summariesOnly && !n.isSummary) return false;
-    if (options.sessionId && n.sessionId && n.sessionId !== options.sessionId) return false;
+    if (
+      (options.strictSessionScope || options.summariesOnly) &&
+      options.sessionId &&
+      n.sessionId &&
+      n.sessionId !== options.sessionId
+    ) {
+      return false;
+    }
     return true;
   });
 
@@ -246,7 +272,7 @@ export function retrieveMemoryNotes(
     for (const qTerm of new Set(queryTerms)) {
       let count = 0;
       for (const toks of tokenizedDocs) {
-        if (toks.some((t) => t === qTerm || t.startsWith(qTerm) || t.includes(qTerm))) {
+        if (toks.some((t) => getTokenMatchWeight(t, qTerm) > 0)) {
           count += 1;
         }
       }

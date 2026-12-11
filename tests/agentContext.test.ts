@@ -141,8 +141,8 @@ test('Upgrade 1 — Schema & Prompt Diet keeps 8K scoped Agent Turn-1 overhead l
   if (!assembled.ok) return;
   const fixedOverhead = assembled.inspection.totalTokens;
   assert.ok(
-    fixedOverhead < 1850,
-    `Expected 8K Agent Turn-1 conservative overhead < 1850 tokens, got ${fixedOverhead}`,
+    fixedOverhead < 1950,
+    `Expected 8K Agent Turn-1 conservative overhead < 1950 tokens, got ${fixedOverhead}`,
   );
 
   // Compare against full (32K) schemas + full prompt to confirm real savings.

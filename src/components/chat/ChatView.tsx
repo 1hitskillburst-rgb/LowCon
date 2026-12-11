@@ -186,11 +186,21 @@ interface AgentPlanCardProps {
   messageId: string;
   steps: AgentPlanStep[];
   isStreaming: boolean;
+  isGenerating?: boolean;
+  onContinuePlan?: () => void;
 }
 
-const AgentPlanCard: React.FC<AgentPlanCardProps> = ({ messageId, steps, isStreaming }) => {
+const AgentPlanCard: React.FC<AgentPlanCardProps> = ({
+  messageId,
+  steps,
+  isStreaming,
+  isGenerating = false,
+  onContinuePlan,
+}) => {
   const [collapsed, setCollapsed] = useState(false);
   const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+  const incompleteCount = steps.length - doneCount;
+  const hasFailed = steps.some((s) => s.status === 'failed');
   const allComplete = steps.length > 0 && doneCount === steps.length;
 
   return (
@@ -198,30 +208,60 @@ const AgentPlanCard: React.FC<AgentPlanCardProps> = ({ messageId, steps, isStrea
       data-testid={`agent-plan-card-${messageId}`}
       className="overflow-hidden rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)]"
     >
-      <button
-        type="button"
-        data-testid={`agent-plan-toggle-${messageId}`}
-        aria-expanded={!collapsed}
-        onClick={() => setCollapsed((prev) => !prev)}
-        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--lc-surf-hover)]/50"
-      >
-        <span className="flex items-center gap-2">
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+        <button
+          type="button"
+          data-testid={`agent-plan-toggle-${messageId}`}
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed((prev) => !prev)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:opacity-85"
+        >
           <ClipboardList className="h-4 w-4 shrink-0 text-[var(--lc-surf-ink2)]" />
           <span className="text-[13.5px] font-semibold text-[var(--lc-surf-ink)]">Plan</span>
           <span
             className={`text-[12px] tabular-nums ${
-              allComplete ? 'text-[var(--lc-success)]' : 'text-[var(--lc-surf-mute)]'
+              allComplete
+                ? 'text-[var(--lc-success)]'
+                : !isStreaming && hasFailed
+                  ? 'text-[var(--lc-danger)]'
+                  : !isStreaming && incompleteCount > 0
+                    ? 'text-[var(--lc-warn)]'
+                    : 'text-[var(--lc-surf-mute)]'
             }`}
           >
             {doneCount}/{steps.length}
           </span>
-        </span>
-        {collapsed ? (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--lc-surf-mute)]" />
-        ) : (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--lc-surf-mute)]" />
+          {!isStreaming && incompleteCount > 0 && (
+            <span
+              data-testid={`agent-plan-incomplete-status-${messageId}`}
+              className={`text-[11.5px] font-medium ${
+                hasFailed ? 'text-[var(--lc-danger)]' : 'text-[var(--lc-warn)]'
+              }`}
+            >
+              · {hasFailed ? 'Failed' : `${incompleteCount} remaining`}
+            </span>
+          )}
+          <span className="ml-auto shrink-0">
+            {collapsed ? (
+              <ChevronRight className="h-3.5 w-3.5 text-[var(--lc-surf-mute)]" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-[var(--lc-surf-mute)]" />
+            )}
+          </span>
+        </button>
+        {!isStreaming && incompleteCount > 0 && onContinuePlan && (
+          <button
+            type="button"
+            data-testid={`agent-plan-continue-${messageId}`}
+            onClick={onContinuePlan}
+            disabled={isGenerating}
+            className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-[var(--lc-accent)]/35 bg-[var(--lc-accent)]/10 px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-accent)] transition-colors hover:bg-[var(--lc-accent)]/18 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Play className="h-2.5 w-2.5" />
+            <span>Continue</span>
+          </button>
         )}
-      </button>
+      </div>
       {!collapsed && (
         <ul className="space-y-2 border-t border-[var(--lc-surf-line)] px-3.5 py-2.5">
           {steps.map((step, idx) => (
@@ -1275,6 +1315,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             messageId={msg.id}
                             steps={msg.planSteps}
                             isStreaming={isMsgStreaming}
+                            isGenerating={isGenerating}
+                            onContinuePlan={
+                              onContinueMessage ? () => onContinueMessage(msg.id) : undefined
+                            }
                           />
                         )}
 

@@ -459,6 +459,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const modelCap = activeModel ? (activeModel.contextOverride ?? activeModel.contextLimit) : null;
 
+  const [contextLimitDraft, setContextLimitDraft] = useState<string>(() =>
+    String(settings.contextLimitOverride),
+  );
+  useEffect(() => {
+    setContextLimitDraft(String(settings.contextLimitOverride));
+  }, [settings.contextLimitOverride]);
+
+  const commitContextLimitDraft = () => {
+    const parsed = Number(contextLimitDraft.trim());
+    if (!Number.isFinite(parsed) || contextLimitDraft.trim() === '') {
+      setContextLimitDraft(String(settings.contextLimitOverride));
+      return;
+    }
+    const clamped = Math.max(256, Math.min(131072, Math.round(parsed)));
+    setContextLimitDraft(String(clamped));
+    if (clamped !== settings.contextLimitOverride) {
+      onUpdateSettings({ contextLimitOverride: clamped });
+    }
+  };
+
   const previewPartition = calculateBudgetPartition(
     effectivePreviewLimit,
     settings.outputReservePct,
@@ -1481,7 +1501,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <span className="tabular-nums">
                               Prompt: <strong className="text-[var(--lc-ink)]">{formatNumber(previewPartition.partition.promptBudget)}</strong> tok · Reserve floor: <strong className="text-[var(--lc-ink)]">{formatNumber(previewPartition.partition.outputReserve)}</strong> tok · Safety: <strong className="text-[var(--lc-ink)]">{formatNumber(previewPartition.partition.safetyMargin)}</strong> tok
                             </span>
-                          ) : undefined
+                          ) : (
+                            <span className="text-[var(--lc-danger)]">{previewPartition.error}</span>
+                          )
                         }
                         control={
                           <div className="flex items-center gap-2">
@@ -1492,16 +1514,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               min={256}
                               max={131072}
                               step={256}
-                              value={settings.contextLimitOverride}
+                              value={contextLimitDraft}
                               onChange={(e) => {
-                                const parsed = Number(e.target.value);
-                                if (Number.isFinite(parsed)) {
-                                  onUpdateSettings({
-                                    contextLimitOverride: Math.max(
-                                      256,
-                                      Math.min(131072, Math.round(parsed)),
-                                    ),
-                                  });
+                                const raw = e.target.value;
+                                setContextLimitDraft(raw);
+                                const parsed = Number(raw);
+                                if (raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 256 && parsed <= 131072) {
+                                  onUpdateSettings({ contextLimitOverride: Math.round(parsed) });
+                                }
+                              }}
+                              onBlur={commitContextLimitDraft}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  commitContextLimitDraft();
                                 }
                               }}
                               className={`${INPUT_CLASS} w-24 text-right font-mono font-semibold tabular-nums`}

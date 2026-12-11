@@ -953,7 +953,24 @@ test('Agent plan helpers auto-advance pending steps, reconcile written files, an
     assert.equal(afterCutoff[1].status, 'in_progress');
     assert.equal(afterCutoff[2].status, 'pending');
 
-    const finalized = finalizeCompletedPlanSteps(afterCss, 'done');
+    // Stopping while step 3 is still untouched `pending` must NOT falsely rubber-stamp it done
+    const stoppedEarly = finalizeCompletedPlanSteps(afterCss, 'stop');
+    assert.deepEqual(
+      stoppedEarly.map((s) => s.status),
+      ['done', 'in_progress', 'pending'],
+    );
+
+    // Once script.js is written, step 3 becomes the sole remaining in_progress step -> finalizes cleanly
+    const afterJs = reconcilePlanStepsAfterToolAction(afterCss, {
+      toolName: WRITE_PROJECT_FILE_TOOL_NAME,
+      targetPath: 'script.js',
+      ok: true,
+    });
+    assert.deepEqual(
+      afterJs.map((s) => s.status),
+      ['done', 'done', 'in_progress'],
+    );
+    const finalized = finalizeCompletedPlanSteps(afterJs, 'done');
     assert.deepEqual(
       finalized.map((s) => s.status),
       ['done', 'done', 'done'],

@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { getFreeTokens, getPackedPercentage, getPackedTokens } from '../../core/context';
+import {
+  getFreeTokens,
+  getOverflowTokens,
+  getPackedPercentage,
+  getPackedTokens,
+} from '../../core/context';
 import { formatNumber } from '../../core/privacy';
 import {
   fetchSystemMetricsApi,
@@ -7,13 +12,20 @@ import {
   getCachedSystemMetrics,
   type SystemMetricsSnapshot,
 } from '../../core/systemMetrics';
-import type { ContextSegmentKey, MemoryNote, TurnContextBudget } from '../../core/types';
+import type {
+  ContextSegmentKey,
+  ExcludedCandidate,
+  MemoryNote,
+  TurnContextBudget,
+} from '../../core/types';
 import { ContextSegmentRow, VerticalContextStack } from './ContextBudgetViz';
 
 interface ContextPanelProps {
   embedded?: boolean;
   budget: TurnContextBudget;
   previewWarning?: string | null;
+  excludedCandidates?: ExcludedCandidate[];
+  activeSessionId?: string;
   taskGoal?: string;
   onUpdateTaskGoal: (goal: string) => void;
   memoryNotes: MemoryNote[];
@@ -75,10 +87,14 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   embedded = false,
   budget,
   previewWarning,
+  excludedCandidates = [],
+  activeSessionId,
   taskGoal,
   onUpdateTaskGoal,
   memoryNotes,
   includedMemoryIds,
+  memoryRetrievalEnabled = true,
+  onToggleMemoryRetrieval,
   initialMetrics,
   hoveredSegment,
   onHoverSegment,
@@ -132,16 +148,39 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
 
   const packed = getPackedTokens(budget);
   const free = getFreeTokens(budget);
+  const overflowTokens = getOverflowTokens(budget);
+  const isOverBudget = overflowTokens > 0 || Boolean(previewWarning);
   const pct = getPackedPercentage(budget);
   const limitLabel =
-    budget.totalLimit >= 1024
-      ? `${(budget.totalLimit / 1024).toFixed(budget.totalLimit % 1024 === 0 ? 0 : 1)}K model`
-      : `${budget.totalLimit} tok`;
+    budget.totalLimit >= 1024 && budget.totalLimit % 1024 === 0
+      ? `${budget.totalLimit / 1024}K model`
+      : `${formatNumber(budget.totalLimit)} tok`;
 
-  const includedSet = new Set(includedMemoryIds);
-  const activeNotesInPrompt = memoryNotes.filter(
-    (n) => !n.isDisabled && includedSet.has(n.id),
+  const eligibleMemoryNotes = memoryNotes.filter(
+    (n) =>
+      !n.isDisabled &&
+      (!n.isSummary || (n.userApproved && (!activeSessionId || n.sessionId === activeSessionId))),
   );
+  const includedSet = new Set(includedMemoryIds);
+  const activeNotesInPrompt = eligibleMemoryNotes.filter((n) => includedSet.has(n.id));
+
+  const trimmedTurnsCount = excludedCandidates.filter((c) => c.kind === 'conversation_turn').length;
+  const trimmedMemoryCount = excludedCandidates.filter(
+    (c) => c.kind === 'retrieved_memory' || c.kind === 'summary',
+  ).length;
+  const trimmedSummaryLabel = (() => {
+    const parts: string[] = [];
+    if (trimmedTurnsCount > 0) {
+      parts.push(`${trimmedTurnsCount} older turn${trimmedTurnsCount === 1 ? '' : 's'}`);
+    }
+    if (trimmedMemoryCount > 0) {
+      parts.push(`${trimmedMemoryCount} memory item${trimmedMemoryCount === 1 ? '' : 's'}`);
+    }
+    if (parts.length === 0 && excludedCandidates.length > 0) {
+      parts.push(`${excludedCandidates.length} item${excludedCandidates.length === 1 ? '' : 's'}`);
+    }
+    return parts.join(' & ');
+  })();
 
   const content = (
     <>
@@ -155,7 +194,9 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
       <div className="mt-3.5 flex flex-wrap items-baseline gap-1.5">
         <span
           data-testid="context-packed-tokens"
-          className="text-[32px] leading-none font-bold tracking-tight text-[var(--lc-panel-ink)] tabular-nums"
+          className={`text-[32px] leading-none font-bold tracking-tight tabular-nums ${
+            isOverBudget ? 'text-[var(--lc-danger)]' : 'text-[var(--lc-panel-ink)]'
+          }`}
         >
           {formatNumber(packed)}
         </span>
@@ -164,17 +205,39 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
         </span>
       </div>
 
-      <p className="mt-1.5 text-[13px] text-[var(--lc-panel-ink2)]">
-        {formatNumber(free)} still free for more history or memory.
+      <p
+        data-testid="context-capacity-summary"
+        className={`mt-1.5 text-[13px] ${
+          isOverBudget ? 'font-medium text-[var(--lc-danger)]' : 'text-[var(--lc-panel-ink2)]'
+        }`}
+      >
+        {overflowTokens > 0
+          ? `Over prompt budget by ${formatNumber(overflowTokens)} tokens.`
+          : free === 0
+            ? 'Prompt budget is full — oldest turns will trim next.'
+            : `${formatNumber(free)} still free for more history or memory.`}
       </p>
 
       {previewWarning && (
         <div
           role="alert"
+          data-testid="context-overflow-warning"
           className="mt-2.5 rounded-[6px] border border-[var(--lc-danger)]/40 bg-[var(--lc-danger)]/10 px-2.5 py-2 text-[12px] leading-snug text-[var(--lc-danger)]"
         >
           {previewWarning}
         </div>
+      )}
+
+      {excludedCandidates.length > 0 && (
+        <button
+          type="button"
+          data-testid="context-trimmed-notice"
+          onClick={onOpenPromptInspector}
+          className="mt-2.5 flex w-full items-center justify-between rounded-[6px] border border-[var(--lc-warn)]/40 bg-[var(--lc-warn)]/10 px-2.5 py-1.5 text-left text-[11.5px] font-medium text-[var(--lc-panel-ink)] transition-colors hover:bg-[var(--lc-warn)]/15"
+        >
+          <span className="truncate">{trimmedSummaryLabel} trimmed to fit budget</span>
+          <span className="ml-2 shrink-0 font-semibold text-[var(--lc-accent)]">Inspect</span>
+        </button>
       )}
 
       {/* Dual 44px Vertical Stack + Row Breakdown */}
@@ -289,12 +352,27 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
 
       {/* Memory in this prompt */}
       <div className="mt-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h3 className="text-[14px] font-bold text-[var(--lc-panel-ink)]">Memory in this prompt</h3>
           <span className="text-[12px] text-[var(--lc-panel-mute)]">
-            {activeNotesInPrompt.length} of {memoryNotes.length} notes
+            {activeNotesInPrompt.length} of {eligibleMemoryNotes.length} notes
           </span>
         </div>
+
+        {!memoryRetrievalEnabled && (
+          <div className="mt-2 flex items-center justify-between rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-surface)]/70 px-2.5 py-1.5 text-[11.5px] text-[var(--lc-panel-mute)]">
+            <span>Auto-retrieval paused (pinned rules still apply)</span>
+            {onToggleMemoryRetrieval && (
+              <button
+                type="button"
+                onClick={() => onToggleMemoryRetrieval(true)}
+                className="ml-2 shrink-0 font-semibold text-[var(--lc-accent)] hover:underline"
+              >
+                Enable
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="mt-2.5 space-y-2.5">
           {activeNotesInPrompt.length === 0 ? (
