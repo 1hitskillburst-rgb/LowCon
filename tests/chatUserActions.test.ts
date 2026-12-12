@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ChatView } from '../src/components/chat/ChatView.tsx';
+import {
+  AGENT_WELCOME_GREETINGS,
+  ChatView,
+  formatEmptySessionGreeting,
+  getTimeOfDayGreeting,
+} from '../src/components/chat/ChatView.tsx';
 import { RightSidebarPanel } from '../src/components/chat/RightSidebarPanel.tsx';
 import { SidebarNav } from '../src/components/layout/SidebarNav.tsx';
 import { assembleContext, buildTurnContextBudget } from '../src/core/context.ts';
@@ -1045,11 +1050,38 @@ test('empty Chat and Agent sessions center LowCon logo, greeting, and composer u
     onOpenFilePreview: () => {},
   };
 
+  assert.equal(getTimeOfDayGreeting(8), 'Good morning');
+  assert.equal(getTimeOfDayGreeting(14), 'Good afternoon');
+  assert.equal(getTimeOfDayGreeting(21), 'Good evening');
+  assert.equal(
+    formatEmptySessionGreeting({ mode: 'chat', username: 'Sandrone', hour: 21 }),
+    'Good evening, Sandrone',
+  );
+  assert.equal(
+    formatEmptySessionGreeting({ mode: 'chat', username: '   ', hour: 9 }),
+    'Good morning',
+  );
+  assert.equal(AGENT_WELCOME_GREETINGS.length, 5);
+  const cycled = AGENT_WELCOME_GREETINGS.map((_, idx) =>
+    formatEmptySessionGreeting({ mode: 'agent', agentIndex: idx }),
+  );
+  assert.equal(new Set(cycled).size, 5);
+  assert.equal(
+    formatEmptySessionGreeting({ mode: 'agent', agentIndex: 5 }),
+    AGENT_WELCOME_GREETINGS[0],
+  );
+
+  const expectedChatGreeting = formatEmptySessionGreeting({ mode: 'chat', username: 'Sandrone' });
   const emptyChatHtml = renderToStaticMarkup(
-    React.createElement(ChatView, { ...commonProps, mode: 'chat', session: emptySession }),
+    React.createElement(ChatView, {
+      ...commonProps,
+      mode: 'chat',
+      username: 'Sandrone',
+      session: emptySession,
+    }),
   );
   assert.ok(emptyChatHtml.includes('data-testid="empty-state-logo"'));
-  assert.ok(emptyChatHtml.includes('Good morning'));
+  assert.ok(emptyChatHtml.includes(expectedChatGreeting));
   assert.ok(emptyChatHtml.includes('data-testid="centered-composer-slot"'));
   assert.equal(emptyChatHtml.includes('data-testid="bottom-composer-slot"'), false);
 
@@ -1058,7 +1090,7 @@ test('empty Chat and Agent sessions center LowCon logo, greeting, and composer u
   );
   assert.ok(emptyAgentHtml.includes('data-testid="agent-empty-state"'));
   assert.ok(emptyAgentHtml.includes('data-testid="empty-state-logo"'));
-  assert.ok(emptyAgentHtml.includes('Ready to build'));
+  assert.ok(emptyAgentHtml.includes(AGENT_WELCOME_GREETINGS[0]));
   assert.ok(emptyAgentHtml.includes('data-testid="centered-composer-slot"'));
 
   const activeChatHtml = renderToStaticMarkup(

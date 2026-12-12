@@ -8034,6 +8034,7 @@ export const App: React.FC = () => {
                   <ChatView
                     hideTopHeader
                     mode={currentTab === 'agent' ? 'agent' : 'chat'}
+                    username={workspace.settings.userProfile?.username}
                 projectRootDir={workspace.settings.projectTools?.rootDir ?? ''}
                 onOpenFolderSidebar={() => {
                   setPreviewFile(null);

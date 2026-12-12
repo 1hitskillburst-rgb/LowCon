@@ -354,26 +354,10 @@ function useLiveElapsedMs(isActive: boolean, startedAt?: number): number {
   return startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : liveElapsedMs;
 }
 
-const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
-  messageId,
-  thinkingContent,
-  thinkingDurationMs,
-  thinkingStartedAt,
-  isExpanded,
-  isThinkingActive,
-  isStreaming,
-  latexEnabled = true,
-  onToggle,
-}) => {
+/** Shared auto-scroll helper for collapsible thinking and merged work containers. */
+function useContainerAutoScroll(isExpanded: boolean, watchKey: unknown) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
-  const displayedLiveMs = useLiveElapsedMs(isThinkingActive, thinkingStartedAt);
-
-  const thinkingLabel = isThinkingActive
-    ? `Thinking... ${formatThinkingDuration(displayedLiveMs)}`
-    : thinkingDurationMs
-      ? `Thought for ${formatThinkingDuration(thinkingDurationMs)}`
-      : 'Thought process';
 
   useEffect(() => {
     if (!isExpanded) {
@@ -385,7 +369,7 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
     if (shouldAutoScrollRef.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [isExpanded, isStreaming, thinkingContent]);
+  }, [isExpanded, watchKey]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -393,6 +377,69 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     shouldAutoScrollRef.current = distanceFromBottom <= 40;
   };
+
+  const resetAutoScroll = () => {
+    shouldAutoScrollRef.current = true;
+  };
+
+  return { scrollRef, handleScroll, resetAutoScroll };
+}
+
+export const AGENT_WELCOME_GREETINGS = [
+  'Ready to build',
+  'What are we shipping?',
+  "Let's trace some code",
+  'Ready to debug & ship',
+  'Point me at a repo',
+] as const;
+
+export function getTimeOfDayGreeting(
+  hour = new Date().getHours(),
+): 'Good morning' | 'Good afternoon' | 'Good evening' {
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+export function formatEmptySessionGreeting(options: {
+  mode: 'chat' | 'agent';
+  username?: string;
+  agentIndex?: number;
+  hour?: number;
+}): string {
+  if (options.mode === 'agent') {
+    const count = AGENT_WELCOME_GREETINGS.length;
+    const rawIdx = options.agentIndex ?? 0;
+    const safeIdx = ((rawIdx % count) + count) % count;
+    return AGENT_WELCOME_GREETINGS[safeIdx];
+  }
+  const baseGreeting = getTimeOfDayGreeting(options.hour);
+  const cleanName = options.username?.trim();
+  return cleanName ? `${baseGreeting}, ${cleanName}` : baseGreeting;
+}
+
+const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
+  messageId,
+  thinkingContent,
+  thinkingDurationMs,
+  thinkingStartedAt,
+  isExpanded,
+  isThinkingActive,
+  isStreaming,
+  latexEnabled = true,
+  onToggle,
+}) => {
+  const { scrollRef, handleScroll, resetAutoScroll } = useContainerAutoScroll(
+    isExpanded,
+    `${isStreaming}:${thinkingContent.length}`,
+  );
+  const displayedLiveMs = useLiveElapsedMs(isThinkingActive, thinkingStartedAt);
+
+  const thinkingLabel = isThinkingActive
+    ? `Thinking... ${formatThinkingDuration(displayedLiveMs)}`
+    : thinkingDurationMs
+      ? `Thought for ${formatThinkingDuration(thinkingDurationMs)}`
+      : 'Thought process';
 
   return (
     <div className="rounded-[12px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)]/85">
@@ -402,7 +449,7 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
         data-testid={`thinking-toggle-${messageId}`}
         onClick={() => {
           if (!isExpanded) {
-            shouldAutoScrollRef.current = true;
+            resetAutoScroll();
           }
           onToggle();
         }}
@@ -471,6 +518,10 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
   const hasRunningTools = isStreaming && actionEntries.some((e) => e.status === 'running');
   const isActive = isThinkingActive || hasRunningTools;
   const displayedLiveMs = useLiveElapsedMs(isActive, thinkingStartedAt);
+  const { scrollRef, handleScroll, resetAutoScroll } = useContainerAutoScroll(
+    isExpanded,
+    `${isStreaming}:${thinkingContent.length}:${actionEntries.length}:${hasRunningTools}`,
+  );
 
   const summaryText = isActive
     ? `Working... ${formatThinkingDuration(displayedLiveMs)}`
@@ -486,7 +537,12 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
         type="button"
         aria-expanded={isExpanded}
         data-testid={`merged-work-toggle-${messageId}`}
-        onClick={onToggle}
+        onClick={() => {
+          if (!isExpanded) {
+            resetAutoScroll();
+          }
+          onToggle();
+        }}
         className="group inline-flex max-w-full items-center gap-1.5 rounded-[7px] px-1 py-0.5 text-left text-[13px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)]/60 hover:text-[var(--lc-ink)]"
       >
         <span className={isActive ? 'lowcon-streaming-glow font-semibold tabular-nums text-[var(--lc-ink)]' : 'tabular-nums'}>
@@ -506,11 +562,13 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
 
       {isExpanded && (
         <div
+          ref={scrollRef}
+          onScroll={handleScroll}
           data-testid={`merged-work-content-${messageId}`}
-          className="space-y-2.5 border-l border-[var(--lc-line)] pl-3.5"
+          className="max-h-72 space-y-2.5 overflow-y-auto border-l border-[var(--lc-line)] pl-3.5 pr-1"
         >
           {hasThinking && (
-            <div className="max-h-64 overflow-y-auto pr-1 text-[12.5px] text-[var(--lc-ink2)]">
+            <div className="text-[12.5px] text-[var(--lc-ink2)]">
               <MarkdownMessage content={thinkingContent} compact latexEnabled={latexEnabled} />
             </div>
           )}
@@ -529,6 +587,7 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
 
 interface ChatViewProps {
   mode?: 'chat' | 'agent';
+  username?: string;
   projectRootDir?: string;
   onOpenFolderSidebar?: () => void;
   onOpenInferenceSettings?: () => void;
@@ -606,6 +665,7 @@ interface ChatViewProps {
 
 export const ChatView: React.FC<ChatViewProps> = ({
   mode = 'chat',
+  username,
   projectRootDir = '',
   onOpenFolderSidebar,
   onOpenInferenceSettings,
@@ -686,11 +746,38 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [showModelEffortMenu, setShowModelEffortMenu] = useState(false);
   const [showPermissionMenu, setShowPermissionMenu] = useState(false);
+  const [agentGreetingIdx, setAgentGreetingIdx] = useState(0);
+  const prevEmptyAgentKeyRef = useRef<string | null>(
+    mode === 'agent' && session.messages.length === 0 ? session.id : null,
+  );
 
   const widthLayout = CHAT_WIDTH_CLASSES[chatWidth] ?? CHAT_WIDTH_CLASSES.default;
   const isEmptySession = session.messages.length === 0;
   const lastMessage = session.messages[session.messages.length - 1];
   const lastMessageId = lastMessage?.id;
+  const lastActionCount = lastMessage?.actionEntries?.length ?? 0;
+  const lastActionStatus =
+    lastActionCount > 0 ? lastMessage?.actionEntries?.[lastActionCount - 1]?.status : undefined;
+  const lastToolActivityCount = lastMessage?.toolActivity?.length ?? 0;
+
+  useEffect(() => {
+    if (mode === 'agent' && isEmptySession) {
+      if (prevEmptyAgentKeyRef.current !== null && prevEmptyAgentKeyRef.current !== session.id) {
+        setAgentGreetingIdx((prev) => (prev + 1) % AGENT_WELCOME_GREETINGS.length);
+      } else if (prevEmptyAgentKeyRef.current === null) {
+        setAgentGreetingIdx((prev) => (prev + 1) % AGENT_WELCOME_GREETINGS.length);
+      }
+      prevEmptyAgentKeyRef.current = session.id;
+    } else if (mode !== 'agent') {
+      prevEmptyAgentKeyRef.current = null;
+    }
+  }, [mode, isEmptySession, session.id]);
+
+  const emptyGreetingText = formatEmptySessionGreeting({
+    mode,
+    username,
+    agentIndex: agentGreetingIdx,
+  });
 
   useEffect(() => {
     setSummaryCreatedNotice(false);
@@ -723,6 +810,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     session.messages.length,
     lastMessage?.content,
     lastMessage?.thinkingContent,
+    lastMessage?.thinkingDurationMs,
+    lastActionCount,
+    lastActionStatus,
+    lastToolActivityCount,
   ]);
 
   const handleTranscriptScroll = () => {
@@ -1149,7 +1240,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     data-testid="empty-state-greeting"
                     className="text-[28px] font-medium tracking-tight text-[var(--lc-ink)] sm:text-[32px]"
                   >
-                    {mode === 'agent' ? 'Ready to build' : 'Good morning'}
+                    {emptyGreetingText}
                   </h1>
                 </div>
                 {mode === 'agent' && (
