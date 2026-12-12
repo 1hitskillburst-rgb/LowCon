@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   Clock,
   Cpu,
@@ -10,6 +11,7 @@ import {
   Palette,
   Plug,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -53,6 +55,7 @@ import {
   type SettingsCategoryId,
 } from '../../core/settingsCategories';
 import {
+  applyThemeToDocument,
   clampFontSizePx,
   createDefaultTheme,
   DEFAULT_FONT_FAMILY,
@@ -62,6 +65,7 @@ import {
   getFontFamilyOption,
   MAX_FONT_SIZE_PX,
   MIN_FONT_SIZE_PX,
+  normalizeHexColor,
   resolveFontFamilyPreset,
   THEME_PRESETS,
 } from '../../core/theme';
@@ -79,8 +83,50 @@ import {
   type McpServerConfig,
   type ModelProfile,
   type Session,
+  type ThemePresetId,
   type ThemeSettings,
 } from '../../core/types';
+
+type ThemeColorChannelKey = keyof Omit<ThemeSettings, 'preset'>;
+
+const THEME_COLOR_CHANNELS: Array<{
+  key: ThemeColorChannelKey;
+  label: string;
+  id: string;
+}> = [
+  { key: 'bg', label: 'Background', id: 'theme-color-bg' },
+  { key: 'surface', label: 'Surfaces', id: 'theme-color-surface' },
+  { key: 'sidebar', label: 'Sidebars', id: 'theme-color-sidebar' },
+  { key: 'accent', label: 'Accent', id: 'theme-color-accent' },
+];
+
+const THEME_COMMIT_DEBOUNCE_MS = 220;
+
+function areThemesEqual(a: ThemeSettings, b: ThemeSettings): boolean {
+  return (
+    a.preset === b.preset &&
+    a.bg === b.bg &&
+    a.surface === b.surface &&
+    a.sidebar === b.sidebar &&
+    a.accent === b.accent
+  );
+}
+
+/** Compact 4-color swatch bar used inside the theme selector button and menu rows. */
+const ThemePaletteDots: React.FC<{ colors: Omit<ThemeSettings, 'preset'> }> = ({ colors }) => (
+  <span
+    aria-hidden="true"
+    className="inline-flex shrink-0 items-center -space-x-1 rounded-full border border-[var(--lc-line)] bg-[var(--lc-bg)]/40 p-0.5"
+  >
+    {[colors.bg, colors.sidebar, colors.surface, colors.accent].map((hex, idx) => (
+      <span
+        key={idx}
+        style={{ backgroundColor: hex }}
+        className="h-3 w-3 rounded-full border border-black/15"
+      />
+    ))}
+  </span>
+);
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -263,6 +309,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [isSealing, setIsSealing] = useState(false);
   const [showIconMenu, setShowIconMenu] = useState(false);
   const iconMenuRef = useRef<HTMLDivElement | null>(null);
+  const [showThemeMenu, setShowThemeMenu] = useState(false);
+  const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const selectedLmId = settings.selectedLmModel;
   const defaultSelectedDisplayName = selectedLmId
     ? formatCleanModelName(selectedLmId) || selectedLmId
@@ -452,7 +500,87 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     };
   }, [showIconMenu]);
 
-  const currentTheme: ThemeSettings = settings.theme ?? createDefaultTheme();
+  useEffect(() => {
+    if (!showThemeMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setShowThemeMenu(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowThemeMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [showThemeMenu]);
+
+  const committedTheme: ThemeSettings = settings.theme ?? createDefaultTheme();
+  const [themeDraft, setThemeDraft] = useState<ThemeSettings>(() => committedTheme);
+  const themeDraftRef = useRef<ThemeSettings>(committedTheme);
+  const pendingThemeCommitRef = useRef<ThemeSettings | null>(null);
+  const commitThemeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewThemeRafRef = useRef<number | null>(null);
+  const onUpdateSettingsRef = useRef(onUpdateSettings);
+  onUpdateSettingsRef.current = onUpdateSettings;
+  const lastBuiltInPresetRef = useRef<Exclude<ThemePresetId, 'custom'>>(
+    committedTheme.preset === 'custom' ? 'white' : committedTheme.preset,
+  );
+  const [hexInputDrafts, setHexInputDrafts] = useState<Partial<Record<ThemeColorChannelKey, string>>>(
+    {},
+  );
+
+  // Sync draft only when external theme props change (e.g. account switch or committed update)
+  useEffect(() => {
+    if (committedTheme.preset !== 'custom') {
+      lastBuiltInPresetRef.current = committedTheme.preset;
+    }
+    if (!pendingThemeCommitRef.current && !areThemesEqual(committedTheme, themeDraftRef.current)) {
+      themeDraftRef.current = committedTheme;
+      setThemeDraft(committedTheme);
+      setHexInputDrafts({});
+    }
+  }, [committedTheme]);
+
+  const cancelPendingThemePreview = () => {
+    if (previewThemeRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(previewThemeRafRef.current);
+      previewThemeRafRef.current = null;
+    }
+    if (commitThemeTimerRef.current !== null) {
+      clearTimeout(commitThemeTimerRef.current);
+      commitThemeTimerRef.current = null;
+    }
+  };
+
+  const flushThemeCommit = (explicitTheme?: ThemeSettings) => {
+    cancelPendingThemePreview();
+    const target = explicitTheme ?? pendingThemeCommitRef.current;
+    pendingThemeCommitRef.current = null;
+    if (!target) return;
+    themeDraftRef.current = target;
+    applyThemeToDocument(target, undefined, { skipTitleBar: false });
+    onUpdateSettingsRef.current({ theme: target });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (pendingThemeCommitRef.current) {
+        flushThemeCommit(pendingThemeCommitRef.current);
+      } else {
+        cancelPendingThemePreview();
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const currentTheme: ThemeSettings = themeDraft;
   const effectivePreviewLimit = getEffectiveContextLimit(
     activeModel,
     settings.contextLimitOverride,
@@ -485,28 +613,88 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     settings.safetyMarginPct,
   );
 
-  const handleApplyPreset = (presetId: 'white' | 'gray' | 'black') => {
+  const handleApplyPreset = (presetId: Exclude<ThemePresetId, 'custom'>) => {
     const found = THEME_PRESETS.find((p) => p.id === presetId);
     if (!found) return;
-    onUpdateSettings({
-      theme: {
-        preset: found.id,
-        ...found.colors,
-      },
-    });
+    lastBuiltInPresetRef.current = found.id;
+    const nextTheme: ThemeSettings = {
+      preset: found.id,
+      ...found.colors,
+    };
+    themeDraftRef.current = nextTheme;
+    setThemeDraft(nextTheme);
+    setHexInputDrafts({});
+    setShowThemeMenu(false);
+    flushThemeCommit(nextTheme);
   };
 
-  const handleThemeColorChange = (
-    key: keyof Omit<ThemeSettings, 'preset'>,
-    value: string,
-  ) => {
-    onUpdateSettings({
-      theme: {
-        ...currentTheme,
-        preset: 'custom',
-        [key]: value.toUpperCase(),
-      },
+  const scheduleThemeColorPreview = (key: ThemeColorChannelKey, value: string) => {
+    const normalized = normalizeHexColor(value, themeDraftRef.current[key]);
+    if (normalized === themeDraftRef.current[key] && themeDraftRef.current.preset === 'custom') {
+      return;
+    }
+    const nextTheme: ThemeSettings = {
+      ...themeDraftRef.current,
+      preset: 'custom',
+      [key]: normalized,
+    };
+    themeDraftRef.current = nextTheme;
+    pendingThemeCommitRef.current = nextTheme;
+    setThemeDraft(nextTheme);
+
+    if (previewThemeRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(previewThemeRafRef.current);
+      previewThemeRafRef.current = null;
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      previewThemeRafRef.current = requestAnimationFrame(() => {
+        previewThemeRafRef.current = null;
+        // Skip Electron DWM titleBar IPC during rapid dragging; restored on commit.
+        applyThemeToDocument(themeDraftRef.current, undefined, { skipTitleBar: true });
+      });
+    } else {
+      applyThemeToDocument(nextTheme, undefined, { skipTitleBar: true });
+    }
+
+    if (commitThemeTimerRef.current !== null) {
+      clearTimeout(commitThemeTimerRef.current);
+    }
+    commitThemeTimerRef.current = setTimeout(() => {
+      commitThemeTimerRef.current = null;
+      flushThemeCommit();
+    }, THEME_COMMIT_DEBOUNCE_MS);
+  };
+
+  const handleHexInputChange = (key: ThemeColorChannelKey, rawValue: string) => {
+    const formatted = rawValue.startsWith('#') ? rawValue : `#${rawValue}`;
+    const trimmed = formatted.slice(0, 7).toUpperCase();
+    setHexInputDrafts((prev) => ({ ...prev, [key]: trimmed }));
+    if (/^#[0-9A-F]{6}$/.test(trimmed)) {
+      scheduleThemeColorPreview(key, trimmed);
+    }
+  };
+
+  const commitHexInputDraft = (key: ThemeColorChannelKey) => {
+    const rawDraft = hexInputDrafts[key];
+    setHexInputDrafts((prev) => {
+      if (!(key in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[key];
+      return copy;
     });
+    if (rawDraft && (/^#[0-9a-fA-F]{6}$/.test(rawDraft) || /^#[0-9a-fA-F]{3}$/.test(rawDraft))) {
+      const normalized = normalizeHexColor(rawDraft, themeDraftRef.current[key]);
+      const nextTheme: ThemeSettings = {
+        ...themeDraftRef.current,
+        preset: normalized === themeDraftRef.current[key] ? themeDraftRef.current.preset : 'custom',
+        [key]: normalized,
+      };
+      themeDraftRef.current = nextTheme;
+      setThemeDraft(nextTheme);
+      flushThemeCommit(nextTheme);
+    } else if (pendingThemeCommitRef.current) {
+      flushThemeCommit();
+    }
   };
 
   const passphraseStrength = (() => {
@@ -664,74 +852,169 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                     <div className="divide-y divide-[var(--lc-line-soft)]/60">
                       <SettingRow
-                        title="Theme Preset"
-                        description="Choose a base light, gray, or dark palette."
+                        title="Theme"
+                        description="Switch between base workspaces or curated developer & AI tool color palettes."
                         control={
-                          <div
-                            className="inline-flex items-center gap-1 rounded-[9px] bg-[var(--lc-surface)] p-1"
-                            role="group"
-                            aria-label="Theme presets"
-                          >
-                            {THEME_PRESETS.map((preset) => {
-                              const isActive = currentTheme.preset === preset.id;
-                              return (
-                                <button
-                                  key={preset.id}
-                                  type="button"
-                                  data-testid={`theme-preset-${preset.id}`}
-                                  onClick={() => handleApplyPreset(preset.id)}
-                                  className={`inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                                    isActive
-                                      ? 'bg-[var(--lc-active-pill-bg)] text-[var(--lc-active-pill-fg)] shadow-xs'
-                                      : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
-                                  }`}
-                                >
-                                  <span
-                                    aria-hidden="true"
-                                    style={{ backgroundColor: preset.colors.bg }}
-                                    className="h-2.5 w-2.5 rounded-full border border-current/25"
-                                  />
-                                  <span>{preset.label}</span>
-                                </button>
-                              );
-                            })}
+                          <div className="flex items-center gap-2">
+                            {currentTheme.preset === 'custom' && (
+                              <button
+                                type="button"
+                                data-testid="theme-reset-button"
+                                onClick={() => handleApplyPreset(lastBuiltInPresetRef.current)}
+                                title="Restore last preset palette"
+                                className={SECONDARY_BTN_CLASS}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5 text-[var(--lc-surf-mute)]" />
+                                <span>Reset</span>
+                              </button>
+                            )}
+                            <div ref={themeMenuRef} className="relative">
+                              {(() => {
+                                const activePreset = THEME_PRESETS.find(
+                                  (preset) => preset.id === currentTheme.preset,
+                                );
+                                return (
+                                  <>
+                                    <button
+                                      type="button"
+                                      data-testid="theme-preset-dropdown"
+                                      aria-haspopup="listbox"
+                                      aria-expanded={showThemeMenu}
+                                      onClick={() => setShowThemeMenu((prev) => !prev)}
+                                      className="inline-flex h-[34px] min-w-[200px] items-center justify-between gap-2.5 rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2.5 text-[12.5px] font-medium text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)]"
+                                    >
+                                      <span className="flex min-w-0 items-center gap-2">
+                                        <ThemePaletteDots colors={currentTheme} />
+                                        <span className="truncate">
+                                          {activePreset ? activePreset.label : 'Custom'}
+                                        </span>
+                                      </span>
+                                      <ChevronDown
+                                        className={`h-3.5 w-3.5 shrink-0 text-[var(--lc-surf-mute)] transition-transform ${
+                                          showThemeMenu ? 'rotate-180' : ''
+                                        }`}
+                                      />
+                                    </button>
+                                    {showThemeMenu && (
+                                      <div
+                                        role="listbox"
+                                        aria-label="Theme presets"
+                                        data-testid="theme-preset-menu"
+                                        className="absolute right-0 top-full z-40 mt-1.5 max-h-[360px] w-[300px] overflow-y-auto rounded-[10px] border border-[var(--lc-line)] bg-[var(--lc-surface)] p-1.5 shadow-xl"
+                                      >
+                                        {(
+                                          [
+                                            { id: 'base', title: 'Base' },
+                                            { id: 'popular', title: 'Tools & Editors' },
+                                          ] as const
+                                        ).map((group, groupIdx) => (
+                                          <div
+                                            key={group.id}
+                                            className={groupIdx > 0 ? 'mt-1.5 border-t border-[var(--lc-surf-line)]/70 pt-1.5' : ''}
+                                          >
+                                            <div className="px-2 pb-1 pt-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--lc-surf-mute)]">
+                                              {group.title}
+                                            </div>
+                                            <div className="space-y-0.5">
+                                              {THEME_PRESETS.filter(
+                                                (preset) => preset.category === group.id,
+                                              ).map((preset) => {
+                                                const isActive = currentTheme.preset === preset.id;
+                                                return (
+                                                  <button
+                                                    key={preset.id}
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={isActive}
+                                                    data-testid={`theme-preset-${preset.id}`}
+                                                    onClick={() => handleApplyPreset(preset.id)}
+                                                    className={`flex w-full items-center gap-2.5 rounded-[7px] px-2 py-1.5 text-left transition-colors ${
+                                                      isActive
+                                                        ? 'bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink)]'
+                                                        : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/70 hover:text-[var(--lc-surf-ink)]'
+                                                    }`}
+                                                  >
+                                                    <ThemePaletteDots colors={preset.colors} />
+                                                    <div className="min-w-0 flex-1">
+                                                      <div className="truncate text-[12.5px] font-medium text-[var(--lc-surf-ink)]">
+                                                        {preset.label}
+                                                      </div>
+                                                      <div className="truncate text-[11px] text-[var(--lc-surf-mute)]">
+                                                        {preset.description}
+                                                      </div>
+                                                    </div>
+                                                    {isActive && (
+                                                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />
+                                                    )}
+                                                  </button>
+                                                );
+                                              })}
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </>
+                                );
+                              })()}
+                            </div>
                           </div>
                         }
                       />
 
                       <SettingRow
-                        title="Custom Palette"
-                        description="Clicking any swatch switches the active preset to Custom."
+                        title="Custom Colors"
+                        description="Click any swatch to adjust smoothly, or enter a hex value directly."
                       >
-                        <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5">
-                          {(
-                            [
-                              { key: 'bg', label: 'Background', id: 'theme-color-bg' },
-                              { key: 'surface', label: 'Surfaces', id: 'theme-color-surface' },
-                              { key: 'sidebar', label: 'Sidebars', id: 'theme-color-sidebar' },
-                              { key: 'accent', label: 'Accent', id: 'theme-color-accent' },
-                            ] as const
-                          ).map((item) => (
-                            <label
-                              key={item.key}
-                              htmlFor={item.id}
-                              className="inline-flex cursor-pointer items-center gap-2 rounded-[7px] px-1.5 py-1 transition-colors hover:bg-[var(--lc-hover)]/60"
-                            >
-                              <input
-                                id={item.id}
-                                type="color"
-                                value={currentTheme[item.key]}
-                                onChange={(e) => handleThemeColorChange(item.key, e.target.value)}
-                                className="h-6 w-6 shrink-0 cursor-pointer rounded-full border border-[var(--lc-line)] bg-transparent p-0"
-                              />
-                              <div className="text-[12px]">
-                                <div className="font-medium text-[var(--lc-ink)]">{item.label}</div>
-                                <div className="font-mono text-[10.5px] text-[var(--lc-mute)]">
-                                  {currentTheme[item.key]}
-                                </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {THEME_COLOR_CHANNELS.map((item) => {
+                            const hexDisplay = hexInputDrafts[item.key] ?? currentTheme[item.key];
+                            return (
+                              <div
+                                key={item.key}
+                                className="flex h-10 items-center gap-2.5 rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2.5 transition-colors hover:border-[var(--lc-surf-mute)]/60"
+                              >
+                                <span
+                                  style={{ backgroundColor: currentTheme[item.key] }}
+                                  className="relative h-6 w-6 shrink-0 overflow-hidden rounded-[6px] border border-black/15 shadow-xs"
+                                >
+                                  <input
+                                    id={item.id}
+                                    data-testid={item.id}
+                                    type="color"
+                                    value={currentTheme[item.key]}
+                                    onChange={(e) =>
+                                      scheduleThemeColorPreview(item.key, e.target.value)
+                                    }
+                                    onBlur={() => flushThemeCommit()}
+                                    aria-label={`Pick ${item.label.toLowerCase()} color`}
+                                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                                  />
+                                </span>
+                                <label
+                                  htmlFor={item.id}
+                                  className="min-w-0 flex-1 cursor-pointer truncate text-[12.5px] font-medium text-[var(--lc-surf-ink)]"
+                                >
+                                  {item.label}
+                                </label>
+                                <input
+                                  type="text"
+                                  value={hexDisplay}
+                                  maxLength={7}
+                                  spellCheck={false}
+                                  aria-label={`${item.label} hex color`}
+                                  onChange={(e) => handleHexInputChange(item.key, e.target.value)}
+                                  onBlur={() => commitHexInputDraft(item.key)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  className="w-[74px] rounded-[5px] border border-transparent bg-[var(--lc-bg)]/70 px-1.5 py-0.5 text-right font-mono text-[11.5px] uppercase text-[var(--lc-surf-ink2)] focus:border-[var(--lc-accent)] focus:text-[var(--lc-surf-ink)] focus:outline-none"
+                                />
                               </div>
-                            </label>
-                          ))}
+                            );
+                          })}
                         </div>
                       </SettingRow>
 
@@ -830,6 +1113,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             onToggle={() =>
                               onUpdateSettings({
                                 inlineContextBarEnabled: !(settings.inlineContextBarEnabled !== false),
+                              })
+                            }
+                          />
+                        }
+                      />
+
+                      <SettingRow
+                        title="Merge Tool Use & Thinking"
+                        description="Combine reasoning and tool actions into a single collapsible 'Worked for...' summary line."
+                        control={
+                          <SettingSwitch
+                            checked={settings.mergeToolUseAndThinking === true}
+                            testId="toggle-merge-tool-thinking"
+                            ariaLabel="Toggle merging tool use and thinking"
+                            onToggle={() =>
+                              onUpdateSettings({
+                                mergeToolUseAndThinking: !(settings.mergeToolUseAndThinking === true),
+                              })
+                            }
+                          />
+                        }
+                      />
+
+                      <SettingRow
+                        title="Floating Right Window"
+                        description="Display the right sidebar as a compact floating card on the right instead of a full-height docked column."
+                        control={
+                          <SettingSwitch
+                            checked={settings.floatingRightSidebar === true}
+                            testId="toggle-floating-right-sidebar"
+                            ariaLabel="Toggle floating right sidebar window"
+                            onToggle={() =>
+                              onUpdateSettings({
+                                floatingRightSidebar: !(settings.floatingRightSidebar === true),
                               })
                             }
                           />

@@ -108,6 +108,7 @@ import {
   FILE_PREVIEW_MIN_WIDTH,
   LEFT_SIDEBAR_MIN,
   loadSidebarLayoutState,
+  RIGHT_SIDEBAR_DEFAULT,
   RIGHT_SIDEBAR_MIN,
   saveSidebarLayoutState,
   type SidebarLayoutState,
@@ -7921,9 +7922,115 @@ export const App: React.FC = () => {
           )}
 
           <main className="flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden">
-            {(currentTab === 'chat' || currentTab === 'agent') && activeSession && (
-              <>
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-line)]/80 bg-[var(--lc-bg)] shadow-xs">
+            {(currentTab === 'chat' || currentTab === 'agent') && activeSession && (() => {
+              const hasActivePreview =
+                Boolean(previewFile) &&
+                (previewFile!.sessionId === activeSession.id || Boolean(previewFile!.workspaceFileId));
+              const isFloatingRightWindow = Boolean(
+                workspace.settings.floatingRightSidebar &&
+                  !isCompactViewport &&
+                  !hasActivePreview &&
+                  effectiveRightOpen,
+              );
+              const rightPanelWidth = isCompactViewport
+                ? compactRightWidth
+                : workspace.settings.floatingRightSidebar && desktopRightWidth === RIGHT_SIDEBAR_DEFAULT
+                  ? 304
+                  : desktopRightWidth;
+              const rightSidebarElement = effectiveRightOpen ? (
+                <RightSidebarPanel
+                  floatingWindow={Boolean(workspace.settings.floatingRightSidebar && !isCompactViewport)}
+                  mode={currentTab === 'agent' ? 'agent' : 'chat'}
+                  activeTab={rightSidebarTab}
+                  onSelectTab={setRightSidebarTab}
+                  projectRootDir={workspace.settings.projectTools?.rootDir ?? ''}
+                  projectTreeRefreshSeq={agentTreeRefreshSeq}
+                  activeExplorerPreviewPath={
+                    previewFile?.sessionId === activeSession.id
+                      ? previewFile.explorerPath ?? null
+                      : null
+                  }
+                  onSetProjectRootDir={(nextRoot) => {
+                    setLastTurnInspection(null);
+                    setWorkspace((prev) => ({
+                      ...prev,
+                      settings: {
+                        ...prev.settings,
+                        projectTools: {
+                          enabled: prev.settings.projectTools?.enabled ?? false,
+                          runCheckEnabled: prev.settings.projectTools?.runCheckEnabled ?? false,
+                          rootDir: nextRoot,
+                        },
+                      },
+                    }));
+                  }}
+                  onPreviewProjectFile={({ path: relPath, content }) => {
+                    const artifact: GeneratedFileArtifact = {
+                      id: `proj_${relPath}`,
+                      filename: relPath.split('/').pop() || relPath,
+                      title: formatTitleFromFilename(relPath.split('/').pop() || relPath),
+                      language: inferLanguageFromFilename(relPath),
+                      content,
+                      createdAt: Date.now(),
+                    };
+                    setPreviewFile((curr) =>
+                      curr &&
+                      curr.explorerPath === relPath &&
+                      curr.sessionId === activeSession.id
+                        ? null
+                        : { file: artifact, sessionId: activeSession.id, explorerPath: relPath },
+                    );
+                  }}
+                  onAttachProjectFile={(att) => {
+                    setAttachedFiles((prev) => {
+                      const withoutDup = prev.filter((item) => item.name !== att.name);
+                      return [...withoutDup, att].slice(0, MAX_ATTACHED_FILES_PER_MESSAGE);
+                    });
+                  }}
+                  budget={activeTurnBudget}
+                  previewWarning={previewWarning}
+                  excludedCandidates={activeInspection.excludedCandidates}
+                  activeSessionId={activeSession.id}
+                  taskGoal={activeSession.taskGoal}
+                  onUpdateTaskGoal={handleUpdateTaskGoal}
+                  memoryNotes={workspace.memoryNotes}
+                  includedMemoryIds={activeInspection.includedMemoryIds}
+                  memoryRetrievalEnabled={workspace.settings.memoryRetrievalEnabled}
+                  onToggleMemoryRetrieval={(enabled) => {
+                    setLastTurnInspection(null);
+                    setWorkspace((prev) => ({
+                      ...prev,
+                      settings: { ...prev.settings, memoryRetrievalEnabled: enabled },
+                    }));
+                  }}
+                  hoveredSegment={hoveredSegment}
+                  onHoverSegment={setHoveredSegment}
+                  onOpenPromptInspector={() => setShowPromptInspector(true)}
+                  workspaceFiles={workspace.workspaceFiles}
+                  allowAiFileEdits={workspace.settings.allowAiFileEdits}
+                  onUploadWorkspaceFiles={handleUploadWorkspaceFiles}
+                  onToggleWorkspaceFileLock={handleToggleWorkspaceFileLock}
+                  onDeleteWorkspaceFile={handleDeleteWorkspaceFile}
+                  onPreviewWorkspaceFile={(wf) =>
+                    setPreviewFile({
+                      file: workspaceFileToArtifact(wf),
+                      sessionId: activeSession.id,
+                      workspaceFileId: wf.id,
+                    })
+                  }
+                  onOpenFileSettings={() => {
+                    setRequestedSettingsCategory((prev) => ({
+                      category: 'tools',
+                      seq: (prev?.seq ?? 0) + 1,
+                    }));
+                    setActiveOverlay('settings');
+                  }}
+                  width={rightPanelWidth}
+                  onResizeWidth={isCompactViewport ? undefined : handleResizeRightSidebar}
+                />
+              ) : null;
+
+              const chatPaneNode = (
                   <ChatView
                     hideTopHeader
                     mode={currentTab === 'agent' ? 'agent' : 'chat'}
@@ -7963,6 +8070,7 @@ export const App: React.FC = () => {
                 chatMessageAlignment={workspace.settings.chatMessageAlignment ?? 'left'}
                 latexEnabled={workspace.settings.latexRenderingEnabled ?? true}
                 inlineContextBarEnabled={workspace.settings.inlineContextBarEnabled ?? true}
+                mergeToolUseAndThinking={workspace.settings.mergeToolUseAndThinking === true}
                 onChangeEffortLevel={(level) => {
                   setLastTurnInspection(null);
                   setWorkspace((prev) => ({
@@ -8056,17 +8164,38 @@ export const App: React.FC = () => {
                 onCancelQueuedRequest={handleCancelQueuedRequest}
                 onSendQueuedNow={handleSendQueuedNow}
               />
-                </div>
+              );
 
-              {previewFile &&
-              (previewFile.sessionId === activeSession.id || previewFile.workspaceFileId) ? (
+              return (
+                <>
+                  <div
+                    className={
+                      isFloatingRightWindow
+                        ? 'flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden rounded-[14px] border border-[var(--lc-line)]/80 bg-[var(--lc-bg)] shadow-xs'
+                        : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-line)]/80 bg-[var(--lc-bg)] shadow-xs'
+                    }
+                  >
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                      {chatPaneNode}
+                    </div>
+                    {isFloatingRightWindow && rightSidebarElement && (
+                      <div
+                        data-testid="floating-right-window-slot"
+                        className="flex h-full shrink-0 items-start py-5 pr-5 pl-2"
+                      >
+                        {rightSidebarElement}
+                      </div>
+                    )}
+                  </div>
+
+                  {hasActivePreview ? (
                 (() => {
-                  const matchedWorkspaceFile = previewFile.workspaceFileId
-                    ? workspace.workspaceFiles.find((wf) => wf.id === previewFile.workspaceFileId)
+                  const matchedWorkspaceFile = previewFile!.workspaceFileId
+                    ? workspace.workspaceFiles.find((wf) => wf.id === previewFile!.workspaceFileId)
                     : undefined;
                   const displayedPreviewFile = matchedWorkspaceFile
                     ? workspaceFileToArtifact(matchedWorkspaceFile)
-                    : previewFile.file;
+                    : previewFile!.file;
                   const leftOccupiedWidth = effectiveLeftOpen ? sidebarLayout.leftWidth + 28 : 24;
                   const availableMainWidth = Math.max(
                     FILE_PREVIEW_MIN_WIDTH,
@@ -8115,7 +8244,7 @@ export const App: React.FC = () => {
                     previewPanelNode
                   );
                 })()
-              ) : effectiveRightOpen ? (
+              ) : !isFloatingRightWindow && effectiveRightOpen && rightSidebarElement ? (
                 <div
                   className={
                     isCompactViewport
@@ -8123,99 +8252,12 @@ export const App: React.FC = () => {
                       : 'flex h-full shrink-0'
                   }
                 >
-                <RightSidebarPanel
-                  mode={currentTab === 'agent' ? 'agent' : 'chat'}
-                  activeTab={rightSidebarTab}
-                  onSelectTab={setRightSidebarTab}
-                  projectRootDir={workspace.settings.projectTools?.rootDir ?? ''}
-                  projectTreeRefreshSeq={agentTreeRefreshSeq}
-                  activeExplorerPreviewPath={
-                    previewFile?.sessionId === activeSession.id
-                      ? previewFile.explorerPath ?? null
-                      : null
-                  }
-                  onSetProjectRootDir={(nextRoot) => {
-                    setLastTurnInspection(null);
-                    setWorkspace((prev) => ({
-                      ...prev,
-                      settings: {
-                        ...prev.settings,
-                        projectTools: {
-                          enabled: prev.settings.projectTools?.enabled ?? false,
-                          runCheckEnabled: prev.settings.projectTools?.runCheckEnabled ?? false,
-                          rootDir: nextRoot,
-                        },
-                      },
-                    }));
-                  }}
-                  onPreviewProjectFile={({ path: relPath, content }) => {
-                    const artifact: GeneratedFileArtifact = {
-                      id: `proj_${relPath}`,
-                      filename: relPath.split('/').pop() || relPath,
-                      title: formatTitleFromFilename(relPath.split('/').pop() || relPath),
-                      language: inferLanguageFromFilename(relPath),
-                      content,
-                      createdAt: Date.now(),
-                    };
-                    setPreviewFile((curr) =>
-                      curr &&
-                      curr.explorerPath === relPath &&
-                      curr.sessionId === activeSession.id
-                        ? null
-                        : { file: artifact, sessionId: activeSession.id, explorerPath: relPath },
-                    );
-                  }}
-                  onAttachProjectFile={(att) => {
-                    setAttachedFiles((prev) => {
-                      const withoutDup = prev.filter((item) => item.name !== att.name);
-                      return [...withoutDup, att].slice(0, MAX_ATTACHED_FILES_PER_MESSAGE);
-                    });
-                  }}
-                  budget={activeTurnBudget}
-                  previewWarning={previewWarning}
-                  excludedCandidates={activeInspection.excludedCandidates}
-                  activeSessionId={activeSession.id}
-                  taskGoal={activeSession.taskGoal}
-                  onUpdateTaskGoal={handleUpdateTaskGoal}
-                  memoryNotes={workspace.memoryNotes}
-                  includedMemoryIds={activeInspection.includedMemoryIds}
-                  memoryRetrievalEnabled={workspace.settings.memoryRetrievalEnabled}
-                  onToggleMemoryRetrieval={(enabled) => {
-                    setLastTurnInspection(null);
-                    setWorkspace((prev) => ({
-                      ...prev,
-                      settings: { ...prev.settings, memoryRetrievalEnabled: enabled },
-                    }));
-                  }}
-                  hoveredSegment={hoveredSegment}
-                  onHoverSegment={setHoveredSegment}
-                  onOpenPromptInspector={() => setShowPromptInspector(true)}
-                  workspaceFiles={workspace.workspaceFiles}
-                  allowAiFileEdits={workspace.settings.allowAiFileEdits}
-                  onUploadWorkspaceFiles={handleUploadWorkspaceFiles}
-                  onToggleWorkspaceFileLock={handleToggleWorkspaceFileLock}
-                  onDeleteWorkspaceFile={handleDeleteWorkspaceFile}
-                  onPreviewWorkspaceFile={(wf) =>
-                    setPreviewFile({
-                      file: workspaceFileToArtifact(wf),
-                      sessionId: activeSession.id,
-                      workspaceFileId: wf.id,
-                    })
-                  }
-                  onOpenFileSettings={() => {
-                    setRequestedSettingsCategory((prev) => ({
-                      category: 'tools',
-                      seq: (prev?.seq ?? 0) + 1,
-                    }));
-                    setActiveOverlay('settings');
-                  }}
-                  width={isCompactViewport ? compactRightWidth : desktopRightWidth}
-                  onResizeWidth={isCompactViewport ? undefined : handleResizeRightSidebar}
-                />
+                  {rightSidebarElement}
                 </div>
               ) : null}
-            </>
-          )}
+                </>
+              );
+            })()}
 
           {currentTab === 'models' && (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-line)]/80 bg-[var(--lc-bg)] shadow-xs">

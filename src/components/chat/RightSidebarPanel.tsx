@@ -53,6 +53,7 @@ interface RightSidebarPanelProps {
   onOpenFileSettings?: () => void;
   width?: number;
   onResizeWidth?: (width: number) => void;
+  floatingWindow?: boolean;
 }
 
 export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
@@ -87,6 +88,7 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
   onOpenFileSettings,
   width = RIGHT_SIDEBAR_DEFAULT,
   onResizeWidth,
+  floatingWindow = false,
 }) => {
   const effectiveTab: RightSidebarTab =
     mode === 'agent'
@@ -99,9 +101,14 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
 
   return (
     <aside
+      data-testid={floatingWindow ? 'right-sidebar-floating-window' : 'right-sidebar-docked'}
       aria-label={mode === 'agent' ? 'Project directory and context sidebar' : 'Context and local files sidebar'}
       style={{ width: `${width}px` }}
-      className="relative flex h-full shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-panel-line)]/80 bg-[var(--lc-panel)] text-[var(--lc-panel-ink)] shadow-xs"
+      className={
+        floatingWindow
+          ? 'relative flex max-h-[min(560px,100%)] shrink-0 flex-col overflow-hidden rounded-[16px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] text-[var(--lc-panel-ink)] shadow-lg'
+          : 'relative flex h-full shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-panel-line)]/80 bg-[var(--lc-panel)] text-[var(--lc-panel-ink)] shadow-xs'
+      }
     >
       {/* Top Tab Bar */}
       <div className="shrink-0 border-b border-[var(--lc-panel-line)]/75 px-3.5 pt-2.5 pb-2.5">

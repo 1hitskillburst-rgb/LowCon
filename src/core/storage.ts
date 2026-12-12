@@ -19,6 +19,7 @@ import {
   normalizeAvatarColor,
   normalizeHexColor,
   resolveFontFamilyPreset,
+  resolveThemePresetId,
 } from './theme';
 import { createEmptyTokenUsage, sanitizeTokenUsageHistory } from './tokenUsage';
 import type {
@@ -186,11 +187,8 @@ export function clearActiveVaultKey(): void {
 export function saveThemePreference(theme?: Partial<ThemeSettings>): void {
   try {
     const defaults = createDefaultTheme();
-    const presetRaw = theme?.preset;
     const preset: ThemePresetId =
-      presetRaw === 'white' || presetRaw === 'gray' || presetRaw === 'black' || presetRaw === 'custom'
-        ? presetRaw
-        : defaults.preset;
+      theme?.preset !== undefined ? resolveThemePresetId(theme.preset) : defaults.preset;
     const sanitized: ThemeSettings = {
       preset,
       bg: normalizeHexColor(theme?.bg ?? '', defaults.bg),
@@ -210,11 +208,8 @@ export function loadSavedThemePreference(): ThemeSettings {
     const raw = globalThis.localStorage?.getItem(getAccountStorageKeys().theme);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<ThemeSettings>;
-    const presetRaw = parsed?.preset;
     const preset: ThemePresetId =
-      presetRaw === 'white' || presetRaw === 'gray' || presetRaw === 'black' || presetRaw === 'custom'
-        ? presetRaw
-        : defaults.preset;
+      parsed?.preset !== undefined ? resolveThemePresetId(parsed.preset) : defaults.preset;
     return {
       preset,
       bg: normalizeHexColor(parsed?.bg ?? '', defaults.bg),
@@ -391,6 +386,8 @@ export function createDefaultSettings(): AppSettings {
     chatRetentionPeriod: 'forever',
     latexRenderingEnabled: true,
     inlineContextBarEnabled: true,
+    mergeToolUseAndThinking: false,
+    floatingRightSidebar: false,
     effortLevel: 'medium',
     promptEffortEnabled: false,
     promptEffortPrompts: { ...DEFAULT_PROMPT_EFFORT_PROMPTS },
@@ -530,6 +527,8 @@ function sanitizeLoadedSettings(
     fontSize: clampFontSizePx(rawSettings?.fontSize),
     chatMessageAlignment: resolveChatMessageAlignment(rawSettings?.chatMessageAlignment),
     chatRetentionPeriod: resolveChatRetentionPeriod(rawSettings?.chatRetentionPeriod),
+    mergeToolUseAndThinking: rawSettings?.mergeToolUseAndThinking === true,
+    floatingRightSidebar: rawSettings?.floatingRightSidebar === true,
     promptEffortPrompts: {
       ...DEFAULT_PROMPT_EFFORT_PROMPTS,
       ...(rawSettings?.promptEffortPrompts ?? {}),

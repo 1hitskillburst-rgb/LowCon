@@ -297,7 +297,20 @@ export interface ModelProfile {
   ramFootprintMb?: number;
 }
 
-export type ThemePresetId = 'white' | 'gray' | 'black' | 'custom';
+export type ThemePresetId =
+  | 'white'
+  | 'gray'
+  | 'black'
+  | 'codex'
+  | 'claude_code'
+  | 'github_dark'
+  | 'tokyo_night'
+  | 'catppuccin_mocha'
+  | 'dracula'
+  | 'nord'
+  | 'gruvbox_dark'
+  | 'solarized_light'
+  | 'custom';
 
 export type FontFamilyPresetId =
   | 'system'
@@ -414,6 +427,8 @@ export interface AppSettings {
   chatRetentionPeriod?: ChatRetentionPeriod;
   latexRenderingEnabled?: boolean;
   inlineContextBarEnabled?: boolean;
+  mergeToolUseAndThinking?: boolean;
+  floatingRightSidebar?: boolean;
   effortLevel: EffortLevel;
   promptEffortEnabled: boolean;
   promptEffortPrompts: PromptEffortPrompts;

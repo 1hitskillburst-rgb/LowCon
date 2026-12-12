@@ -131,6 +131,7 @@ export interface ThemePresetDefinition {
   id: Exclude<ThemePresetId, 'custom'>;
   label: string;
   description: string;
+  category: 'base' | 'popular';
   colors: Omit<ThemeSettings, 'preset'>;
 }
 
@@ -138,7 +139,8 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
   {
     id: 'white',
     label: 'White',
-    description: 'Calm light paper workspace',
+    description: 'Crisp light paper workspace',
+    category: 'base',
     colors: {
       bg: '#F7F8F9',
       surface: '#FFFFFF',
@@ -150,6 +152,7 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
     id: 'gray',
     label: 'Gray',
     description: 'Soft neutral charcoal',
+    category: 'base',
     colors: {
       bg: '#21252B',
       surface: '#282C34',
@@ -161,6 +164,7 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
     id: 'black',
     label: 'Black',
     description: 'Deep high-contrast dark',
+    category: 'base',
     colors: {
       bg: '#090B0E',
       surface: '#11141A',
@@ -168,7 +172,124 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
       accent: '#637BFF',
     },
   },
+  {
+    id: 'codex',
+    label: 'Codex',
+    description: 'Pure pitch-black canvas with cool blue accent',
+    category: 'popular',
+    colors: {
+      bg: '#000000',
+      surface: '#1E1E1E',
+      sidebar: '#0D0D0D',
+      accent: '#3B82F6',
+    },
+  },
+  {
+    id: 'claude_code',
+    label: 'Claude Code',
+    description: 'Warm charcoal matte with terracotta coral accent',
+    category: 'popular',
+    colors: {
+      bg: '#21201D',
+      surface: '#2C2B27',
+      sidebar: '#1A1917',
+      accent: '#D97757',
+    },
+  },
+  {
+    id: 'github_dark',
+    label: 'GitHub Dark',
+    description: 'High-clarity midnight slate with cobalt blue',
+    category: 'popular',
+    colors: {
+      bg: '#0D1117',
+      surface: '#161B22',
+      sidebar: '#010409',
+      accent: '#2F81F7',
+    },
+  },
+  {
+    id: 'tokyo_night',
+    label: 'Tokyo Night',
+    description: 'Deep indigo night with electric sky blue',
+    category: 'popular',
+    colors: {
+      bg: '#1A1B26',
+      surface: '#24283B',
+      sidebar: '#16161E',
+      accent: '#7AA2F7',
+    },
+  },
+  {
+    id: 'catppuccin_mocha',
+    label: 'Catppuccin Mocha',
+    description: 'Velvet mocha dark with soft mauve lavender',
+    category: 'popular',
+    colors: {
+      bg: '#1E1E2E',
+      surface: '#313244',
+      sidebar: '#181825',
+      accent: '#CBA6F7',
+    },
+  },
+  {
+    id: 'dracula',
+    label: 'Dracula',
+    description: 'Rich obsidian purple with orchid violet accent',
+    category: 'popular',
+    colors: {
+      bg: '#282A36',
+      surface: '#343746',
+      sidebar: '#21222C',
+      accent: '#BD93F9',
+    },
+  },
+  {
+    id: 'nord',
+    label: 'Nord',
+    description: 'Arctic frost slate with glacier cyan accent',
+    category: 'popular',
+    colors: {
+      bg: '#2E3440',
+      surface: '#3B4252',
+      sidebar: '#242933',
+      accent: '#88C0D0',
+    },
+  },
+  {
+    id: 'gruvbox_dark',
+    label: 'Gruvbox Dark',
+    description: 'Retro dark umber with warm amber orange',
+    category: 'popular',
+    colors: {
+      bg: '#1D2021',
+      surface: '#282828',
+      sidebar: '#17191A',
+      accent: '#FE8019',
+    },
+  },
+  {
+    id: 'solarized_light',
+    label: 'Solarized Light',
+    description: 'Warm parchment cream with ocean azure accent',
+    category: 'popular',
+    colors: {
+      bg: '#FDF6E3',
+      surface: '#EEE8D5',
+      sidebar: '#F5EFDC',
+      accent: '#268BD2',
+    },
+  },
 ];
+
+const THEME_PRESET_ID_SET = new Set<string>(THEME_PRESETS.map((preset) => preset.id));
+
+export function resolveThemePresetId(raw?: unknown): ThemePresetId {
+  if (typeof raw === 'string' && (raw === 'custom' || THEME_PRESET_ID_SET.has(raw))) {
+    return raw as ThemePresetId;
+  }
+  return 'white';
+}
 
 export function createDefaultTheme(): ThemeSettings {
   return {
@@ -409,30 +530,69 @@ export function getTpsColorVar(tps: number): string {
   return `var(--lc-tps-${tier})`;
 }
 
+const appliedThemeCache: {
+  mode?: string;
+  codeMode?: string;
+  fontFamily?: string;
+  vars: Record<string, string>;
+  titleBarKey?: string;
+} = {
+  vars: {},
+};
+
 export function applyThemeToDocument(
   theme?: Partial<ThemeSettings>,
   typography?: {
     fontFamily?: FontFamilyPresetId | string | null;
     fontSize?: number | null;
   },
+  options?: {
+    skipTitleBar?: boolean;
+  },
 ): void {
   if (typeof document === 'undefined') return;
   const { mode, codeMode, vars } = computeThemeCssVariables(theme);
-  const typoVars = computeTypographyCssVariables(typography);
+  const typoVars = typography ? computeTypographyCssVariables(typography) : {};
+  const resolvedFont = typography ? resolveFontFamilyPreset(typography.fontFamily) : undefined;
   const root = document.documentElement;
-  root.dataset.themeMode = mode;
-  root.dataset.codeMode = codeMode;
-  root.dataset.fontFamily = resolveFontFamilyPreset(typography?.fontFamily);
-  root.style.colorScheme = mode;
-  for (const [key, value] of Object.entries({ ...vars, ...typoVars })) {
-    root.style.setProperty(key, value);
+
+  if (appliedThemeCache.mode !== mode) {
+    root.dataset.themeMode = mode;
+    root.style.colorScheme = mode;
+    appliedThemeCache.mode = mode;
   }
-  if (typeof window !== 'undefined' && window.lowconDesktop?.setTitleBarTheme) {
-    void window.lowconDesktop
-      .setTitleBarTheme({
-        symbolColor: vars['--lc-side-ink'],
-        backgroundColor: vars['--lc-side'],
-      })
-      .catch(() => {});
+  if (appliedThemeCache.codeMode !== codeMode) {
+    root.dataset.codeMode = codeMode;
+    appliedThemeCache.codeMode = codeMode;
+  }
+  if (resolvedFont && appliedThemeCache.fontFamily !== resolvedFont) {
+    root.dataset.fontFamily = resolvedFont;
+    appliedThemeCache.fontFamily = resolvedFont;
+  }
+
+  for (const [key, value] of Object.entries({ ...vars, ...typoVars })) {
+    if (appliedThemeCache.vars[key] !== value) {
+      root.style.setProperty(key, value);
+      appliedThemeCache.vars[key] = value;
+    }
+  }
+
+  if (
+    !options?.skipTitleBar &&
+    typeof window !== 'undefined' &&
+    window.lowconDesktop?.setTitleBarTheme
+  ) {
+    const symbolColor = vars['--lc-side-ink'];
+    const backgroundColor = vars['--lc-side'];
+    const titleBarKey = `${backgroundColor}|${symbolColor}`;
+    if (appliedThemeCache.titleBarKey !== titleBarKey) {
+      appliedThemeCache.titleBarKey = titleBarKey;
+      void window.lowconDesktop
+        .setTitleBarTheme({
+          symbolColor,
+          backgroundColor,
+        })
+        .catch(() => {});
+    }
   }
 }

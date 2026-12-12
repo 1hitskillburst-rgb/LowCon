@@ -257,7 +257,8 @@ test('SettingsView renders internal category sidebar and isolates panels per cat
     assert.ok(appearanceHtml.includes(`data-testid="settings-category-${cat.id}"`));
   }
   assert.ok(appearanceHtml.includes('data-testid="settings-panel-appearance"'));
-  assert.ok(appearanceHtml.includes('data-testid="theme-preset-white"'));
+  assert.ok(appearanceHtml.includes('data-testid="theme-preset-dropdown"'));
+  assert.ok(appearanceHtml.includes('data-testid="theme-color-bg"'));
   assert.match(appearanceHtml, /role="switch"[^>]*data-testid="toggle-latex-rendering"/);
   assert.equal(appearanceHtml.includes('rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-5'), false);
   assert.equal(appearanceHtml.includes('data-testid="settings-mcp-section"'), false);
@@ -270,7 +271,7 @@ test('SettingsView renders internal category sidebar and isolates panels per cat
   assert.ok(inferenceHtml.includes('data-testid="settings-panel-inference"'));
   assert.ok(inferenceHtml.includes('data-testid="prompt-effort-toggle"'));
   assert.ok(inferenceHtml.includes('lm-endpoint-input'));
-  assert.equal(inferenceHtml.includes('data-testid="theme-preset-white"'), false);
+  assert.equal(inferenceHtml.includes('data-testid="theme-preset-dropdown"'), false);
 
   // Context category renders budget controls only
   const contextHtml = renderToStaticMarkup(
@@ -321,14 +322,23 @@ test('inlineContextBarEnabled setting defaults true, toggles in SettingsView, an
     React.createElement(SettingsView, { ...settingsBaseProps, settings: ws.settings }),
   );
   assert.match(enabledSettingsHtml, /aria-checked="true"[^>]*data-testid="toggle-inline-context-bar"/);
+  assert.match(enabledSettingsHtml, /aria-checked="false"[^>]*data-testid="toggle-merge-tool-thinking"/);
+  assert.match(enabledSettingsHtml, /aria-checked="false"[^>]*data-testid="toggle-floating-right-sidebar"/);
 
   const disabledSettingsHtml = renderToStaticMarkup(
     React.createElement(SettingsView, {
       ...settingsBaseProps,
-      settings: { ...ws.settings, inlineContextBarEnabled: false },
+      settings: {
+        ...ws.settings,
+        inlineContextBarEnabled: false,
+        mergeToolUseAndThinking: true,
+        floatingRightSidebar: true,
+      },
     }),
   );
   assert.match(disabledSettingsHtml, /aria-checked="false"[^>]*data-testid="toggle-inline-context-bar"/);
+  assert.match(disabledSettingsHtml, /aria-checked="true"[^>]*data-testid="toggle-merge-tool-thinking"/);
+  assert.match(disabledSettingsHtml, /aria-checked="true"[^>]*data-testid="toggle-floating-right-sidebar"/);
 
   const sessionWithBudget = {
     ...ws.sessions[0],

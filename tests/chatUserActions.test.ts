@@ -872,3 +872,122 @@ test('resolveOrCreateEmptySession prevents duplicate empty sessions and UI remov
   );
   assert.equal(chatHtml.includes('>New session<'), false);
 });
+
+test('mergeToolUseAndThinking combines tools + reasoning and floatingWindow formats compact right sidebar', () => {
+  const ws = createDefaultWorkspace();
+  const sessionWithWork = {
+    ...ws.sessions[0],
+    messages: [
+      {
+        id: 'm_user_merged',
+        role: 'user' as const,
+        authorName: 'You',
+        createdAt: Date.now() - 25_000,
+        content: 'Inspect the auth file',
+        sources: [],
+      },
+      {
+        id: 'm_asst_merged',
+        role: 'assistant' as const,
+        authorName: 'LowCon',
+        createdAt: Date.now(),
+        content: 'Checked auth.ts.',
+        thinkingContent: 'Inspecting auth module first.',
+        thinkingDurationMs: 20_000,
+        actionEntries: [
+          {
+            id: 'act_1',
+            kind: 'read' as const,
+            verb: 'Analyzed',
+            label: 'auth.ts',
+            path: 'src/auth.ts',
+            lineRange: '#L1-40',
+            ext: 'TS',
+            status: 'ok' as const,
+          },
+        ],
+        sources: [],
+      },
+    ],
+  };
+
+  const baseChatProps = {
+    hideTopHeader: true,
+    session: sessionWithWork,
+    models: ws.models,
+    activeModelId: ws.activeModelId,
+    onSelectActiveModel: () => {},
+    connectedLmModels: [],
+    selectedLmModel: '',
+    onSelectLmModel: () => {},
+    effortLevel: 'medium' as const,
+    onChangeEffortLevel: () => {},
+    backendLabel: 'Offline Mock',
+    workerStatus: {
+      state: 'loaded' as const,
+      modelId: ws.models[0].id,
+      modelName: ws.models[0].name,
+      backend: 'mock' as const,
+      contextLimit: 8192,
+    },
+    composerText: '',
+    onComposerTextChange: () => {},
+    attachedFile: null,
+    onAttachFile: () => {},
+    memoryRetrievalEnabled: true,
+    onToggleMemoryRetrieval: () => {},
+    isGenerating: false,
+    hoveredSegment: null,
+    onHoverSegment: () => {},
+    onSendMessage: () => {},
+    onStopGeneration: () => {},
+    onSummarizeSession: () => true,
+    onReviewSummaries: () => {},
+    onOpenSources: () => {},
+    onSaveAsNote: () => {},
+    onOpenFilePreview: () => {},
+  };
+
+  const separateHtml = renderToStaticMarkup(
+    React.createElement(ChatView, { ...baseChatProps, mergeToolUseAndThinking: false }),
+  );
+  assert.ok(separateHtml.includes('data-testid="agent-actions-toggle-m_asst_merged"'));
+  assert.ok(separateHtml.includes('data-testid="thinking-toggle-m_asst_merged"'));
+  assert.equal(separateHtml.includes('data-testid="merged-work-toggle-m_asst_merged"'), false);
+
+  const mergedHtml = renderToStaticMarkup(
+    React.createElement(ChatView, { ...baseChatProps, mergeToolUseAndThinking: true }),
+  );
+  assert.ok(mergedHtml.includes('data-testid="merged-work-toggle-m_asst_merged"'));
+  assert.ok(mergedHtml.includes('Worked for 20.0s'));
+  assert.equal(mergedHtml.includes('data-testid="agent-actions-toggle-m_asst_merged"'), false);
+  assert.equal(mergedHtml.includes('data-testid="thinking-toggle-m_asst_merged"'), false);
+
+  const floatingSidebarHtml = renderToStaticMarkup(
+    React.createElement(RightSidebarPanel, {
+      floatingWindow: true,
+      width: 304,
+      activeTab: 'context',
+      onSelectTab: () => {},
+      budget: { totalLimit: 8192, reservedOutput: 1638, safetyMargin: 410, segments: [] },
+      onUpdateTaskGoal: () => {},
+      memoryNotes: [],
+      includedMemoryIds: [],
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onOpenPromptInspector: () => {},
+      workspaceFiles: [],
+      allowAiFileEdits: true,
+      onUploadWorkspaceFiles: () => {},
+      onToggleWorkspaceFileLock: () => {},
+      onDeleteWorkspaceFile: () => {},
+      onPreviewWorkspaceFile: () => {},
+    }),
+  );
+  assert.ok(floatingSidebarHtml.includes('data-testid="right-sidebar-floating-window"'));
+  assert.ok(floatingSidebarHtml.includes('max-h-[min(560px,100%)]'));
+  assert.ok(floatingSidebarHtml.includes('data-testid="right-tab-context"'));
+  assert.ok(floatingSidebarHtml.includes('data-testid="right-tab-files"'));
+});

@@ -22,6 +22,7 @@ import {
   MAX_FONT_SIZE_PX,
   MIN_FONT_SIZE_PX,
   resolveFontFamilyPreset,
+  resolveThemePresetId,
   THEME_PRESETS,
 } from '../src/core/theme.ts';
 
@@ -30,6 +31,19 @@ test('theme presets cover white, gray, and black with appropriate light/dark mod
   assert.ok(byId.white);
   assert.ok(byId.gray);
   assert.ok(byId.black);
+  assert.ok(byId.codex);
+  assert.ok(byId.claude_code);
+  assert.ok(byId.github_dark);
+  assert.ok(byId.tokyo_night);
+  assert.ok(byId.catppuccin_mocha);
+  assert.ok(byId.dracula);
+  assert.ok(byId.nord);
+  assert.ok(byId.gruvbox_dark);
+  assert.ok(byId.solarized_light);
+
+  assert.equal(resolveThemePresetId('codex'), 'codex');
+  assert.equal(resolveThemePresetId('claude_code'), 'claude_code');
+  assert.equal(resolveThemePresetId('nonexistent_theme'), 'white');
 
   const whiteVars = computeThemeCssVariables(byId.white.colors);
   assert.equal(whiteVars.mode, 'light');
@@ -254,4 +268,58 @@ test('typography presets include Comfortaa, Cormorant Garamond, popular offline 
   assert.match(html, /data-testid="font-option-comfortaa"/);
   assert.match(html, /data-testid="font-option-cormorant_garamond"[^>]*aria-pressed="true"/);
   assert.match(html, /data-testid="typography-live-preview"/);
+
+  const codexHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      settings: {
+        ...ws.settings,
+        theme: {
+          preset: 'claude_code',
+          ...THEME_PRESETS.find((p) => p.id === 'claude_code')!.colors,
+        },
+      },
+      models: ws.models,
+      activeModel: ws.models[0],
+      diagnosticEntries: [],
+      isTestingConnection: false,
+      initialCategory: 'appearance',
+      onUpdateSettings: () => {},
+      onSwitchBackend: () => {},
+      onTestLmStudioConnection: async () => {},
+      onSelectLmModel: () => {},
+      onLockVault: async () => ({ ok: true }),
+      onClearDiagnostics: () => {},
+    }),
+  );
+  assert.match(codexHtml, /data-testid="theme-preset-dropdown"[^>]*>.*Claude Code/);
+  assert.match(codexHtml, /data-testid="theme-color-bg"/);
+  assert.match(codexHtml, /data-testid="theme-color-accent"/);
+
+  const customHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      settings: {
+        ...ws.settings,
+        theme: {
+          preset: 'custom',
+          bg: '#101216',
+          surface: '#1A1D24',
+          sidebar: '#0B0D11',
+          accent: '#D97757',
+        },
+      },
+      models: ws.models,
+      activeModel: ws.models[0],
+      diagnosticEntries: [],
+      isTestingConnection: false,
+      initialCategory: 'appearance',
+      onUpdateSettings: () => {},
+      onSwitchBackend: () => {},
+      onTestLmStudioConnection: async () => {},
+      onSelectLmModel: () => {},
+      onLockVault: async () => ({ ok: true }),
+      onClearDiagnostics: () => {},
+    }),
+  );
+  assert.match(customHtml, /data-testid="theme-preset-dropdown"[^>]*>.*Custom/);
+  assert.match(customHtml, /data-testid="theme-reset-button"/);
 });

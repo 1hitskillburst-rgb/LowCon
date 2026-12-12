@@ -84,7 +84,11 @@ import {
   type Session,
   type WorkerStatus,
 } from '../../core/types';
-import { AgentActionsDropdown } from './AgentActionsDropdown';
+import {
+  AgentActionEntriesList,
+  AgentActionsDropdown,
+  resolveAgentActionEntries,
+} from './AgentActionsDropdown';
 import { ContextStrip } from './ContextBudgetViz';
 import { DiffReviewBar } from './DiffReviewBar';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -317,6 +321,38 @@ interface ThinkingProcessBoxProps {
   onToggle: () => void;
 }
 
+/** Tracks live elapsed milliseconds while an active thinking/working block is streaming. */
+function useLiveElapsedMs(isActive: boolean, startedAt?: number): number {
+  const fallbackStartRef = useRef<number | null>(null);
+  const [liveElapsedMs, setLiveElapsedMs] = useState<number>(() =>
+    isActive && startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : 0,
+  );
+
+  useEffect(() => {
+    if (!isActive) {
+      fallbackStartRef.current = null;
+      return;
+    }
+    if (startedAt === undefined && fallbackStartRef.current === null) {
+      fallbackStartRef.current = Date.now();
+    }
+    const readElapsedMs = () => {
+      const startEpoch = startedAt ?? fallbackStartRef.current;
+      return startEpoch !== null ? Math.max(0, Date.now() - startEpoch) : 0;
+    };
+    setLiveElapsedMs(readElapsedMs());
+    const interval = window.setInterval(() => {
+      setLiveElapsedMs(readElapsedMs());
+    }, 100);
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [isActive, startedAt]);
+
+  if (!isActive) return 0;
+  return startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : liveElapsedMs;
+}
+
 const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
   messageId,
   thinkingContent,
@@ -330,40 +366,7 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
-  const fallbackStartRef = useRef<number | null>(null);
-
-  const [liveElapsedMs, setLiveElapsedMs] = useState<number>(() =>
-    isThinkingActive && thinkingStartedAt !== undefined
-      ? Math.max(0, Date.now() - thinkingStartedAt)
-      : 0,
-  );
-
-  useEffect(() => {
-    if (!isThinkingActive) {
-      fallbackStartRef.current = null;
-      return;
-    }
-    if (thinkingStartedAt === undefined && fallbackStartRef.current === null) {
-      fallbackStartRef.current = Date.now();
-    }
-    const readElapsedMs = () => {
-      const startEpoch = thinkingStartedAt ?? fallbackStartRef.current;
-      return startEpoch !== null ? Math.max(0, Date.now() - startEpoch) : 0;
-    };
-    setLiveElapsedMs(readElapsedMs());
-    const interval = window.setInterval(() => {
-      setLiveElapsedMs(readElapsedMs());
-    }, 100);
-    return () => {
-      window.clearInterval(interval);
-    };
-  }, [isThinkingActive, thinkingStartedAt]);
-
-  const displayedLiveMs = isThinkingActive
-    ? thinkingStartedAt !== undefined
-      ? Math.max(0, Date.now() - thinkingStartedAt)
-      : liveElapsedMs
-    : 0;
+  const displayedLiveMs = useLiveElapsedMs(isThinkingActive, thinkingStartedAt);
 
   const thinkingLabel = isThinkingActive
     ? `Thinking... ${formatThinkingDuration(displayedLiveMs)}`
@@ -432,6 +435,97 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
   );
 };
 
+interface MergedToolThinkingBoxProps {
+  messageId: string;
+  thinkingContent: string;
+  thinkingDurationMs?: number;
+  thinkingStartedAt?: number;
+  actionEntries: ReturnType<typeof resolveAgentActionEntries>;
+  isExpanded: boolean;
+  isThinkingActive: boolean;
+  isStreaming: boolean;
+  latexEnabled?: boolean;
+  onToggle: () => void;
+  onOpenProjectFile?: (path: string) => void;
+  onOpenFileDiff?: (path: string) => void;
+}
+
+/** Codex-style unified collapsible "Worked for Xs >" summary merging thinking prose and tool actions. */
+const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
+  messageId,
+  thinkingContent,
+  thinkingDurationMs,
+  thinkingStartedAt,
+  actionEntries,
+  isExpanded,
+  isThinkingActive,
+  isStreaming,
+  latexEnabled = true,
+  onToggle,
+  onOpenProjectFile,
+  onOpenFileDiff,
+}) => {
+  const hasThinking = Boolean(thinkingContent.trim());
+  const hasTools = actionEntries.length > 0;
+  const hasRunningTools = isStreaming && actionEntries.some((e) => e.status === 'running');
+  const isActive = isThinkingActive || hasRunningTools;
+  const displayedLiveMs = useLiveElapsedMs(isActive, thinkingStartedAt);
+
+  const summaryText = isActive
+    ? `Working... ${formatThinkingDuration(displayedLiveMs)}`
+    : thinkingDurationMs
+      ? `Worked for ${formatThinkingDuration(thinkingDurationMs)}`
+      : hasTools
+        ? `Worked · ${actionEntries.length} ${actionEntries.length === 1 ? 'step' : 'steps'}`
+        : 'Worked';
+
+  return (
+    <div data-testid={`merged-work-${messageId}`} className="space-y-1.5">
+      <button
+        type="button"
+        aria-expanded={isExpanded}
+        data-testid={`merged-work-toggle-${messageId}`}
+        onClick={onToggle}
+        className="group inline-flex max-w-full items-center gap-1.5 rounded-[7px] px-1 py-0.5 text-left text-[13px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)]/60 hover:text-[var(--lc-ink)]"
+      >
+        <span className={isActive ? 'lowcon-streaming-glow font-semibold tabular-nums text-[var(--lc-ink)]' : 'tabular-nums'}>
+          {summaryText}
+        </span>
+        {!isActive && hasTools && thinkingDurationMs && (
+          <span className="shrink-0 text-[11.5px] font-normal text-[var(--lc-mute)]/80 tabular-nums">
+            · {actionEntries.length} {actionEntries.length === 1 ? 'tool' : 'tools'}
+          </span>
+        )}
+        {isExpanded ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] transition-transform group-hover:text-[var(--lc-ink)]" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] transition-transform group-hover:text-[var(--lc-ink)]" />
+        )}
+      </button>
+
+      {isExpanded && (
+        <div
+          data-testid={`merged-work-content-${messageId}`}
+          className="space-y-2.5 border-l border-[var(--lc-line)] pl-3.5"
+        >
+          {hasThinking && (
+            <div className="max-h-64 overflow-y-auto pr-1 text-[12.5px] text-[var(--lc-ink2)]">
+              <MarkdownMessage content={thinkingContent} compact latexEnabled={latexEnabled} />
+            </div>
+          )}
+          {hasTools && (
+            <AgentActionEntriesList
+              entries={actionEntries}
+              onOpenProjectFile={onOpenProjectFile}
+              onOpenFileDiff={onOpenFileDiff}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 interface ChatViewProps {
   mode?: 'chat' | 'agent';
   projectRootDir?: string;
@@ -456,6 +550,7 @@ interface ChatViewProps {
   chatMessageAlignment?: ChatMessageAlignment;
   latexEnabled?: boolean;
   inlineContextBarEnabled?: boolean;
+  mergeToolUseAndThinking?: boolean;
   onChangeEffortLevel: (level: EffortLevel) => void;
   backendLabel?: string;
   workerStatus: WorkerStatus;
@@ -532,6 +627,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   chatMessageAlignment = 'left',
   latexEnabled = true,
   inlineContextBarEnabled = true,
+  mergeToolUseAndThinking = false,
   onChangeEffortLevel,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
@@ -1300,40 +1396,71 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           />
                         )}
 
-                        {((msg.actionEntries && msg.actionEntries.length > 0) ||
-                          (msg.toolActivity && msg.toolActivity.length > 0)) && (
-                          <AgentActionsDropdown
-                            messageId={msg.id}
-                            actionEntries={msg.actionEntries}
-                            legacyToolActivity={msg.toolActivity}
-                            isStreaming={isMsgStreaming}
-                            onOpenProjectFile={onOpenProjectFileByPath}
-                            onOpenFileDiff={
-                              msg.fileChanges && msg.fileChanges.length > 0 && onOpenDiffReview
-                                ? (selectedPath) => onOpenDiffReview(msg.fileChanges!, selectedPath)
-                                : undefined
-                            }
-                          />
-                        )}
+                        {(() => {
+                          const resolvedActions = resolveAgentActionEntries(
+                            msg.actionEntries,
+                            msg.toolActivity,
+                          );
+                          const hasTools = resolvedActions.length > 0;
+                          const handleOpenDiff =
+                            msg.fileChanges && msg.fileChanges.length > 0 && onOpenDiffReview
+                              ? (selectedPath: string) =>
+                                  onOpenDiffReview(msg.fileChanges!, selectedPath)
+                              : undefined;
+                          const toggleExpanded = () =>
+                            setExpandedThinkingIds((prev) => ({
+                              ...prev,
+                              [msg.id]: !prev[msg.id],
+                            }));
 
-                        {hasThinking && (
-                          <ThinkingProcessBox
-                            messageId={msg.id}
-                            thinkingContent={msg.thinkingContent ?? ''}
-                            thinkingDurationMs={msg.thinkingDurationMs}
-                            thinkingStartedAt={msg.thinkingStartedAt}
-                            isExpanded={isThinkingExpanded}
-                            isThinkingActive={isThinkingActive}
-                            isStreaming={isMsgStreaming}
-                            latexEnabled={latexEnabled}
-                            onToggle={() =>
-                              setExpandedThinkingIds((prev) => ({
-                                ...prev,
-                                [msg.id]: !prev[msg.id],
-                              }))
-                            }
-                          />
-                        )}
+                          if (mergeToolUseAndThinking && (hasTools || hasThinking)) {
+                            return (
+                              <MergedToolThinkingBox
+                                messageId={msg.id}
+                                thinkingContent={msg.thinkingContent ?? ''}
+                                thinkingDurationMs={msg.thinkingDurationMs}
+                                thinkingStartedAt={msg.thinkingStartedAt}
+                                actionEntries={resolvedActions}
+                                isExpanded={isThinkingExpanded}
+                                isThinkingActive={isThinkingActive}
+                                isStreaming={isMsgStreaming}
+                                latexEnabled={latexEnabled}
+                                onToggle={toggleExpanded}
+                                onOpenProjectFile={onOpenProjectFileByPath}
+                                onOpenFileDiff={handleOpenDiff}
+                              />
+                            );
+                          }
+
+                          return (
+                            <>
+                              {hasTools && (
+                                <AgentActionsDropdown
+                                  messageId={msg.id}
+                                  actionEntries={msg.actionEntries}
+                                  legacyToolActivity={msg.toolActivity}
+                                  isStreaming={isMsgStreaming}
+                                  onOpenProjectFile={onOpenProjectFileByPath}
+                                  onOpenFileDiff={handleOpenDiff}
+                                />
+                              )}
+
+                              {hasThinking && (
+                                <ThinkingProcessBox
+                                  messageId={msg.id}
+                                  thinkingContent={msg.thinkingContent ?? ''}
+                                  thinkingDurationMs={msg.thinkingDurationMs}
+                                  thinkingStartedAt={msg.thinkingStartedAt}
+                                  isExpanded={isThinkingExpanded}
+                                  isThinkingActive={isThinkingActive}
+                                  isStreaming={isMsgStreaming}
+                                  latexEnabled={latexEnabled}
+                                  onToggle={toggleExpanded}
+                                />
+                              )}
+                            </>
+                          );
+                        })()}
 
                         {hasVisibleContent ? (
                           msg.isError ? (
