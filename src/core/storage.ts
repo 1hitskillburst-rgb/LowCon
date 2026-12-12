@@ -90,10 +90,12 @@ export interface WorkspaceSyncEnvelope {
   payload: string;
 }
 
-interface SyncMetaState {
+export interface SyncMetaState {
   lastSyncedAt: number;
   localUpdatedAt: number;
   hadStoredWorkspaceOnBoot?: boolean;
+  serverHydrated?: boolean;
+  localDirtyOffline?: boolean;
 }
 
 export function sanitizeAccountId(raw?: unknown): string {
@@ -157,7 +159,7 @@ export function getAccountStorageKeys(accountId = getActiveAccountId()) {
   };
 }
 
-function readSyncMeta(accountId = getActiveAccountId()): SyncMetaState {
+export function readSyncMeta(accountId = getActiveAccountId()): SyncMetaState {
   try {
     const raw = globalThis.localStorage?.getItem(getAccountStorageKeys(accountId).syncMeta);
     if (!raw) return { lastSyncedAt: 0, localUpdatedAt: 0 };
@@ -166,6 +168,8 @@ function readSyncMeta(accountId = getActiveAccountId()): SyncMetaState {
       lastSyncedAt: typeof parsed.lastSyncedAt === 'number' ? parsed.lastSyncedAt : 0,
       localUpdatedAt: typeof parsed.localUpdatedAt === 'number' ? parsed.localUpdatedAt : 0,
       hadStoredWorkspaceOnBoot: parsed.hadStoredWorkspaceOnBoot === true,
+      serverHydrated: parsed.serverHydrated === true,
+      localDirtyOffline: parsed.localDirtyOffline === true,
     };
   } catch {
     return { lastSyncedAt: 0, localUpdatedAt: 0 };
@@ -849,13 +853,14 @@ export function saveUnsealedWorkspace(
   workspace: PersistedWorkspace,
   logger: DiagnosticLogger,
   accountId = getActiveAccountId(),
+  updatedAt = Date.now(),
 ): { ok: true } | { ok: false; error: string } {
   const keys = getAccountStorageKeys(accountId);
   try {
     saveThemePreference(workspace.settings.theme);
     const serialized = JSON.stringify(workspace);
     globalThis.localStorage?.setItem(keys.workspace, serialized);
-    writeSyncMeta({ localUpdatedAt: Date.now() }, keys.accountId);
+    writeSyncMeta({ localUpdatedAt: updatedAt }, keys.accountId);
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -878,8 +883,10 @@ function getWorkspaceLatestActivityTimestamp(ws: PersistedWorkspace): number {
   return maxTs;
 }
 
-function isStarterDefaultNote(note: MemoryNote): boolean {
+export function isStarterDefaultNote(note: MemoryNote): boolean {
   return (
+    note.id === 'note_rule_history' ||
+    note.id === 'note_deterministic_packing' ||
     note.id === 'mem_budget_invariant' ||
     note.id === 'mem_loopback_rule' ||
     note.id === 'mem_gguf_tip'
@@ -1045,8 +1052,8 @@ export function mergeWorkspacesForSync(
 export async function pushWorkspaceSyncEnvelope(
   envelope: WorkspaceSyncEnvelope,
   options?: { keepalive?: boolean; accountId?: string },
-): Promise<void> {
-  if (typeof fetch !== 'function' || typeof window === 'undefined') return;
+): Promise<boolean> {
+  if (typeof fetch !== 'function' || typeof window === 'undefined') return false;
   const accountId = sanitizeAccountId(options?.accountId ?? getActiveAccountId());
   try {
     const resp = await fetch(`/api/workspace/sync?account=${encodeURIComponent(accountId)}`, {
@@ -1056,10 +1063,32 @@ export async function pushWorkspaceSyncEnvelope(
       keepalive: Boolean(options?.keepalive),
     });
     if (resp.ok) {
-      writeSyncMeta({ lastSyncedAt: envelope.updatedAt }, accountId);
+      let syncedAt = envelope.updatedAt;
+      try {
+        const json = (await resp.json()) as { state?: { updatedAt?: number } };
+        if (typeof json?.state?.updatedAt === 'number' && Number.isFinite(json.state.updatedAt)) {
+          syncedAt = json.state.updatedAt;
+        }
+      } catch {
+        // Ignore optional response JSON parse errors
+      }
+      writeSyncMeta(
+        {
+          lastSyncedAt: syncedAt,
+          localUpdatedAt: syncedAt,
+          serverHydrated: true,
+          localDirtyOffline: false,
+        },
+        accountId,
+      );
+      return true;
     }
+    writeSyncMeta({ localDirtyOffline: true }, accountId);
+    return false;
   } catch {
-    // Running standalone in headless test or backend offline — localStorage copy stays intact
+    // Running standalone in headless test or backend offline — mark dirty offline so edits survive reconnect
+    writeSyncMeta({ localDirtyOffline: true }, accountId);
+    return false;
   }
 }
 
@@ -1073,26 +1102,84 @@ export function flushUnsealedWorkspaceOnExit(
 ): void {
   const keys = getAccountStorageKeys(accountId);
   try {
+    const ts = Date.now();
     const payload = JSON.stringify(workspace);
     globalThis.localStorage?.setItem(keys.workspace, payload);
-    writeSyncMeta({ localUpdatedAt: Date.now() }, keys.accountId);
-    void pushWorkspaceSyncEnvelope(
-      {
-        version: 1,
-        mode: 'unsealed',
-        updatedAt: Date.now(),
-        payload,
-      },
-      { keepalive: true, accountId: keys.accountId },
-    );
+    writeSyncMeta({ localUpdatedAt: ts }, keys.accountId);
+    const envelope: WorkspaceSyncEnvelope = {
+      version: 1,
+      mode: 'unsealed',
+      updatedAt: ts,
+      payload,
+    };
+    const body = JSON.stringify(envelope);
+    const syncUrl = `/api/workspace/sync?account=${encodeURIComponent(keys.accountId)}`;
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const beaconPayload =
+        typeof Blob === 'function' ? new Blob([body], { type: 'application/json' }) : body;
+      if (navigator.sendBeacon(syncUrl, beaconPayload)) {
+        return;
+      }
+    }
+    void pushWorkspaceSyncEnvelope(envelope, {
+      keepalive: body.length < 60_000,
+      accountId: keys.accountId,
+    });
   } catch {
     // Ignore exit storage quota errors
   }
 }
 
 /**
+ * Updates a locally locked vault envelope if the canonical server copy has a newer sealed payload.
+ */
+export async function syncSealedVaultWhenLocked(
+  accountId = getActiveAccountId(),
+): Promise<boolean> {
+  if (typeof fetch !== 'function' || typeof window === 'undefined') {
+    return false;
+  }
+  const keys = getAccountStorageKeys(accountId);
+  try {
+    const resp = await fetch(`/api/workspace/sync?account=${encodeURIComponent(keys.accountId)}`, {
+      cache: 'no-store',
+    });
+    if (!resp.ok) return false;
+    const json = (await resp.json()) as {
+      ok?: boolean;
+      state?: WorkspaceSyncEnvelope | null;
+    };
+    const remote = json?.state;
+    if (!remote || remote.mode !== 'sealed') return false;
+    const existingVault = globalThis.localStorage?.getItem(keys.vault);
+    const syncMeta = readSyncMeta(keys.accountId);
+    if (
+      !existingVault ||
+      (remote.updatedAt > syncMeta.lastSyncedAt && remote.payload !== existingVault)
+    ) {
+      globalThis.localStorage?.setItem(keys.vault, remote.payload);
+      globalThis.localStorage?.removeItem(keys.workspace);
+      writeSyncMeta(
+        {
+          lastSyncedAt: remote.updatedAt,
+          localUpdatedAt: remote.updatedAt,
+          hadStoredWorkspaceOnBoot: true,
+          serverHydrated: true,
+          localDirtyOffline: false,
+        },
+        keys.accountId,
+      );
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Pulls canonical disk sync state (isolated per account across `.bat` web server and `.exe`)
- * and merges or seeds unsealed workspace + memory notes transparently.
+ * and adopts or merges unsealed/sealed workspace state transparently.
  */
 export async function syncWorkspaceWithServer(
   currentWorkspace: PersistedWorkspace,
@@ -1121,12 +1208,15 @@ export async function syncWorkspaceWithServer(
     if (!remote) {
       const payload = JSON.stringify(currentWorkspace);
       const ts = Math.max(now, syncMeta.localUpdatedAt || 0);
-      await pushWorkspaceSyncEnvelope(
+      const pushed = await pushWorkspaceSyncEnvelope(
         { version: 1, mode: 'unsealed', updatedAt: ts, payload },
         { accountId: keys.accountId },
       );
       writeSyncMeta(
-        { hadStoredWorkspaceOnBoot: true, lastSyncedAt: ts, localUpdatedAt: ts },
+        {
+          hadStoredWorkspaceOnBoot: true,
+          ...(pushed ? { lastSyncedAt: ts, localUpdatedAt: ts, serverHydrated: true, localDirtyOffline: false } : {}),
+        },
         keys.accountId,
       );
       return { workspace: currentWorkspace, changed: false };
@@ -1134,88 +1224,109 @@ export async function syncWorkspaceWithServer(
 
     if (remote.mode === 'sealed') {
       const existingVault = globalThis.localStorage?.getItem(keys.vault);
-      if (!existingVault) {
+      if (
+        !existingVault ||
+        (remote.updatedAt > syncMeta.lastSyncedAt && remote.payload !== existingVault)
+      ) {
+        activeVaultSessionKey = null;
         globalThis.localStorage?.setItem(keys.vault, remote.payload);
         globalThis.localStorage?.removeItem(keys.workspace);
         writeSyncMeta(
-          { lastSyncedAt: remote.updatedAt, hadStoredWorkspaceOnBoot: true },
+          {
+            lastSyncedAt: remote.updatedAt,
+            localUpdatedAt: remote.updatedAt,
+            hadStoredWorkspaceOnBoot: true,
+            serverHydrated: true,
+            localDirtyOffline: false,
+          },
           keys.accountId,
         );
         return { vaultSealedFromServer: true };
       }
+      writeSyncMeta(
+        {
+          lastSyncedAt: Math.max(syncMeta.lastSyncedAt, remote.updatedAt),
+          hadStoredWorkspaceOnBoot: true,
+          serverHydrated: true,
+          localDirtyOffline: false,
+        },
+        keys.accountId,
+      );
       return { workspace: currentWorkspace, changed: false };
     }
 
     const parsedRemote = JSON.parse(remote.payload) as Partial<PersistedWorkspace>;
     const { workspace: normalizedRemote } = normalizeUnsealedWorkspaceObject(parsedRemote, logger);
+    const localDirtyOffline = syncMeta.localDirtyOffline === true;
+    const serializedCurrent = JSON.stringify(currentWorkspace);
+    const serializedRemote = JSON.stringify(normalizedRemote);
 
-    // If local started untouched/empty (e.g. freshly compiled `.exe` or new port), adopt disk copy cleanly
-    if (!syncMeta.hadStoredWorkspaceOnBoot && isUntouchedStarterWorkspace(currentWorkspace)) {
+    // Adopt canonical server state unconditionally whenever local was not intentionally modified offline
+    // (covers fresh installs, untouched starters, and stale localStorage from mismatched `.exe`/`.bat` builds).
+    if (!localDirtyOffline || isUntouchedStarterWorkspace(currentWorkspace)) {
+      if (
+        syncMeta.serverHydrated &&
+        remote.updatedAt === syncMeta.lastSyncedAt &&
+        syncMeta.localUpdatedAt <= syncMeta.lastSyncedAt &&
+        serializedRemote === serializedCurrent
+      ) {
+        return { workspace: currentWorkspace, changed: false };
+      }
       saveThemePreference(normalizedRemote.settings.theme);
-      globalThis.localStorage?.setItem(keys.workspace, JSON.stringify(normalizedRemote));
+      saveTypographyPreference({
+        fontFamily: normalizedRemote.settings.fontFamily,
+        fontSize: normalizedRemote.settings.fontSize,
+      });
+      globalThis.localStorage?.setItem(keys.workspace, serializedRemote);
       writeSyncMeta(
         {
           hadStoredWorkspaceOnBoot: true,
+          serverHydrated: true,
+          localDirtyOffline: false,
           lastSyncedAt: remote.updatedAt,
           localUpdatedAt: remote.updatedAt,
         },
         keys.accountId,
       );
-      return { workspace: normalizedRemote, changed: true };
+      return { workspace: normalizedRemote, changed: serializedRemote !== serializedCurrent };
     }
 
-    // If previously synced and only remote changed since lastSyncedAt, adopt remote (preserves deletions too)
-    const localDirtySinceSync = syncMeta.localUpdatedAt > syncMeta.lastSyncedAt;
-    if (
-      syncMeta.lastSyncedAt > 0 &&
-      remote.updatedAt > syncMeta.lastSyncedAt &&
-      !localDirtySinceSync
-    ) {
-      saveThemePreference(normalizedRemote.settings.theme);
-      globalThis.localStorage?.setItem(keys.workspace, JSON.stringify(normalizedRemote));
-      writeSyncMeta(
+    // Genuine offline edits exist locally: merge safely with server state and push combined result
+    const merged = mergeWorkspacesForSync(currentWorkspace, normalizedRemote);
+    const serialized = JSON.stringify(merged);
+    const changed = serialized !== serializedCurrent;
+    if (changed) {
+      saveThemePreference(merged.settings.theme);
+      saveTypographyPreference({
+        fontFamily: merged.settings.fontFamily,
+        fontSize: merged.settings.fontSize,
+      });
+      globalThis.localStorage?.setItem(keys.workspace, serialized);
+    }
+    const nextTs = Math.max(now, remote.updatedAt, syncMeta.localUpdatedAt);
+    if (serialized !== serializedRemote) {
+      await pushWorkspaceSyncEnvelope(
         {
-          lastSyncedAt: remote.updatedAt,
-          localUpdatedAt: remote.updatedAt,
+          version: 1,
+          mode: 'unsealed',
+          updatedAt: nextTs,
+          payload: serialized,
         },
-        keys.accountId,
+        { accountId: keys.accountId },
       );
-      return { workspace: normalizedRemote, changed: true };
-    }
-
-    // First-time bridge between diverged `.bat` & `.exe` (or concurrent edits): merge both safely
-    if (syncMeta.lastSyncedAt === 0 || remote.updatedAt !== syncMeta.lastSyncedAt) {
-      const merged = mergeWorkspacesForSync(currentWorkspace, normalizedRemote);
-      const serialized = JSON.stringify(merged);
-      const changed = serialized !== JSON.stringify(currentWorkspace);
-      if (changed) {
-        saveThemePreference(merged.settings.theme);
-        globalThis.localStorage?.setItem(keys.workspace, serialized);
-      }
-      const nextTs = Math.max(now, remote.updatedAt, syncMeta.localUpdatedAt);
-      if (serialized !== JSON.stringify(normalizedRemote)) {
-        await pushWorkspaceSyncEnvelope(
-          {
-            version: 1,
-            mode: 'unsealed',
-            updatedAt: nextTs,
-            payload: serialized,
-          },
-          { accountId: keys.accountId },
-        );
-      }
+    } else {
       writeSyncMeta(
         {
           hadStoredWorkspaceOnBoot: true,
+          serverHydrated: true,
+          localDirtyOffline: false,
           lastSyncedAt: nextTs,
           localUpdatedAt: nextTs,
         },
         keys.accountId,
       );
-      return { workspace: merged, changed };
     }
-
-    return { workspace: currentWorkspace, changed: false };
+    return { workspace: merged, changed };
   } catch {
     return { workspace: currentWorkspace, changed: false };
   }
@@ -1356,7 +1467,8 @@ export function persistActiveWorkspace(
   saveThemePreference(workspace.settings.theme);
   const sessionKey = activeVaultSessionKey;
   if (!sessionKey) {
-    const res = saveUnsealedWorkspace(workspace, logger, keys.accountId);
+    const ts = Date.now();
+    const res = saveUnsealedWorkspace(workspace, logger, keys.accountId, ts);
     if (res.ok) {
       const payload =
         globalThis.localStorage?.getItem(keys.workspace) ?? JSON.stringify(workspace);
@@ -1364,7 +1476,7 @@ export function persistActiveWorkspace(
         {
           version: 1,
           mode: 'unsealed',
-          updatedAt: Date.now(),
+          updatedAt: ts,
           payload,
         },
         { accountId: keys.accountId },
@@ -1375,15 +1487,17 @@ export function persistActiveWorkspace(
 
   const run = async (): Promise<{ ok: true } | { ok: false; error: string }> => {
     try {
+      const ts = Date.now();
       const plaintext = JSON.stringify(workspace);
       const sealed = await encryptVaultStringWithKey(sessionKey, plaintext);
       globalThis.localStorage?.setItem(keys.vault, sealed);
       globalThis.localStorage?.removeItem(keys.workspace);
+      writeSyncMeta({ localUpdatedAt: ts }, keys.accountId);
       void pushWorkspaceSyncEnvelope(
         {
           version: 1,
           mode: 'sealed',
-          updatedAt: Date.now(),
+          updatedAt: ts,
           payload: sealed,
         },
         { accountId: keys.accountId },
@@ -1421,16 +1535,18 @@ export async function sealWorkspaceVault(
         storageNamespace: `localStorage://${keys.vault} (AES-256-GCM encrypted at rest)`,
       },
     };
+    const ts = Date.now();
     const plaintext = JSON.stringify(updatedWorkspace);
     const sealed = await encryptVaultString(passphrase, plaintext);
     globalThis.localStorage?.setItem(keys.vault, sealed);
     globalThis.localStorage?.removeItem(keys.workspace);
     activeVaultSessionKey = null;
+    writeSyncMeta({ localUpdatedAt: ts, hadStoredWorkspaceOnBoot: true }, keys.accountId);
     void pushWorkspaceSyncEnvelope(
       {
         version: 1,
         mode: 'sealed',
-        updatedAt: Date.now(),
+        updatedAt: ts,
         payload: sealed,
       },
       { accountId: keys.accountId },
@@ -1465,6 +1581,49 @@ export async function lockActiveVaultNow(
   return { ok: true };
 }
 
+function buildUnsealedVaultWorkspace(plaintext: string, vaultStorageKey: string): PersistedWorkspace {
+  const rawWorkspace = JSON.parse(plaintext) as PersistedWorkspace;
+  const defaults = createDefaultSettings();
+  const mergedTheme: ThemeSettings = {
+    ...createDefaultTheme(),
+    ...(rawWorkspace.settings?.theme ?? {}),
+  };
+  saveThemePreference(mergedTheme);
+  saveTypographyPreference({
+    fontFamily: rawWorkspace.settings?.fontFamily,
+    fontSize: rawWorkspace.settings?.fontSize,
+  });
+
+  const sanitizedSettings = sanitizeLoadedSettings(
+    defaults,
+    rawWorkspace.settings,
+    mergedTheme,
+    `localStorage://${vaultStorageKey} (AES-256-GCM encrypted at rest)`,
+  );
+  const rawSessions = Array.isArray(rawWorkspace.sessions) ? rawWorkspace.sessions : [];
+  const pruned = pruneExpiredSessions(
+    rawSessions,
+    typeof rawWorkspace.activeSessionId === 'string'
+      ? rawWorkspace.activeSessionId
+      : rawSessions[0]?.id ?? '',
+    sanitizedSettings.chatRetentionPeriod ?? 'forever',
+  );
+
+  return {
+    ...rawWorkspace,
+    sessions: pruned.sessions,
+    activeSessionId: pruned.activeSessionId,
+    models: Array.isArray(rawWorkspace.models)
+      ? upgradeBuiltinModelLimits(rawWorkspace.models)
+      : createDefaultModels(),
+    workspaceFiles: Array.isArray(rawWorkspace.workspaceFiles)
+      ? rawWorkspace.workspaceFiles
+      : [],
+    settings: sanitizedSettings,
+    tokenUsage: sanitizeTokenUsageHistory(rawWorkspace.tokenUsage, pruned.sessions),
+  };
+}
+
 /**
  * Decrypts and restores the sealed workspace after verifying passphrase integrity.
  * Keeps the derived AES-256-GCM key in memory and NEVER writes plaintext back to localStorage.
@@ -1481,51 +1640,41 @@ export async function unsealWorkspaceVault(
       return { ok: false, error: 'No sealed vault payload found in local storage.' };
     }
     const { plaintext, sessionKey } = await decryptVaultStringAndKey(passphrase, sealed);
-    const rawWorkspace = JSON.parse(plaintext) as PersistedWorkspace;
-    const defaults = createDefaultSettings();
-    const mergedTheme: ThemeSettings = {
-      ...createDefaultTheme(),
-      ...(rawWorkspace.settings?.theme ?? {}),
-    };
-    saveThemePreference(mergedTheme);
-    saveTypographyPreference({
-      fontFamily: rawWorkspace.settings?.fontFamily,
-      fontSize: rawWorkspace.settings?.fontSize,
-    });
-
-    const sanitizedSettings = sanitizeLoadedSettings(
-      defaults,
-      rawWorkspace.settings,
-      mergedTheme,
-      `localStorage://${keys.vault} (AES-256-GCM encrypted at rest)`,
-    );
-    const rawSessions = Array.isArray(rawWorkspace.sessions) ? rawWorkspace.sessions : [];
-    const pruned = pruneExpiredSessions(
-      rawSessions,
-      typeof rawWorkspace.activeSessionId === 'string'
-        ? rawWorkspace.activeSessionId
-        : rawSessions[0]?.id ?? '',
-      sanitizedSettings.chatRetentionPeriod ?? 'forever',
-    );
-
-    const workspace: PersistedWorkspace = {
-      ...rawWorkspace,
-      sessions: pruned.sessions,
-      activeSessionId: pruned.activeSessionId,
-      models: Array.isArray(rawWorkspace.models)
-        ? upgradeBuiltinModelLimits(rawWorkspace.models)
-        : createDefaultModels(),
-      workspaceFiles: Array.isArray(rawWorkspace.workspaceFiles)
-        ? rawWorkspace.workspaceFiles
-        : [],
-      settings: sanitizedSettings,
-      tokenUsage: sanitizeTokenUsageHistory(rawWorkspace.tokenUsage, pruned.sessions),
-    };
+    const workspace = buildUnsealedVaultWorkspace(plaintext, keys.vault);
 
     activeVaultSessionKey = sessionKey;
     // Ensure no legacy plaintext copy lingers on disk
     globalThis.localStorage?.removeItem(keys.workspace);
+    writeSyncMeta({ hadStoredWorkspaceOnBoot: true }, keys.accountId);
     logger.info('vault', 'Vault unlocked (data remains AES-256-GCM encrypted at rest).');
+
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      const synced = await syncWorkspaceWithServer(workspace, logger, keys.accountId);
+      if ('vaultSealedFromServer' in synced && synced.vaultSealedFromServer) {
+        const refreshedSealed = globalThis.localStorage?.getItem(keys.vault);
+        if (refreshedSealed) {
+          try {
+            const refreshedDecrypted = await decryptVaultStringAndKey(passphrase, refreshedSealed);
+            const refreshedWorkspace = buildUnsealedVaultWorkspace(
+              refreshedDecrypted.plaintext,
+              keys.vault,
+            );
+            activeVaultSessionKey = refreshedDecrypted.sessionKey;
+            globalThis.localStorage?.removeItem(keys.workspace);
+            return { ok: true, workspace: refreshedWorkspace };
+          } catch {
+            activeVaultSessionKey = null;
+            return {
+              ok: false,
+              error: 'Vault was updated on another runtime with a different passphrase. Please enter the current passphrase.',
+            };
+          }
+        }
+      } else if ('changed' in synced && synced.changed) {
+        return { ok: true, workspace: synced.workspace };
+      }
+    }
+
     return { ok: true, workspace };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1551,7 +1700,8 @@ export function disableVaultEncryption(
       storageNamespace: `localStorage://${keys.workspace} (Unsealed — enable Vault for AES-256-GCM at rest)`,
     },
   };
-  const saveRes = saveUnsealedWorkspace(updatedWorkspace, logger, keys.accountId);
+  const ts = Date.now();
+  const saveRes = saveUnsealedWorkspace(updatedWorkspace, logger, keys.accountId, ts);
   if (!saveRes.ok) {
     return saveRes;
   }
@@ -1567,7 +1717,7 @@ export function disableVaultEncryption(
     {
       version: 1,
       mode: 'unsealed',
-      updatedAt: Date.now(),
+      updatedAt: ts,
       payload: unsealedPayload,
     },
     { accountId: keys.accountId },

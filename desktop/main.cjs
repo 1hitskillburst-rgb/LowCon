@@ -4,6 +4,32 @@ const path = require('node:path');
 
 const ALLOWED_ELECTRON_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
+function isLoopbackPermissionOrigin(rawUrlOrOrigin) {
+  if (typeof rawUrlOrOrigin !== 'string' || !rawUrlOrOrigin.trim()) return false;
+  try {
+    const parsed = new URL(rawUrlOrOrigin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return ALLOWED_ELECTRON_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedLoopbackMediaPermission(permission, details, originUrl) {
+  if (!isLoopbackPermissionOrigin(originUrl)) return false;
+  if (permission === 'audioCapture') return true;
+  if (permission === 'media') {
+    if (details && Array.isArray(details.mediaTypes) && details.mediaTypes.length > 0) {
+      return details.mediaTypes.every((type) => type === 'audio');
+    }
+    if (details && details.mediaType && details.mediaType !== 'audio' && details.mediaType !== 'unknown') {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 let desktopServerModule = null;
 function getDesktopServerModule() {
   if (!desktopServerModule) {
@@ -317,6 +343,22 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    // Allow microphone / audio capture for voice dictation strictly on loopback app origins
+    session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+      const originUrl =
+        requestingOrigin ||
+        (details && details.securityOrigin) ||
+        (webContents && typeof webContents.getURL === 'function' ? webContents.getURL() : '');
+      return isAllowedLoopbackMediaPermission(permission, details, originUrl);
+    });
+
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+      const originUrl =
+        (details && details.requestingUrl) ||
+        (webContents && typeof webContents.getURL === 'function' ? webContents.getURL() : '');
+      callback(isAllowedLoopbackMediaPermission(permission, details, originUrl));
+    });
+
     // Defense-in-depth egress guard: block any non-loopback network request from the desktop renderer
     session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
       try {

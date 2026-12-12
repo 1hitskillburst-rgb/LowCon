@@ -109,11 +109,14 @@ function normalizeAccountsRegistry(raw) {
   };
 }
 
+let atomicWriteSeq = 0;
+
 function writeJsonAtomic(filePath, value) {
   const dir = path.dirname(filePath);
+  atomicWriteSeq = (atomicWriteSeq + 1) % 1_000_000;
   const tmpPath = path.join(
     dir,
-    `${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`,
+    `${path.basename(filePath)}.${process.pid}.${Date.now()}.${atomicWriteSeq}.tmp`,
   );
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -243,6 +246,10 @@ function writeWorkspaceSyncState(envelope, overrideDir, accountId = DEFAULT_ACCO
   const normalized = normalizeSyncEnvelope(envelope);
   if (!normalized) {
     return { ok: false, error: 'Invalid workspace sync payload.' };
+  }
+  const existing = readWorkspaceSyncState(overrideDir, accountId);
+  if (existing && existing.updatedAt === normalized.updatedAt && existing.payload !== normalized.payload) {
+    normalized.updatedAt = existing.updatedAt + 1;
   }
   const filePath = getWorkspaceSyncFilePath(overrideDir, accountId);
   const res = writeJsonAtomic(filePath, normalized);

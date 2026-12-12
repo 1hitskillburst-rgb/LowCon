@@ -9,6 +9,8 @@ release/
 .env
 .env.local
 *.log
+rebuild-exe.bat
+rebuild-exe.ps1
 
 # Temporary browser verification artifacts
 .playwright-cli/

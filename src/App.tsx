@@ -144,6 +144,7 @@ import {
   sealWorkspaceVault,
   selectWorkspaceAccountApi,
   setActiveAccountId as persistSelectedAccountId,
+  syncSealedVaultWhenLocked,
   syncWorkspaceWithServer,
   TEST_ACCOUNT_ID,
   unsealWorkspaceVault,
@@ -696,16 +697,21 @@ export const App: React.FC = () => {
   const [vaultModeActive, setVaultModeActive] = useState<boolean>(() => isVaultModeActive());
   const [bannerError, setBannerError] = useState<string | null>(null);
   const initialStorageWarningRef = useRef<string | null>(null);
+  const lastHydratedWorkspaceRef = useRef<PersistedWorkspace | null>(null);
+  const reconciledAccountOnBootRef = useRef(false);
 
   const [workspace, setWorkspace] = useState<PersistedWorkspace>(() => {
     const acctId = getActiveAccountId();
     if (isVaultSealed(acctId)) {
-      return createWorkspaceStarterForAccount(acctId);
+      const starter = createWorkspaceStarterForAccount(acctId);
+      lastHydratedWorkspaceRef.current = starter;
+      return starter;
     }
     const loaded = loadUnsealedWorkspace(logger, acctId);
     if (loaded.storageWarning) {
       initialStorageWarningRef.current = loaded.storageWarning;
     }
+    lastHydratedWorkspaceRef.current = loaded.workspace;
     return loaded.workspace;
   });
 
@@ -1073,6 +1079,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (vaultLocked) return;
+    if (workspace === lastHydratedWorkspaceRef.current) return;
     let cancelled = false;
     const isStreaming = generatingSessionId !== null;
     const elapsedSinceSave = Date.now() - lastPersistedAtRef.current;
@@ -1097,29 +1104,87 @@ export const App: React.FC = () => {
     };
   }, [workspace, vaultLocked, generatingSessionId, activeAccountId, logger]);
 
-  // Sync shared disk workspace (isolated per account across `.bat` and `.exe`) on boot & window focus
+  // Sync shared disk workspace (isolated per account across `.bat` and `.exe`) on boot, unlock, focus & visibility
   useEffect(() => {
-    if (vaultLocked) return;
     let active = true;
     const runSync = async () => {
-      const targetAcct = activeAccountIdRef.current;
-      if (vaultLockedRef.current || generatingSessionIdRef.current) return;
+      if (generatingSessionIdRef.current) return;
 
-      // Refresh account list from local server (respecting ?account= URL override)
+      // Refresh account list from local server and reconcile active account on boot (respecting ?account= URL override)
       const acctData = await fetchWorkspaceAccountsApi();
-      if (active && acctData) {
+      if (!active) return;
+      if (acctData) {
         setAccounts(acctData.accounts);
+        if (!reconciledAccountOnBootRef.current) {
+          reconciledAccountOnBootRef.current = true;
+          if (
+            !urlPinnedAccountId &&
+            acctData.activeAccountId &&
+            acctData.activeAccountId !== activeAccountIdRef.current
+          ) {
+            if (persistDebounceTimerRef.current) {
+              clearTimeout(persistDebounceTimerRef.current);
+              persistDebounceTimerRef.current = null;
+            }
+            clearActiveVaultKey();
+            const nextId = persistSelectedAccountId(acctData.activeAccountId);
+            activeAccountIdRef.current = nextId;
+            setActiveAccountId(nextId);
+            setPreviewFile(null);
+            setLastTurnInspection(null);
+            setActiveOverlay(null);
+            setBannerError(null);
+
+            if (isVaultSealed(nextId)) {
+              const starter = createWorkspaceStarterForAccount(nextId);
+              lastHydratedWorkspaceRef.current = starter;
+              setWorkspace(starter);
+              setVaultModeActive(true);
+              setVaultLocked(true);
+              await syncSealedVaultWhenLocked(nextId);
+              return;
+            }
+
+            const loaded = loadUnsealedWorkspace(logger, nextId);
+            lastHydratedWorkspaceRef.current = loaded.workspace;
+            setVaultModeActive(false);
+            setVaultLocked(false);
+            setWorkspace(loaded.workspace);
+            const synced = await syncWorkspaceWithServer(loaded.workspace, logger, nextId);
+            if (!active || activeAccountIdRef.current !== nextId) return;
+            if ('vaultSealedFromServer' in synced && synced.vaultSealedFromServer) {
+              const starter = createWorkspaceStarterForAccount(nextId);
+              lastHydratedWorkspaceRef.current = starter;
+              setWorkspace(starter);
+              setVaultLocked(true);
+              setVaultModeActive(false);
+            } else if ('changed' in synced && synced.changed) {
+              lastHydratedWorkspaceRef.current = synced.workspace;
+              setWorkspace(synced.workspace);
+            }
+            return;
+          }
+        }
       }
 
-      if (targetAcct !== activeAccountIdRef.current) return;
+      const targetAcct = activeAccountIdRef.current;
+      if (vaultLockedRef.current) {
+        await syncSealedVaultWhenLocked(targetAcct);
+        return;
+      }
+
       const res = await syncWorkspaceWithServer(workspaceRef.current, logger, targetAcct);
       if (!active || targetAcct !== activeAccountIdRef.current) return;
       if ('vaultSealedFromServer' in res && res.vaultSealedFromServer) {
+        const starter = createWorkspaceStarterForAccount(targetAcct);
+        lastHydratedWorkspaceRef.current = starter;
+        setWorkspace(starter);
         setVaultLocked(true);
         setVaultModeActive(false);
         return;
       }
       if ('changed' in res && res.changed) {
+        lastHydratedWorkspaceRef.current = res.workspace;
         setWorkspace(res.workspace);
       }
     };
@@ -1128,12 +1193,23 @@ export const App: React.FC = () => {
     const onWindowFocus = () => {
       void runSync();
     };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void runSync();
+      }
+    };
     window.addEventListener('focus', onWindowFocus);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
       active = false;
       window.removeEventListener('focus', onWindowFocus);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
-  }, [vaultLocked, activeAccountId, logger]);
+  }, [vaultLocked, activeAccountId, logger, urlPinnedAccountId]);
 
   // Periodically prune expired chats when a timed retention policy is active
   useEffect(() => {
@@ -7654,6 +7730,7 @@ export const App: React.FC = () => {
       if (!vaultLockedRef.current) {
         await persistActiveWorkspace(workspaceRef.current, logger, prevId);
       }
+      reconciledAccountOnBootRef.current = true;
       clearActiveVaultKey();
       const safeNextId = persistSelectedAccountId(nextAccountId);
       activeAccountIdRef.current = safeNextId;
@@ -7662,25 +7739,32 @@ export const App: React.FC = () => {
       setLastTurnInspection(null);
       setActiveOverlay(null);
       setBannerError(null);
-      void selectWorkspaceAccountApi(safeNextId);
+      await selectWorkspaceAccountApi(safeNextId);
 
       if (isVaultSealed(safeNextId)) {
-        setWorkspace(createWorkspaceStarterForAccount(safeNextId));
+        const starter = createWorkspaceStarterForAccount(safeNextId);
+        lastHydratedWorkspaceRef.current = starter;
+        setWorkspace(starter);
         setVaultModeActive(true);
         setVaultLocked(true);
         return;
       }
 
       const loaded = loadUnsealedWorkspace(logger, safeNextId);
+      lastHydratedWorkspaceRef.current = loaded.workspace;
       setVaultModeActive(false);
       setVaultLocked(false);
       setWorkspace(loaded.workspace);
       const synced = await syncWorkspaceWithServer(loaded.workspace, logger, safeNextId);
       if (activeAccountIdRef.current === safeNextId) {
         if ('vaultSealedFromServer' in synced && synced.vaultSealedFromServer) {
+          const starter = createWorkspaceStarterForAccount(safeNextId);
+          lastHydratedWorkspaceRef.current = starter;
+          setWorkspace(starter);
           setVaultLocked(true);
           setVaultModeActive(false);
         } else if ('changed' in synced && synced.changed) {
+          lastHydratedWorkspaceRef.current = synced.workspace;
           setWorkspace(synced.workspace);
         }
       }
@@ -7710,6 +7794,7 @@ export const App: React.FC = () => {
       const res = await resetIsolatedAccountWorkspace(accountId, logger);
       if (!res.ok) return res;
       if (activeAccountIdRef.current === accountId) {
+        lastHydratedWorkspaceRef.current = res.workspace;
         setWorkspace(res.workspace);
         setPreviewFile(null);
         setLastTurnInspection(null);
@@ -7732,10 +7817,12 @@ export const App: React.FC = () => {
         activeAccountIdRef.current,
       );
       if (res.ok) {
+        const starter = createWorkspaceStarterForAccount(activeAccountIdRef.current);
+        lastHydratedWorkspaceRef.current = starter;
         setVaultModeActive(true);
         setPreviewFile(null);
         setLastTurnInspection(null);
-        setWorkspace(createWorkspaceStarterForAccount(activeAccountIdRef.current));
+        setWorkspace(starter);
         setVaultLocked(true);
       }
       return res;
@@ -7753,6 +7840,7 @@ export const App: React.FC = () => {
       if (!res.ok) {
         return res;
       }
+      lastHydratedWorkspaceRef.current = res.workspace;
       setWorkspace(res.workspace);
       setVaultModeActive(true);
       setLastTurnInspection(null);
@@ -7774,9 +7862,11 @@ export const App: React.FC = () => {
       setBannerError(res.error);
       return;
     }
+    const starter = createWorkspaceStarterForAccount(activeAccountIdRef.current);
+    lastHydratedWorkspaceRef.current = starter;
     setPreviewFile(null);
     setLastTurnInspection(null);
-    setWorkspace(createWorkspaceStarterForAccount(activeAccountIdRef.current));
+    setWorkspace(starter);
     setVaultLocked(true);
   }, [logger]);
 
@@ -7790,6 +7880,7 @@ export const App: React.FC = () => {
       setBannerError(res.error);
       return;
     }
+    lastHydratedWorkspaceRef.current = res.workspace;
     setWorkspace(res.workspace);
     setVaultModeActive(false);
   }, [logger]);

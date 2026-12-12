@@ -290,7 +290,7 @@ function sanitizeUpstreamErrorSnippet(raw) {
   return singleLine.length > 400 ? `${singleLine.slice(0, 397)}...` : singleLine;
 }
 
-function validateProxyRequestOrigin(req, res) {
+function validateProxyRequestOrigin(req, res, options) {
   const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
   if (fetchSite === 'cross-site') {
     sendJson(res, 403, {
@@ -321,7 +321,10 @@ function validateProxyRequestOrigin(req, res) {
   const method = String(req.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
     const contentType = String(req.headers['content-type'] || '').trim().toLowerCase();
-    if (!contentType.startsWith('application/json')) {
+    const allowTextPlain = Boolean(options && options.allowTextPlain);
+    const isJson = contentType.startsWith('application/json');
+    const isTextPlain = allowTextPlain && contentType.startsWith('text/plain');
+    if (!isJson && !isTextPlain) {
       sendJson(res, 415, {
         error: 'Unsupported Content-Type: expected application/json.',
       });
@@ -1275,7 +1278,7 @@ function startDesktopServer(distDir, options = {}) {
       urlPath === '/api/workspace/sync' &&
       (req.method === 'PUT' || req.method === 'POST')
     ) {
-      if (validateProxyRequestOrigin(req, res)) {
+      if (validateProxyRequestOrigin(req, res, { allowTextPlain: req.method === 'POST' })) {
         readJsonBody(req, 16 * 1024 * 1024)
           .then((body) => {
             const writeRes = workspaceSync.writeWorkspaceSyncState(

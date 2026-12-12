@@ -115,7 +115,27 @@ export function createApiApp(): express.Express {
     res.status(result.ok ? 200 : 400).json(result);
   };
   app.put('/api/workspace/sync', handlePutWorkspaceSync);
-  app.post('/api/workspace/sync', handlePutWorkspaceSync);
+  app.post(
+    '/api/workspace/sync',
+    express.text({ type: 'text/plain', limit: '16mb' }),
+    (req, res, next) => {
+      if (typeof req.body === 'string') {
+        const trimmed = req.body.trim();
+        if (!trimmed) {
+          req.body = {};
+        } else {
+          try {
+            req.body = JSON.parse(trimmed);
+          } catch {
+            res.status(400).json({ error: 'Malformed JSON request body.' });
+            return;
+          }
+        }
+      }
+      next();
+    },
+    handlePutWorkspaceSync,
+  );
 
   app.use('/api/local-llm', createLocalLlmProxyRouter());
   app.use('/api/project', createProjectToolsRouter());
