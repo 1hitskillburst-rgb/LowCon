@@ -10,6 +10,7 @@ import {
 } from '../src/components/chat/ChatView.tsx';
 import { RightSidebarPanel } from '../src/components/chat/RightSidebarPanel.tsx';
 import { SidebarNav } from '../src/components/layout/SidebarNav.tsx';
+import { ProfileView } from '../src/components/views/ProfileView.tsx';
 import { assembleContext, buildTurnContextBudget } from '../src/core/context.ts';
 import {
   clampLeftSidebarWidth,
@@ -1081,6 +1082,7 @@ test('empty Chat and Agent sessions center LowCon logo, greeting, and composer u
     }),
   );
   assert.ok(emptyChatHtml.includes('data-testid="empty-state-logo"'));
+  assert.ok(emptyChatHtml.includes('width="40" height="40"'));
   assert.ok(emptyChatHtml.includes(expectedChatGreeting));
   assert.ok(emptyChatHtml.includes('data-testid="centered-composer-slot"'));
   assert.equal(emptyChatHtml.includes('data-testid="bottom-composer-slot"'), false);
@@ -1090,6 +1092,7 @@ test('empty Chat and Agent sessions center LowCon logo, greeting, and composer u
   );
   assert.ok(emptyAgentHtml.includes('data-testid="agent-empty-state"'));
   assert.ok(emptyAgentHtml.includes('data-testid="empty-state-logo"'));
+  assert.ok(emptyAgentHtml.includes('width="40" height="40"'));
   assert.ok(emptyAgentHtml.includes(AGENT_WELCOME_GREETINGS[0]));
   assert.ok(emptyAgentHtml.includes('data-testid="centered-composer-slot"'));
 
@@ -1099,4 +1102,77 @@ test('empty Chat and Agent sessions center LowCon logo, greeting, and composer u
   assert.ok(activeChatHtml.includes('data-testid="bottom-composer-slot"'));
   assert.equal(activeChatHtml.includes('data-testid="centered-composer-slot"'), false);
   assert.equal(activeChatHtml.includes('data-testid="empty-state-logo"'), false);
+});
+
+test('ChatView renders microphone voice dictation button next to Send and ProfileView places Token Activity below Identity', () => {
+  const ws = createDefaultWorkspace();
+  const chatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      session: ws.sessions[0],
+      models: ws.models,
+      activeModelId: ws.activeModelId,
+      onSelectActiveModel: () => {},
+      connectedLmModels: [],
+      selectedLmModel: '',
+      onSelectLmModel: () => {},
+      effortLevel: 'medium',
+      onChangeEffortLevel: () => {},
+      backendLabel: 'Offline Mock',
+      workerStatus: {
+        state: 'loaded',
+        modelId: ws.models[0].id,
+        modelName: ws.models[0].name,
+        backend: 'mock',
+        contextLimit: 8192,
+      },
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFile: null,
+      onAttachFile: () => {},
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      isGenerating: false,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onSummarizeSession: () => true,
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+      onOpenFilePreview: () => {},
+    }),
+  );
+
+  const micIdx = chatHtml.indexOf('data-testid="voice-dictation-button"');
+  const permissionsIdx = chatHtml.indexOf('data-testid="local-permissions-trigger"');
+  const sendIdx = chatHtml.lastIndexOf('>Send<');
+  assert.ok(micIdx > permissionsIdx);
+  assert.ok(micIdx < sendIdx);
+
+  const profileHtml = renderToStaticMarkup(
+    React.createElement(ProfileView, {
+      profile: {
+        username: 'Alex',
+        customSystemPrompt: 'Be concise.',
+      },
+      tokenUsage: {
+        totalLifetimeTokens: 1200,
+        dailyTokens: {},
+      },
+      onUpdateProfile: () => {},
+      activeAccountId: 'default',
+      accounts: [{ id: 'default', label: 'Personal', isTest: false }],
+      onSwitchAccount: () => {},
+    }),
+  );
+
+  const identityIdx = profileHtml.indexOf('data-testid="profile-identity-section"');
+  const tokenIdx = profileHtml.indexOf('data-testid="token-tracker-card"');
+  const promptIdx = profileHtml.indexOf('data-testid="profile-system-prompt-section"');
+  const accountsIdx = profileHtml.indexOf('data-testid="profile-accounts-section"');
+  assert.ok(identityIdx >= 0);
+  assert.ok(tokenIdx > identityIdx);
+  assert.ok(promptIdx > tokenIdx);
+  assert.ok(accountsIdx > promptIdx);
 });

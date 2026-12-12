@@ -191,16 +191,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               Profile &amp; Token Usage
             </h1>
             <p className="mt-1 text-[13px] text-[var(--lc-mute)]">
-              Manage your local identity, system instructions, account isolation, and token activity.
+              Manage your local identity, token activity, system instructions, and account isolation.
             </p>
           </div>
 
           <div className="divide-y divide-[var(--lc-line-soft)]">
-            {/* 1. Identity & Custom System Prompt */}
-            <section className="py-6">
+            {/* 1. Identity (Avatar & Username) */}
+            <section data-testid="profile-identity-section" className="py-6">
               <ProfileSectionHeading
                 icon={User}
-                title="Identity & Custom System Prompt"
+                title="Identity"
                 description="Stored strictly on-device and encrypted at rest when Vault mode is enabled."
               />
 
@@ -336,7 +336,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
 
                 {/* Username Row */}
-                <div className="flex flex-col gap-2.5 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                <div className="flex flex-col gap-2.5 py-3.5 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
                   <div className="min-w-0 flex-1">
                     <label
                       htmlFor="profile-username-input"
@@ -357,48 +357,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     placeholder="Enter your name"
                     onChange={(e) => onUpdateProfile({ username: e.target.value })}
                     className={`${INPUT_CLASS} w-full sm:w-[260px]`}
-                  />
-                </div>
-
-                {/* Custom System Prompt Row */}
-                <div className="py-3.5 last:pb-0">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label
-                      htmlFor="profile-system-prompt-input"
-                      className="flex items-center gap-1.5 text-[13.5px] font-medium text-[var(--lc-ink)]"
-                    >
-                      <Sparkles className="h-3.5 w-3.5 text-[var(--lc-accent)]" />
-                      <span>Custom System Prompt</span>
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <span
-                        data-testid="profile-system-prompt-tokens"
-                        className="font-mono text-[11.5px] font-medium text-[var(--lc-mute)] tabular-nums"
-                      >
-                        ~{formatNumber(customPromptTokens)} tok
-                      </span>
-                      {profile.customSystemPrompt.trim().length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => onUpdateProfile({ customSystemPrompt: '' })}
-                          className="rounded-[7px] px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <p className="mt-0.5 text-[12px] text-[var(--lc-mute)]">
-                    Appended to core system instructions on every turn within your prompt budget.
-                  </p>
-                  <textarea
-                    id="profile-system-prompt-input"
-                    data-testid="profile-system-prompt-input"
-                    rows={3}
-                    value={profile.customSystemPrompt}
-                    placeholder="Optional persistent instructions (tone, preferred languages, formatting rules)..."
-                    onChange={(e) => onUpdateProfile({ customSystemPrompt: e.target.value })}
-                    className="mt-2 w-full rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 py-2 text-[13px] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none"
                   />
                 </div>
               </div>
@@ -539,7 +497,45 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             </section>
 
-            {/* 3. Local Accounts & Test Isolation */}
+            {/* 3. Custom System Prompt */}
+            <section data-testid="profile-system-prompt-section" className="py-6">
+              <ProfileSectionHeading
+                icon={Sparkles}
+                title="Custom System Prompt"
+                description="Appended to core system instructions on every turn within your prompt budget."
+                action={
+                  <div className="flex items-center gap-2">
+                    <span
+                      data-testid="profile-system-prompt-tokens"
+                      className="font-mono text-[11.5px] font-medium text-[var(--lc-mute)] tabular-nums"
+                    >
+                      ~{formatNumber(customPromptTokens)} tok
+                    </span>
+                    {profile.customSystemPrompt.trim().length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateProfile({ customSystemPrompt: '' })}
+                        className="rounded-[7px] px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                }
+              />
+
+              <textarea
+                id="profile-system-prompt-input"
+                data-testid="profile-system-prompt-input"
+                rows={3}
+                value={profile.customSystemPrompt}
+                placeholder="Optional persistent instructions (tone, preferred languages, formatting rules)..."
+                onChange={(e) => onUpdateProfile({ customSystemPrompt: e.target.value })}
+                className="w-full rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 py-2 text-[13px] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none"
+              />
+            </section>
+
+            {/* 4. Local Accounts & Test Isolation */}
             {onSwitchAccount && accounts.length > 0 && (
               <section data-testid="profile-accounts-section" className="py-6">
                 <ProfileSectionHeading

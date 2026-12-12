@@ -21,6 +21,8 @@ import {
   Globe,
   Image,
   Lock,
+  Mic,
+  MicOff,
   MinusCircle,
   Paperclip,
   Pin,
@@ -66,6 +68,16 @@ import { getMessageTotalTokens } from '../../core/tokenUsage';
 import { getTpsColorVar } from '../../core/theme';
 import { shouldIndexAttachedFile } from '../../core/tier1Tools';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
+import {
+  cleanVoiceTranscript,
+  extractSpeechRecognitionTranscript,
+  formatVoiceDictationError,
+  getSpeechRecognitionConstructor,
+  isVoiceDictationSupported,
+  mergeVoiceTranscript,
+  UNSUPPORTED_VOICE_DICTATION_MESSAGE,
+  type SpeechRecognitionLike,
+} from '../../core/voiceDictation';
 import {
   getEffectiveContextLimit,
   type AgentPlanStep,
@@ -747,6 +759,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showModelEffortMenu, setShowModelEffortMenu] = useState(false);
   const [showPermissionMenu, setShowPermissionMenu] = useState(false);
   const [agentGreetingIdx, setAgentGreetingIdx] = useState(0);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const voiceBaseTextRef = useRef('');
+  const voiceStartIndexRef = useRef(0);
+  const voiceLastResultsLenRef = useRef(0);
+  const composerTextRef = useRef(composerText);
+  composerTextRef.current = composerText;
+  const [isVoiceListening, setIsVoiceListening] = useState(false);
+  const [voiceInterimText, setVoiceInterimText] = useState('');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [isVoiceSupported, setIsVoiceSupported] = useState(true);
   const prevEmptyAgentKeyRef = useRef<string | null>(
     mode === 'agent' && session.messages.length === 0 ? session.id : null,
   );
@@ -857,6 +879,111 @@ export const ChatView: React.FC<ChatViewProps> = ({
     document.addEventListener('keydown', handleEsc);
     return () => document.removeEventListener('keydown', handleEsc);
   }, [lightboxImage]);
+
+  const stopVoiceDictation = (abort = false) => {
+    const rec = recognitionRef.current;
+    if (rec) {
+      rec.onstart = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        if (abort) {
+          rec.abort();
+        } else {
+          rec.stop();
+        }
+      } catch {
+        // Ignore stop errors if recognition already ended
+      }
+      recognitionRef.current = null;
+    }
+    setIsVoiceListening(false);
+    setVoiceInterimText('');
+  };
+
+  useEffect(() => {
+    setIsVoiceSupported(isVoiceDictationSupported());
+    return () => {
+      stopVoiceDictation(true);
+    };
+  }, []);
+
+  useEffect(() => {
+    stopVoiceDictation(true);
+    setVoiceError(null);
+  }, [session.id]);
+
+  const handleToggleVoiceDictation = () => {
+    if (isVoiceListening) {
+      stopVoiceDictation(false);
+      return;
+    }
+
+    setVoiceError(null);
+    const RecognitionCtor = getSpeechRecognitionConstructor();
+    if (!RecognitionCtor) {
+      setIsVoiceSupported(false);
+      setVoiceError(UNSUPPORTED_VOICE_DICTATION_MESSAGE);
+      return;
+    }
+
+    try {
+      const recognition = new RecognitionCtor();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang =
+        typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
+
+      voiceBaseTextRef.current = composerTextRef.current;
+      voiceStartIndexRef.current = 0;
+      voiceLastResultsLenRef.current = 0;
+      recognitionRef.current = recognition;
+
+      recognition.onstart = () => {
+        setIsVoiceListening(true);
+      };
+
+      recognition.onresult = (event) => {
+        voiceLastResultsLenRef.current = event.results?.length ?? 0;
+        const { interimTranscript, combinedTranscript } = extractSpeechRecognitionTranscript(
+          event.results,
+          voiceStartIndexRef.current,
+        );
+        setVoiceInterimText(cleanVoiceTranscript(interimTranscript));
+        const merged = mergeVoiceTranscript(voiceBaseTextRef.current, combinedTranscript);
+        onComposerTextChange(merged);
+      };
+
+      recognition.onerror = (event) => {
+        const msg = formatVoiceDictationError(event?.error);
+        if (msg) {
+          setVoiceError(msg);
+        }
+        stopVoiceDictation(true);
+      };
+
+      recognition.onend = () => {
+        recognitionRef.current = null;
+        setIsVoiceListening(false);
+        setVoiceInterimText('');
+      };
+
+      setIsVoiceListening(true);
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      setIsVoiceListening(false);
+      setVoiceError(formatVoiceDictationError());
+    }
+  };
+
+  const handleTriggerSend = () => {
+    if (isVoiceListening) {
+      stopVoiceDictation(true);
+    }
+    onSendMessage();
+  };
 
   const activePermissionMeta =
     PERMISSION_MODE_OPTIONS.find((o) => o.id === localPermissionMode) ?? PERMISSION_MODE_OPTIONS[1];
@@ -1053,7 +1180,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         (composerText.trim() || resolvedAttachedFiles.length > 0 || attachedImages.length > 0) &&
         (!isGenerating || !hasQueuedRequestAnywhere)
       ) {
-        onSendMessage();
+        handleTriggerSend();
       }
     }
   };
@@ -1234,8 +1361,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 data-testid={mode === 'agent' ? 'agent-empty-state' : 'chat-empty-state'}
                 className="flex flex-col items-center text-center"
               >
-                <div className="flex items-center justify-center gap-3">
-                  <LowConLogoMark size={30} data-testid="empty-state-logo" />
+                <div className="flex items-center justify-center gap-3.5">
+                  <LowConLogoMark size={40} data-testid="empty-state-logo" />
                   <h1
                     data-testid="empty-state-greeting"
                     className="text-[28px] font-medium tracking-tight text-[var(--lc-ink)] sm:text-[32px]"
@@ -2091,13 +2218,63 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
+          {isVoiceListening && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="voice-dictation-status"
+              className="mb-2 flex items-center justify-between gap-2 rounded-[7px] border border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 px-2.5 py-1.5 text-[12px] text-[var(--lc-surf-ink)]"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--lc-danger)]" />
+                <span className="shrink-0 font-semibold text-[var(--lc-danger)]">Listening…</span>
+                <span className="truncate text-[var(--lc-surf-ink2)]">
+                  {voiceInterimText || 'Speak naturally — filler words are cleaned automatically.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="voice-dictation-stop-banner"
+                onClick={() => stopVoiceDictation(false)}
+                className="shrink-0 rounded-[5px] px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+              >
+                Stop
+              </button>
+            </div>
+          )}
+
+          {voiceError && (
+            <div
+              role="alert"
+              data-testid="voice-dictation-error"
+              className="mb-2 flex items-center justify-between gap-2 rounded-[7px] border border-[var(--lc-danger)]/30 bg-[var(--lc-danger)]/8 px-2.5 py-1.5 text-[12px] text-[var(--lc-danger)]"
+            >
+              <span>{voiceError}</span>
+              <button
+                type="button"
+                aria-label="Dismiss voice dictation notice"
+                onClick={() => setVoiceError(null)}
+                className="shrink-0 rounded p-0.5 opacity-75 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           <label className="sr-only" htmlFor="chat-composer-input">
             Message local model
           </label>
           <textarea
             id="chat-composer-input"
             value={composerText}
-            onChange={(e) => onComposerTextChange(e.target.value)}
+            onChange={(e) => {
+              const nextValue = e.target.value;
+              if (isVoiceListening) {
+                voiceBaseTextRef.current = nextValue;
+                voiceStartIndexRef.current = voiceLastResultsLenRef.current;
+              }
+              onComposerTextChange(nextValue);
+            }}
             onKeyDown={handleKeyDown}
             onPaste={handleComposerPaste}
             rows={2}
@@ -2399,12 +2576,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 )}
               </div>
 
+              <button
+                type="button"
+                data-testid="voice-dictation-button"
+                onClick={handleToggleVoiceDictation}
+                aria-pressed={isVoiceListening}
+                aria-label={isVoiceListening ? 'Stop voice dictation' : 'Start voice dictation'}
+                title={
+                  isVoiceListening
+                    ? 'Stop listening'
+                    : isVoiceSupported
+                      ? 'Voice-to-text dictation'
+                      : 'Voice dictation unavailable in this browser'
+                }
+                className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-[9px] border px-2.5 text-[12.5px] font-medium transition-colors ${
+                  isVoiceListening
+                    ? 'border-[var(--lc-danger)]/50 bg-[var(--lc-danger)]/12 text-[var(--lc-danger)] hover:bg-[var(--lc-danger)]/18'
+                    : isVoiceSupported
+                      ? 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]'
+                      : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-mute)] opacity-75 hover:opacity-100'
+                }`}
+              >
+                {isVoiceListening ? (
+                  <>
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--lc-danger)]" />
+                    <Mic className="h-3.5 w-3.5" />
+                  </>
+                ) : isVoiceSupported ? (
+                  <Mic className="h-3.5 w-3.5" />
+                ) : (
+                  <MicOff className="h-3.5 w-3.5" />
+                )}
+              </button>
+
               {isGenerating ? (
                 <>
                   <button
                     type="button"
                     data-testid="queue-message-button"
-                    onClick={onSendMessage}
+                    onClick={handleTriggerSend}
                     disabled={
                       hasQueuedRequestAnywhere ||
                       (!composerText.trim() &&
@@ -2433,7 +2643,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               ) : (
                 <button
                   type="button"
-                  onClick={onSendMessage}
+                  onClick={handleTriggerSend}
                   disabled={
                     !composerText.trim() &&
                     resolvedAttachedFiles.length === 0 &&
