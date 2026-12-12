@@ -96,6 +96,7 @@ import {
   LeftSidebarToggleButton,
   RightSidebarToggleButton,
 } from '../layout/SidebarToggleIcons';
+import { LowConLogoMark } from '../layout/LowConBrand';
 import { MarkdownMessage, PromptMathText } from './MarkdownMessage';
 import { ModelOriginIcon } from './ModelOriginIcon';
 
@@ -687,6 +688,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showPermissionMenu, setShowPermissionMenu] = useState(false);
 
   const widthLayout = CHAT_WIDTH_CLASSES[chatWidth] ?? CHAT_WIDTH_CLASSES.default;
+  const isEmptySession = session.messages.length === 0;
   const lastMessage = session.messages[session.messages.length - 1];
   const lastMessageId = lastMessage?.id;
 
@@ -1028,192 +1030,136 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </header>
       )}
 
+      {/* Main Chat Workspace (centers Hero + Composer on empty sessions, scrolls transcript once active) */}
+      <div
+        className={
+          isEmptySession
+            ? 'flex min-h-0 flex-1 flex-col overflow-y-auto'
+            : 'flex min-h-0 flex-1 flex-col overflow-hidden'
+        }
+      >
       {/* Scrollable Transcript Column */}
       <div
         ref={transcriptScrollRef}
         onScroll={handleTranscriptScroll}
         data-testid="chat-transcript-scroll"
-        className={`min-h-0 flex-1 overflow-y-auto py-5 ${widthLayout.outerPad}`}
+        className={
+          isEmptySession
+            ? `mt-auto shrink-0 pt-6 pb-5 ${widthLayout.outerPad}`
+            : `min-h-0 flex-1 overflow-y-auto py-5 ${widthLayout.outerPad}`
+        }
       >
         <div className={`mx-auto w-full ${widthLayout.innerMax}`}>
-          {/* Session Title Header */}
-          <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
-            <div className="min-w-0 flex-1">
-              <h1 className="text-[24px] leading-snug font-bold tracking-tight text-[var(--lc-ink)]">
-                {session.title}
-              </h1>
-              <p className="mt-0.5 text-[13px] text-[var(--lc-mute)]">{session.subtitle}</p>
-              {session.taskGoal?.trim() && (
-                <div className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-[6px] border border-[var(--lc-accent)]/25 bg-[var(--lc-accent)]/10 px-2.5 py-1 text-[12px] text-[var(--lc-accent)]">
-                  <span className="shrink-0 font-semibold">Task goal:</span>
-                  <span className="truncate">{session.taskGoal}</span>
+          {!isEmptySession && (
+            <>
+              {/* Session Title Header */}
+              <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
+                <div className="min-w-0 flex-1">
+                  <h1 className="text-[24px] leading-snug font-bold tracking-tight text-[var(--lc-ink)]">
+                    {session.title}
+                  </h1>
+                  <p className="mt-0.5 text-[13px] text-[var(--lc-mute)]">{session.subtitle}</p>
+                  {session.taskGoal?.trim() && (
+                    <div className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-[6px] border border-[var(--lc-accent)]/25 bg-[var(--lc-accent)]/10 px-2.5 py-1 text-[12px] text-[var(--lc-accent)]">
+                      <span className="shrink-0 font-semibold">Task goal:</span>
+                      <span className="truncate">{session.taskGoal}</span>
+                    </div>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {hasValidTurns && (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="export-session-md-button"
+                        onClick={() => {
+                          const md = formatSessionAsMarkdown(session);
+                          const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = toSessionMarkdownFilename(session);
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                        title="Export session transcript as Markdown"
+                        className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Export</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isGenerating}
+                        onClick={() => {
+                          if (onSummarizeSession()) {
+                            setSummaryCreatedNotice(true);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>Summarize chat</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {summaryCreatedNotice && (
+                <div
+                  role="status"
+                  className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--lc-success)]/30 bg-[var(--lc-success)]/10 px-3.5 py-2 text-[12.5px] text-[var(--lc-success)]"
+                >
+                  <span>
+                    Draft summary saved (unapproved). Approve it in Memory → Summaries to include it in prompts.
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onReviewSummaries}
+                      className="rounded-[5px] bg-[var(--lc-success)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lc-success-contrast)] hover:opacity-90"
+                    >
+                      Review &amp; Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSummaryCreatedNotice(false)}
+                      aria-label="Dismiss summary notice"
+                      className="rounded p-0.5 opacity-75 hover:opacity-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               )}
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {hasValidTurns && (
-                <>
-                  <button
-                    type="button"
-                    data-testid="export-session-md-button"
-                    onClick={() => {
-                      const md = formatSessionAsMarkdown(session);
-                      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = toSessionMarkdownFilename(session);
-                      a.click();
-                      URL.revokeObjectURL(url);
-                    }}
-                    title="Export session transcript as Markdown"
-                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Export</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isGenerating}
-                    onClick={() => {
-                      if (onSummarizeSession()) {
-                        setSummaryCreatedNotice(true);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <FileText className="h-3.5 w-3.5" />
-                    <span>Summarize chat</span>
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-
-          {summaryCreatedNotice && (
-            <div
-              role="status"
-              className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--lc-success)]/30 bg-[var(--lc-success)]/10 px-3.5 py-2 text-[12.5px] text-[var(--lc-success)]"
-            >
-              <span>
-                Draft summary saved (unapproved). Approve it in Memory → Summaries to include it in prompts.
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onReviewSummaries}
-                  className="rounded-[5px] bg-[var(--lc-success)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lc-success-contrast)] hover:opacity-90"
-                >
-                  Review &amp; Approve
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSummaryCreatedNotice(false)}
-                  aria-label="Dismiss summary notice"
-                  className="rounded p-0.5 opacity-75 hover:opacity-100"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
+            </>
           )}
 
           {/* Conversation Stream */}
-          <div className="mt-7 space-y-6">
-            {session.messages.length === 0 ? (
-              mode === 'agent' ? (
-                <div
-                  data-testid="agent-empty-state"
-                  className="rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-5 py-6 text-[var(--lc-surf-ink)]"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--lc-surf-ink)]">
-                      <Code2 className="h-4 w-4 text-[var(--lc-accent)]" />
-                      <span>Coding Agent workspace ready</span>
-                    </div>
-                    {!projectRootDir.trim() && onOpenFolderSidebar && (
-                      <button
-                        type="button"
-                        data-testid="agent-empty-open-folder"
-                        onClick={onOpenFolderSidebar}
-                        className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--lc-accent)] px-3 py-1 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-                      >
-                        <FolderOpen className="h-3.5 w-3.5" />
-                        <span>Open Directory</span>
-                      </button>
-                    )}
-                  </div>
-                  <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--lc-surf-ink2)]">
-                    {projectRootDir.trim() ? (
-                      <>
-                        Scoped strictly to{' '}
-                        <span className="font-mono text-[12.5px] font-semibold text-[var(--lc-surf-ink)]">
-                          {projectRootDir}
-                        </span>
-                        . Browse the directory sidebar to preview or attach files; every disk write
-                        and test command requires your explicit Allow click.
-                      </>
-                    ) : (
-                      'Open a project directory in the right sidebar to browse files, inspect code lines, apply confirmed writes, and run tests.'
-                    )}
-                  </p>
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    {[
-                      'Explore the project folder structure and summarize key modules',
-                      'Search for potential bugs or missing edge-case tests in this codebase',
-                      'Implement a new module and verify it with run_check',
-                    ].map((promptSample) => (
-                      <button
-                        key={promptSample}
-                        type="button"
-                        onClick={() => onComposerTextChange(promptSample)}
-                        className="rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-bg)] px-3 py-1.5 text-left text-[12.5px] text-[var(--lc-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
-                      >
-                        {promptSample}
-                      </button>
-                    ))}
-                  </div>
+          <div className={isEmptySession ? '' : 'mt-7 space-y-6'}>
+            {isEmptySession ? (
+              <div
+                data-testid={mode === 'agent' ? 'agent-empty-state' : 'chat-empty-state'}
+                className="flex flex-col items-center text-center"
+              >
+                <div className="flex items-center justify-center gap-3">
+                  <LowConLogoMark size={30} data-testid="empty-state-logo" />
+                  <h1
+                    data-testid="empty-state-greeting"
+                    className="text-[28px] font-medium tracking-tight text-[var(--lc-ink)] sm:text-[32px]"
+                  >
+                    {mode === 'agent' ? 'Ready to build' : 'Good morning'}
+                  </h1>
                 </div>
-              ) : (
-                <div className="rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-5 py-6 text-[var(--lc-surf-ink)]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-[14px] font-semibold text-[var(--lc-surf-ink)]">
-                      Deterministic low-context session ready
-                    </div>
-                    {visibleConnectedLmModels.length === 0 && onOpenInferenceSettings && (
-                      <button
-                        type="button"
-                        data-testid="empty-connect-server-button"
-                        onClick={onOpenInferenceSettings}
-                        className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--lc-accent)] px-3 py-1 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-                      >
-                        <Plug className="h-3.5 w-3.5" />
-                        <span>Connect Local Model</span>
-                      </button>
-                    )}
-                  </div>
-                  <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--lc-surf-ink2)]">
-                    Every turn computes prompt tokens, reserves reply space and safety margin first,
-                    injects pinned project rules unconditionally, and never silently clips your
-                    message.
+                {mode === 'agent' && (
+                  <p className="mt-2 max-w-md text-[13px] text-[var(--lc-mute)]">
+                    {projectRootDir.trim()
+                      ? `Workspace scoped to ${getBasenameFromPath(projectRootDir)} · Inspect files, apply edits, and run local checks.`
+                      : 'Open a project folder to explore files, patch code, and verify changes locally.'}
                   </p>
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    {[
-                      'Why does my smaller model lose earlier constraints in long chats?',
-                      'Explain how local memory scoring and pinned rules work',
-                    ].map((promptSample) => (
-                      <button
-                        key={promptSample}
-                        type="button"
-                        onClick={() => onComposerTextChange(promptSample)}
-                        className="rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-bg)] px-3 py-1.5 text-left text-[12.5px] text-[var(--lc-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
-                      >
-                        {promptSample}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )
+                )}
+              </div>
             ) : (
               session.messages.map((msg) => {
                 const isMsgStreaming =
@@ -1775,8 +1721,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </div>
 
-      {/* Bottom Composer Card */}
-      <div className={`shrink-0 pb-4 pt-2 ${widthLayout.outerPad}`}>
+      {/* Bottom / Centered Composer Card */}
+      <div
+        data-testid={isEmptySession ? 'centered-composer-slot' : 'bottom-composer-slot'}
+        className={
+          isEmptySession
+            ? `mb-auto shrink-0 pt-1 pb-8 ${widthLayout.outerPad}`
+            : `shrink-0 pb-4 pt-2 ${widthLayout.outerPad}`
+        }
+      >
         {pendingToolApproval && onResolveToolApproval && (
           <div
             data-testid="tool-approval-banner"
@@ -2403,6 +2356,54 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           </div>
         </div>
+
+        {isEmptySession && (
+          <div className={`mx-auto mt-4 flex w-full ${widthLayout.innerMax} flex-wrap items-center justify-center gap-2`}>
+            {mode === 'agent' ? (
+              <>
+                {!projectRootDir.trim() && onOpenFolderSidebar && (
+                  <button
+                    type="button"
+                    data-testid="agent-empty-open-folder"
+                    onClick={onOpenFolderSidebar}
+                    className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--lc-accent)] px-3 py-1.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>Open Directory</span>
+                  </button>
+                )}
+                {[
+                  'Explore repository structure & key modules',
+                  'Find bugs or missing edge-case tests',
+                  'Implement a feature & verify with run_check',
+                ].map((promptSample) => (
+                  <button
+                    key={promptSample}
+                    type="button"
+                    onClick={() => onComposerTextChange(promptSample)}
+                    className="rounded-[7px] border border-[var(--lc-line)] bg-[var(--lc-surface)]/80 px-3 py-1.5 text-[12px] text-[var(--lc-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                  >
+                    {promptSample}
+                  </button>
+                ))}
+              </>
+            ) : (
+              visibleConnectedLmModels.length === 0 &&
+              onOpenInferenceSettings && (
+                <button
+                  type="button"
+                  data-testid="empty-connect-server-button"
+                  onClick={onOpenInferenceSettings}
+                  className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                >
+                  <Plug className="h-3.5 w-3.5 text-[var(--lc-accent)]" />
+                  <span>Connect Local Model</span>
+                </button>
+              )
+            )}
+          </div>
+        )}
+      </div>
       </div>
 
       {lightboxImage && (

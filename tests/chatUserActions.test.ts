@@ -991,3 +991,80 @@ test('mergeToolUseAndThinking combines tools + reasoning and floatingWindow form
   assert.ok(floatingSidebarHtml.includes('data-testid="right-tab-context"'));
   assert.ok(floatingSidebarHtml.includes('data-testid="right-tab-files"'));
 });
+
+test('empty Chat and Agent sessions center LowCon logo, greeting, and composer until first message', () => {
+  const ws = createDefaultWorkspace();
+  const emptySession = { ...ws.sessions[0], messages: [] };
+  const nonEmptySession = {
+    ...ws.sessions[0],
+    messages: [
+      {
+        id: 'm1',
+        role: 'user' as const,
+        authorName: 'You',
+        createdAt: Date.now(),
+        content: 'Hello',
+        sources: [],
+      },
+    ],
+  };
+
+  const commonProps = {
+    hideTopHeader: true,
+    models: ws.models,
+    activeModelId: ws.activeModelId,
+    onSelectActiveModel: () => {},
+    connectedLmModels: [],
+    selectedLmModel: '',
+    onSelectLmModel: () => {},
+    effortLevel: 'medium' as const,
+    onChangeEffortLevel: () => {},
+    backendLabel: 'Offline Mock',
+    workerStatus: {
+      state: 'loaded' as const,
+      modelId: ws.models[0].id,
+      modelName: ws.models[0].name,
+      backend: 'mock' as const,
+      contextLimit: 8192,
+    },
+    composerText: '',
+    onComposerTextChange: () => {},
+    attachedFile: null,
+    onAttachFile: () => {},
+    memoryRetrievalEnabled: true,
+    onToggleMemoryRetrieval: () => {},
+    isGenerating: false,
+    hoveredSegment: null,
+    onHoverSegment: () => {},
+    onSendMessage: () => {},
+    onStopGeneration: () => {},
+    onSummarizeSession: () => true,
+    onReviewSummaries: () => {},
+    onOpenSources: () => {},
+    onSaveAsNote: () => {},
+    onOpenFilePreview: () => {},
+  };
+
+  const emptyChatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, { ...commonProps, mode: 'chat', session: emptySession }),
+  );
+  assert.ok(emptyChatHtml.includes('data-testid="empty-state-logo"'));
+  assert.ok(emptyChatHtml.includes('Good morning'));
+  assert.ok(emptyChatHtml.includes('data-testid="centered-composer-slot"'));
+  assert.equal(emptyChatHtml.includes('data-testid="bottom-composer-slot"'), false);
+
+  const emptyAgentHtml = renderToStaticMarkup(
+    React.createElement(ChatView, { ...commonProps, mode: 'agent', session: emptySession }),
+  );
+  assert.ok(emptyAgentHtml.includes('data-testid="agent-empty-state"'));
+  assert.ok(emptyAgentHtml.includes('data-testid="empty-state-logo"'));
+  assert.ok(emptyAgentHtml.includes('Ready to build'));
+  assert.ok(emptyAgentHtml.includes('data-testid="centered-composer-slot"'));
+
+  const activeChatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, { ...commonProps, mode: 'chat', session: nonEmptySession }),
+  );
+  assert.ok(activeChatHtml.includes('data-testid="bottom-composer-slot"'));
+  assert.equal(activeChatHtml.includes('data-testid="centered-composer-slot"'), false);
+  assert.equal(activeChatHtml.includes('data-testid="empty-state-logo"'), false);
+});
