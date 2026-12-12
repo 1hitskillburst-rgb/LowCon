@@ -1,11 +1,30 @@
 import React, { useRef, useState } from 'react';
-import { CheckCircle2, Cpu, Edit3, FileUp, Plus, Power, Trash2, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Cpu,
+  Edit3,
+  Eye,
+  FileUp,
+  FolderOpen,
+  Plus,
+  Power,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { parseGgufHeader } from '../../core/gguf';
+import type { LocalGgufRuntimeStatus } from '../../core/inference';
 import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
 import { formatCleanModelName } from '../../core/modelNames';
 import { formatNumber, isLocalEndpoint } from '../../core/privacy';
 import { createUuid } from '../../core/storage';
-import type { BackendType, ChatTemplateType, ModelProfile, WorkerStatus } from '../../core/types';
+import type {
+  BackendType,
+  ChatTemplateType,
+  LocalGgufSettings,
+  ModelProfile,
+  WorkerStatus,
+} from '../../core/types';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
 
 interface ModelsViewProps {
@@ -14,6 +33,14 @@ interface ModelsViewProps {
   workerStatus: WorkerStatus;
   globalContextOverride: number;
   lmStudioEndpoint: string;
+  activeBackendType?: BackendType;
+  localGgufSettings?: LocalGgufSettings;
+  onUpdateLocalGgufSettings?: (patch: Partial<LocalGgufSettings>) => void;
+  onScanLocalGgufFolder?: (folderPath?: string) => Promise<void>;
+  ggufRuntimeStatus?: LocalGgufRuntimeStatus | null;
+  isScanningGguf?: boolean;
+  ggufScanNotice?: { kind: 'ok' | 'err'; text: string } | null;
+  availableMmprojFiles?: Array<{ path: string; relativePath: string; filename: string }>;
   leftSidebarOpen?: boolean;
   onToggleLeftSidebar?: () => void;
   hideTopHeader?: boolean;
@@ -40,6 +67,13 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   workerStatus,
   globalContextOverride,
   lmStudioEndpoint,
+  localGgufSettings,
+  onUpdateLocalGgufSettings,
+  onScanLocalGgufFolder,
+  ggufRuntimeStatus = null,
+  isScanningGguf = false,
+  ggufScanNotice = null,
+  availableMmprojFiles = [],
   leftSidebarOpen = true,
   onToggleLeftSidebar,
   hideTopHeader = false,
@@ -50,6 +84,31 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   onUpdateModel,
   onRemoveModel,
 }) => {
+  const hasDesktopPicker =
+    typeof window !== 'undefined' && typeof window.lowconDesktop?.pickDirectory === 'function';
+  const [localDirDraft, setLocalDirDraft] = useState(() => localGgufSettings?.modelsDir ?? '');
+  const effectiveModelsDir = onUpdateLocalGgufSettings
+    ? (localGgufSettings?.modelsDir ?? '')
+    : localDirDraft;
+  const setEffectiveModelsDir = (nextDir: string) => {
+    if (onUpdateLocalGgufSettings) {
+      onUpdateLocalGgufSettings({ modelsDir: nextDir });
+    } else {
+      setLocalDirDraft(nextDir);
+    }
+  };
+  const handlePickGgufFolder = async () => {
+    if (!window.lowconDesktop?.pickDirectory) return;
+    const picked = await window.lowconDesktop.pickDirectory({
+      title: 'Choose GGUF Models Folder for LowCon',
+    });
+    if (picked) {
+      setEffectiveModelsDir(picked);
+      if (onScanLocalGgufFolder) {
+        await onScanLocalGgufFolder(picked);
+      }
+    }
+  };
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resolvedDefaultEndpoint = lmStudioEndpoint.trim() || 'http://127.0.0.1:1234/v1';
   const [parseMessage, setParseMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
@@ -281,6 +340,89 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
               </button>
             )}
           </div>
+
+          {/* Native LowCon GGUF Folder Runner */}
+          {(onScanLocalGgufFolder || onUpdateLocalGgufSettings) && (
+            <section
+              data-testid="lowcon-gguf-folder-panel"
+              className="space-y-3 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-4 text-[var(--lc-surf-ink)]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[14px] font-bold text-[var(--lc-surf-ink)]">
+                    LowCon Native GGUF Folder Runner
+                  </h2>
+                  <p className="text-[12px] text-[var(--lc-surf-mute)]">
+                    Scan any local folder of <code className="font-mono">.gguf</code> weights (and{' '}
+                    <code className="font-mono">mmproj</code> vision files) and run directly via{' '}
+                    <code className="font-mono">llama-server</code> without LM Studio.
+                  </p>
+                </div>
+                <span
+                  data-testid="gguf-runtime-badge"
+                  className={`inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[11.5px] font-semibold ${
+                    ggufRuntimeStatus?.runtimeFound
+                      ? 'bg-[var(--lc-success)]/12 text-[var(--lc-success)]'
+                      : 'bg-[var(--lc-warn)]/12 text-[var(--lc-warn)]'
+                  }`}
+                >
+                  {ggufRuntimeStatus?.runtimeFound
+                    ? `Runtime: ${ggufRuntimeStatus.selectedRuntime?.backendVariant ?? 'Native'}${
+                        ggufRuntimeStatus.status === 'ready' && ggufRuntimeStatus.port
+                          ? ` · Ready (:${ggufRuntimeStatus.port})`
+                          : ''
+                      }`
+                    : 'Not found — point to llama-server.exe in Settings'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  data-testid="gguf-models-dir-input"
+                  value={effectiveModelsDir}
+                  onChange={(e) => setEffectiveModelsDir(e.target.value)}
+                  placeholder="C:\Models\GGUF or /path/to/models"
+                  aria-label="GGUF Models Folder"
+                  className="min-w-[240px] flex-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)] px-2.5 py-1.5 font-mono text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                />
+                {hasDesktopPicker && (
+                  <button
+                    type="button"
+                    data-testid="gguf-pick-folder-btn"
+                    onClick={() => void handlePickGgufFolder()}
+                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>Browse...</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="gguf-scan-folder-btn"
+                  disabled={isScanningGguf || !effectiveModelsDir.trim()}
+                  onClick={() => void onScanLocalGgufFolder?.(effectiveModelsDir)}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--lc-accent)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)] disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isScanningGguf ? 'animate-spin' : ''}`} />
+                  <span>{isScanningGguf ? 'Scanning...' : 'Scan Folder'}</span>
+                </button>
+              </div>
+
+              {ggufScanNotice && (
+                <div
+                  role={ggufScanNotice.kind === 'err' ? 'alert' : 'status'}
+                  className={`rounded-[6px] px-3 py-2 text-[12px] ${
+                    ggufScanNotice.kind === 'ok'
+                      ? 'bg-[var(--lc-success)]/10 text-[var(--lc-success)]'
+                      : 'bg-[var(--lc-danger)]/10 text-[var(--lc-danger)]'
+                  }`}
+                >
+                  {ggufScanNotice.text}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* GGUF Drag-and-Drop Inspector Card */}
           <div
@@ -545,6 +687,16 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                             ACTIVE PROFILE (UNLOADED)
                           </span>
                         )}
+                        {model.mmprojPath && (
+                          <span
+                            data-testid="mmproj-paired-badge"
+                            title={`Vision projector: ${model.mmprojPath}`}
+                            className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--lc-accent)]/12 px-2 py-0.5 text-[11px] font-semibold text-[var(--lc-accent)]"
+                          >
+                            <Eye className="h-3 w-3" />
+                            Vision (mmproj)
+                          </span>
+                        )}
                       </div>
 
                       <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[var(--lc-surf-mute)]">
@@ -555,7 +707,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                         <span>Effective ctx: {formatNumber(effectiveLimit)} tok</span>
                       </div>
                       <div className="mt-1 truncate font-mono text-[11.5px] text-[var(--lc-surf-mute)]">
-                        {model.filePath}
+                        {model.localFilePath || model.filePath}
                       </div>
                     </div>
 
@@ -651,6 +803,33 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                       </select>
                     </div>
                   </div>
+                  {model.backendType === 'lowcon_local' && availableMmprojFiles.length > 0 && (
+                    <div className="mt-3 border-t border-[var(--lc-surf-line)] pt-2.5">
+                      <label
+                        htmlFor={`mmproj-select-${model.id}`}
+                        className="block text-[11.5px] font-medium text-[var(--lc-surf-ink2)]"
+                      >
+                        Paired Vision Projector (mmproj)
+                      </label>
+                      <select
+                        id={`mmproj-select-${model.id}`}
+                        value={model.mmprojPath ?? ''}
+                        onChange={(e) =>
+                          onUpdateModel(model.id, {
+                            mmprojPath: e.target.value || undefined,
+                          })
+                        }
+                        className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 font-mono text-[12px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                      >
+                        <option value="">None (Text-only)</option>
+                        {availableMmprojFiles.map((mm) => (
+                          <option key={mm.path} value={mm.path}>
+                            {mm.relativePath || mm.filename}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </section>
               );
             })}

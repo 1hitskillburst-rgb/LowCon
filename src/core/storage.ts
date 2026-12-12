@@ -474,12 +474,18 @@ export function createDefaultSettings(): AppSettings {
       rootDir: '',
       runCheckEnabled: false,
     },
+    localGguf: {
+      modelsDir: '',
+      llamaServerPath: '',
+    },
     mcpServers: [],
   };
 }
 
 export function createDefaultModels(): ModelProfile[] {
-  return LOCAL_PROVIDER_PRESETS.filter((p) => p.id !== 'custom_local').map((provider) => {
+  return LOCAL_PROVIDER_PRESETS.filter(
+    (p) => p.id !== 'custom_local' && p.id !== 'lowcon_local',
+  ).map((provider) => {
     const hostPort = provider.defaultEndpoint.replace(/^https?:\/\//i, '').replace(/\/v1$/i, '');
     return {
       id: provider.id === 'lm_studio' ? 'model_lmstudio' : `model_${provider.id}`,
@@ -619,6 +625,20 @@ function sanitizeLoadedSettings(
         : {}),
       ...(normalizeAvatarColor(rawSettings?.userProfile?.avatarColor)
         ? { avatarColor: normalizeAvatarColor(rawSettings?.userProfile?.avatarColor) }
+        : {}),
+    },
+    localGguf: {
+      modelsDir:
+        typeof rawSettings?.localGguf?.modelsDir === 'string'
+          ? rawSettings.localGguf.modelsDir.trim()
+          : '',
+      llamaServerPath:
+        typeof rawSettings?.localGguf?.llamaServerPath === 'string'
+          ? rawSettings.localGguf.llamaServerPath.trim()
+          : '',
+      ...(typeof rawSettings?.localGguf?.gpuLayers === 'number' &&
+      Number.isFinite(rawSettings.localGguf.gpuLayers)
+        ? { gpuLayers: Math.max(0, Math.min(999, Math.floor(rawSettings.localGguf.gpuLayers))) }
         : {}),
     },
   };
@@ -1010,6 +1030,9 @@ export function mergeWorkspacesForSync(
     ...newer.settings,
     pinnedModels: mergedPinned,
     connectedLmModels: mergedConnected,
+    localGguf: newer.settings.localGguf?.modelsDir
+      ? newer.settings.localGguf
+      : older.settings.localGguf ?? newer.settings.localGguf,
     modelDisplayAliases: {
       ...(older.settings.modelDisplayAliases ?? {}),
       ...(newer.settings.modelDisplayAliases ?? {}),

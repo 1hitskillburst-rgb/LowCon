@@ -1,6 +1,7 @@
 import type { ModelOrigin } from './modelNames';
 
 export type BackendType =
+  | 'lowcon_local'
   | 'lm_studio'
   | 'ollama'
   | 'llama_cpp'
@@ -287,6 +288,8 @@ export interface ModelProfile {
   id: string;
   name: string;
   filePath: string;
+  localFilePath?: string;
+  mmprojPath?: string;
   backendType: BackendType;
   architecture: string;
   quantization: string;
@@ -348,6 +351,12 @@ export interface ProjectToolsSettings {
   enabled: boolean;
   rootDir: string;
   runCheckEnabled: boolean;
+}
+
+export interface LocalGgufSettings {
+  modelsDir: string;
+  llamaServerPath?: string;
+  gpuLayers?: number;
 }
 
 export interface McpToolDescriptor {
@@ -439,6 +448,7 @@ export interface AppSettings {
   thinkingGuardEnabled?: boolean;
   userProfile?: UserProfileSettings;
   projectTools?: ProjectToolsSettings;
+  localGguf?: LocalGgufSettings;
   mcpServers?: McpServerConfig[];
 }
 
@@ -447,7 +457,7 @@ declare global {
     lowconDesktop?: {
       isDesktop: boolean;
       platform: string;
-      pickDirectory?: () => Promise<string | null>;
+      pickDirectory?: (options?: { title?: string }) => Promise<string | null>;
       setTitleBarTheme?: (theme: { symbolColor: string; backgroundColor: string }) => Promise<void>;
     };
   }

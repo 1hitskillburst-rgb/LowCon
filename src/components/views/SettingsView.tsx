@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { calculateBudgetPartition } from '../../core/context';
+import type { LocalGgufRuntimeStatus } from '../../core/inference';
 import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
 import { discoverMcpToolsApi, validateProjectDirectory } from '../../core/localTools';
 import {
@@ -153,6 +154,11 @@ interface SettingsViewProps {
   onClose?: () => void;
   initialCategory?: SettingsCategoryId;
   requestedCategory?: { category: SettingsCategoryId; seq: number } | null;
+  ggufRuntimeStatus?: LocalGgufRuntimeStatus | null;
+  isScanningGguf?: boolean;
+  ggufScanNotice?: { kind: 'ok' | 'err'; text: string } | null;
+  onScanLocalGgufFolder?: (folderPath?: string) => Promise<void>;
+  onRefreshGgufRuntime?: (customPath?: string) => Promise<void>;
 }
 
 const CATEGORY_ICONS: Record<SettingsCategoryId, React.ComponentType<{ className?: string }>> = {
@@ -309,6 +315,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClose,
   initialCategory,
   requestedCategory = null,
+  ggufRuntimeStatus = null,
+  isScanningGguf = false,
+  ggufScanNotice = null,
+  onScanLocalGgufFolder,
+  onRefreshGgufRuntime,
 }) => {
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(() =>
     resolveSettingsCategory(requestedCategory?.category ?? initialCategory),
@@ -411,12 +422,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleBrowseProjectFolder = async () => {
     if (!window.lowconDesktop?.pickDirectory) return;
-    const picked = await window.lowconDesktop.pickDirectory();
+    const picked = await window.lowconDesktop.pickDirectory({
+      title: 'Choose Local Project Folder for LowCon',
+    });
     if (picked) {
       onUpdateSettings({
         projectTools: { ...projectCfg, rootDir: picked, enabled: true },
       });
       await handleValidateProjectFolder(picked);
+    }
+  };
+
+  const localGgufCfg = settings.localGguf ?? {
+    modelsDir: '',
+    llamaServerPath: '',
+  };
+
+  const handleBrowseGgufFolder = async () => {
+    if (!window.lowconDesktop?.pickDirectory) return;
+    const picked = await window.lowconDesktop.pickDirectory({
+      title: 'Choose GGUF Models Folder for LowCon',
+    });
+    if (picked) {
+      onUpdateSettings({
+        localGguf: { ...localGgufCfg, modelsDir: picked },
+      });
+      if (onScanLocalGgufFolder) {
+        await onScanLocalGgufFolder(picked);
+      }
     }
   };
 
@@ -1436,50 +1469,206 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </div>
                           </SettingRow>
 
-                          <SettingRow
-                            htmlFor="lm-endpoint-input"
-                            title={`${activeProviderMeta.name} Endpoint`}
-                            description={
-                              <>
-                                Loopback URL · Status:{' '}
-                                <span className="font-medium text-[var(--lc-ink)]">
-                                  {settings.connectionStatus}
-                                </span>
-                              </>
-                            }
-                          >
-                            <div className="flex flex-wrap gap-2">
-                              <input
-                                id="lm-endpoint-input"
-                                type="text"
-                                value={settings.lmStudioEndpoint}
-                                onChange={(e) => {
-                                  const nextVal = e.target.value;
-                                  onUpdateSettings({
-                                    lmStudioEndpoint: nextVal,
-                                    providerEndpoints: {
-                                      ...(settings.providerEndpoints ?? {}),
-                                      [settings.activeBackendType]: nextVal,
-                                    },
-                                  });
-                                }}
-                                className={`${INPUT_CLASS} min-w-[240px] flex-1 font-mono`}
-                              />
-                              <button
-                                type="button"
-                                disabled={isTestingConnection}
-                                onClick={() => void onTestLmStudioConnection()}
-                                className={SECONDARY_BTN_CLASS}
+                          {settings.activeBackendType === 'lowcon_local' ? (
+                            <>
+                              <SettingRow
+                                htmlFor="lowcon-gguf-dir-input"
+                                title="GGUF Models Folder"
+                                description={
+                                  <>
+                                    Recursive <code className="font-mono text-[11px]">.gguf</code>{' '}
+                                    &amp; <code className="font-mono text-[11px]">mmproj</code>{' '}
+                                    discovery · Status:{' '}
+                                    <span className="font-medium text-[var(--lc-ink)]">
+                                      {settings.connectionStatus}
+                                    </span>
+                                  </>
+                                }
                               >
-                                <RefreshCw
-                                  className={`h-3.5 w-3.5 ${isTestingConnection ? 'animate-spin' : ''}`}
+                                <div className="flex flex-wrap gap-2">
+                                  <input
+                                    id="lowcon-gguf-dir-input"
+                                    data-testid="settings-gguf-dir-input"
+                                    type="text"
+                                    value={localGgufCfg.modelsDir}
+                                    onChange={(e) =>
+                                      onUpdateSettings({
+                                        localGguf: { ...localGgufCfg, modelsDir: e.target.value },
+                                      })
+                                    }
+                                    placeholder="C:\Models\GGUF or /path/to/models"
+                                    className={`${INPUT_CLASS} min-w-[240px] flex-1 font-mono`}
+                                  />
+                                  {hasDesktopPicker && (
+                                    <button
+                                      type="button"
+                                      data-testid="settings-gguf-browse-btn"
+                                      onClick={() => void handleBrowseGgufFolder()}
+                                      className={SECONDARY_BTN_CLASS}
+                                    >
+                                      <FolderOpen className="h-3.5 w-3.5" />
+                                      <span>Browse...</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    data-testid="settings-gguf-scan-btn"
+                                    disabled={isScanningGguf || !localGgufCfg.modelsDir.trim()}
+                                    onClick={() =>
+                                      void (onScanLocalGgufFolder
+                                        ? onScanLocalGgufFolder(localGgufCfg.modelsDir)
+                                        : onTestLmStudioConnection())
+                                    }
+                                    className={SECONDARY_BTN_CLASS}
+                                  >
+                                    <RefreshCw
+                                      className={`h-3.5 w-3.5 ${isScanningGguf ? 'animate-spin' : ''}`}
+                                    />
+                                    <span>{isScanningGguf ? 'Scanning...' : 'Scan Folder'}</span>
+                                  </button>
+                                </div>
+                                {ggufScanNotice && (
+                                  <p
+                                    role={ggufScanNotice.kind === 'err' ? 'alert' : 'status'}
+                                    className={`mt-2 text-[12px] ${
+                                      ggufScanNotice.kind === 'ok'
+                                        ? 'text-[var(--lc-success)]'
+                                        : 'text-[var(--lc-danger)]'
+                                    }`}
+                                  >
+                                    {ggufScanNotice.text}
+                                  </p>
+                                )}
+                              </SettingRow>
+
+                              <SettingRow
+                                htmlFor="lowcon-llama-server-path"
+                                title="llama-server Runtime"
+                                description={
+                                  <span data-testid="settings-gguf-runtime-status">
+                                    {ggufRuntimeStatus?.runtimeFound
+                                      ? `Detected ${ggufRuntimeStatus.selectedRuntime?.backendVariant ?? 'Native'} (${ggufRuntimeStatus.selectedRuntime?.binaryPath ?? ''})`
+                                      : 'Not found — point to llama-server.exe or install into %APPDATA%\\lowcon\\runtimes\\llama-cpp\\'}
+                                  </span>
+                                }
+                                control={
+                                  <span
+                                    className={`rounded-[5px] px-2 py-0.5 text-[11px] font-semibold ${
+                                      ggufRuntimeStatus?.runtimeFound
+                                        ? 'bg-[var(--lc-success)]/12 text-[var(--lc-success)]'
+                                        : 'bg-[var(--lc-warn)]/12 text-[var(--lc-warn)]'
+                                    }`}
+                                  >
+                                    {ggufRuntimeStatus?.runtimeFound
+                                      ? ggufRuntimeStatus.selectedRuntime?.backendVariant ?? 'Ready'
+                                      : 'Not found'}
+                                  </span>
+                                }
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <input
+                                    id="lowcon-llama-server-path"
+                                    type="text"
+                                    value={localGgufCfg.llamaServerPath ?? ''}
+                                    onChange={(e) =>
+                                      onUpdateSettings({
+                                        localGguf: {
+                                          ...localGgufCfg,
+                                          llamaServerPath: e.target.value,
+                                        },
+                                      })
+                                    }
+                                    placeholder="Optional custom llama-server(.exe) path"
+                                    className={`${INPUT_CLASS} min-w-[240px] flex-1 font-mono`}
+                                  />
+                                  {onRefreshGgufRuntime && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void onRefreshGgufRuntime(localGgufCfg.llamaServerPath)
+                                      }
+                                      className={SECONDARY_BTN_CLASS}
+                                    >
+                                      <RefreshCw className="h-3.5 w-3.5" />
+                                      <span>Check Binary</span>
+                                    </button>
+                                  )}
+                                  <label
+                                    htmlFor="lowcon-gpu-layers"
+                                    className="text-[12px] text-[var(--lc-mute)]"
+                                  >
+                                    GPU Layers:
+                                  </label>
+                                  <input
+                                    id="lowcon-gpu-layers"
+                                    type="number"
+                                    min={0}
+                                    max={999}
+                                    value={localGgufCfg.gpuLayers ?? ''}
+                                    onChange={(e) => {
+                                      const raw = e.target.value.trim();
+                                      onUpdateSettings({
+                                        localGguf: {
+                                          ...localGgufCfg,
+                                          gpuLayers:
+                                            raw === ''
+                                              ? undefined
+                                              : Math.max(0, Math.min(999, Math.floor(Number(raw) || 0))),
+                                        },
+                                      });
+                                    }}
+                                    placeholder="Auto"
+                                    className={`${INPUT_CLASS} w-[92px] tabular-nums`}
+                                  />
+                                </div>
+                              </SettingRow>
+                            </>
+                          ) : (
+                            <SettingRow
+                              htmlFor="lm-endpoint-input"
+                              title={`${activeProviderMeta.name} Endpoint`}
+                              description={
+                                <>
+                                  Loopback URL · Status:{' '}
+                                  <span className="font-medium text-[var(--lc-ink)]">
+                                    {settings.connectionStatus}
+                                  </span>
+                                </>
+                              }
+                            >
+                              <div className="flex flex-wrap gap-2">
+                                <input
+                                  id="lm-endpoint-input"
+                                  type="text"
+                                  value={settings.lmStudioEndpoint}
+                                  onChange={(e) => {
+                                    const nextVal = e.target.value;
+                                    onUpdateSettings({
+                                      lmStudioEndpoint: nextVal,
+                                      providerEndpoints: {
+                                        ...(settings.providerEndpoints ?? {}),
+                                        [settings.activeBackendType]: nextVal,
+                                      },
+                                    });
+                                  }}
+                                  className={`${INPUT_CLASS} min-w-[240px] flex-1 font-mono`}
                                 />
-                                <span>
-                                  {isTestingConnection ? 'Testing...' : 'Test & Fetch Models'}
-                                </span>
-                              </button>
-                            </div>
-                          </SettingRow>
+                                <button
+                                  type="button"
+                                  disabled={isTestingConnection}
+                                  onClick={() => void onTestLmStudioConnection()}
+                                  className={SECONDARY_BTN_CLASS}
+                                >
+                                  <RefreshCw
+                                    className={`h-3.5 w-3.5 ${isTestingConnection ? 'animate-spin' : ''}`}
+                                  />
+                                  <span>
+                                    {isTestingConnection ? 'Testing...' : 'Test & Fetch Models'}
+                                  </span>
+                                </button>
+                              </div>
+                            </SettingRow>
+                          )}
 
                           {visibleLmModels.length > 0 && (
                             <>

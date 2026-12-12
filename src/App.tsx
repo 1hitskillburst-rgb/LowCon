@@ -75,10 +75,16 @@ import {
   THINKING_GUARD_RATIO,
 } from './core/continuation';
 import {
+  fetchLocalGgufRuntime,
   fetchLocalLmStudioModels,
   InferenceController,
+  loadLocalGgufModel,
+  scanLocalGgufFolder,
   stripFallbackToolCallMarkup,
+  unloadLocalGgufModel,
   unloadLocalLmModels,
+  type DiscoveredGgufModel,
+  type LocalGgufRuntimeStatus,
   type StreamStopReason,
 } from './core/inference';
 import {
@@ -96,6 +102,7 @@ import {
 } from './core/localProviders';
 import {
   filterVisibleLmModels,
+  formatCleanModelName,
   resolveModelDisplayName,
   resolveModelOrigin,
   sortAndPinLmModels,
@@ -853,6 +860,15 @@ export const App: React.FC = () => {
   const activeRunCheckAbortRef = useRef<AbortController | null>(null);
   const [liveTokensPerSecond, setLiveTokensPerSecond] = useState<number | null>(null);
   const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [ggufRuntimeStatus, setGgufRuntimeStatus] = useState<LocalGgufRuntimeStatus | null>(null);
+  const [isScanningGguf, setIsScanningGguf] = useState(false);
+  const [ggufScanNotice, setGgufScanNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
+    null,
+  );
+  const [availableMmprojFiles, setAvailableMmprojFiles] = useState<
+    Array<{ path: string; relativePath: string; filename: string; sizeBytes: number }>
+  >([]);
+  const bootedGgufScanRef = useRef(false);
   const [diagnosticEntries, setDiagnosticEntries] = useState<DiagnosticEntry[]>(() =>
     logger.getEntries(),
   );
@@ -958,8 +974,15 @@ export const App: React.FC = () => {
         settings.selectedLmModel,
         ...settings.connectedLmModels,
       ].filter((m) => typeof m === 'string' && m.trim().length > 0);
-      if (candidateModels.length > 0 || settings.lmStudioEndpoint.trim()) {
-        void unloadLocalLmModels(settings.lmStudioEndpoint, candidateModels, { beacon: true });
+      if (
+        candidateModels.length > 0 ||
+        settings.lmStudioEndpoint.trim() ||
+        settings.activeBackendType === 'lowcon_local'
+      ) {
+        void unloadLocalLmModels(settings.lmStudioEndpoint, candidateModels, {
+          beacon: true,
+          backendType: settings.activeBackendType,
+        });
       }
     };
 
@@ -1284,11 +1307,16 @@ export const App: React.FC = () => {
         settings.selectedLmModel,
         ...settings.connectedLmModels,
       ].filter((m) => typeof m === 'string' && m.trim().length > 0);
-      if (!candidateModels.length && !settings.lmStudioEndpoint.trim()) {
+      if (
+        !candidateModels.length &&
+        !settings.lmStudioEndpoint.trim() &&
+        settings.activeBackendType !== 'lowcon_local'
+      ) {
         return null;
       }
       const unloadPromise = unloadLocalLmModels(settings.lmStudioEndpoint, candidateModels, {
         logger,
+        backendType: settings.activeBackendType,
       }).finally(() => {
         if (pendingUnloadRef.current === unloadPromise) {
           pendingUnloadRef.current = null;
@@ -1300,8 +1328,208 @@ export const App: React.FC = () => {
     [logger],
   );
 
+  const refreshGgufRuntime = useCallback(async (customPath?: string) => {
+    const pathToUse =
+      customPath !== undefined
+        ? customPath
+        : workspaceRef.current.settings.localGguf?.llamaServerPath;
+    const res = await fetchLocalGgufRuntime(pathToUse);
+    if (res.ok) {
+      setGgufRuntimeStatus(res.status);
+    }
+  }, []);
+
+  const applyDiscoveredGgufModels = useCallback(
+    (
+      discovered: DiscoveredGgufModel[],
+      runtimeEndpoint: string,
+      folderPath: string,
+      excludedCount = 0,
+    ) => {
+      const endpointToUse = runtimeEndpoint || 'http://127.0.0.1:41740/v1';
+      setWorkspace((prev) => {
+        const existingByPath = new Map<string, ModelProfile>();
+        for (const m of prev.models) {
+          if (m.backendType === 'lowcon_local' && m.localFilePath) {
+            existingByPath.set(m.localFilePath, m);
+          }
+        }
+        const nonLowconModels = prev.models.filter((m) => m.backendType !== 'lowcon_local');
+        const nextLowconModels: ModelProfile[] = discovered.map((item) => {
+          const existing = existingByPath.get(item.modelPath);
+          const cleanLabel = formatCleanModelName(item.name) || item.name;
+          const displayName =
+            item.quantization && item.quantization !== 'Unknown'
+              ? `${cleanLabel} (${item.quantization})`
+              : cleanLabel;
+          return {
+            id: existing?.id ?? `lowcon_gguf_${item.id}`,
+            name: existing?.name ?? displayName,
+            filePath: endpointToUse,
+            localFilePath: item.modelPath,
+            mmprojPath: existing?.mmprojPath ?? item.mmprojPath,
+            backendType: 'lowcon_local',
+            architecture: item.architecture,
+            quantization: item.quantization,
+            contextLimit: item.contextLength,
+            ...(existing?.contextOverride ? { contextOverride: existing.contextOverride } : {}),
+            chatTemplate: existing?.chatTemplate ?? item.inferredTemplateType,
+            fileSizeBytes: item.fileSizeBytes,
+            tensorCount: item.tensorCount,
+          };
+        });
+
+        const nextModels = [...nonLowconModels, ...nextLowconModels];
+        const discoveredIds = discovered.map((d) => d.id);
+        const isLowconActive = prev.settings.activeBackendType === 'lowcon_local';
+        const prevSelected = prev.settings.selectedLmModel;
+        const nextSelected = discoveredIds.includes(prevSelected)
+          ? prevSelected
+          : (discoveredIds[0] ?? '');
+        const matchingSelectedProfile = nextLowconModels.find(
+          (m) => m.id === `lowcon_gguf_${nextSelected}`,
+        );
+        const nextActiveModelId = isLowconActive
+          ? (matchingSelectedProfile?.id ?? prev.activeModelId)
+          : prev.activeModelId;
+
+        return {
+          ...prev,
+          models: nextModels,
+          activeModelId: nextActiveModelId,
+          settings: {
+            ...prev.settings,
+            localGguf: {
+              ...(prev.settings.localGguf ?? { modelsDir: '' }),
+              modelsDir: folderPath,
+            },
+            ...(isLowconActive
+              ? {
+                  lmStudioEndpoint: endpointToUse,
+                  providerEndpoints: {
+                    ...(prev.settings.providerEndpoints ?? {}),
+                    lowcon_local: endpointToUse,
+                  },
+                  connectedLmModels: discoveredIds,
+                  selectedLmModel: nextSelected,
+                  connectionStatus:
+                    discovered.length > 0
+                      ? `LowCon Runner ready (${discovered.length} GGUF${discovered.length === 1 ? '' : 's'}${excludedCount > 0 ? `, ${excludedCount} non-chat skipped` : ''})`
+                      : 'Folder scanned — no chat GGUF files found.',
+                }
+              : {}),
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleScanLocalGgufFolder = useCallback(
+    async (overrideFolderPath?: string) => {
+      const targetDir = (
+        overrideFolderPath ??
+        workspaceRef.current.settings.localGguf?.modelsDir ??
+        ''
+      ).trim();
+      if (!targetDir) {
+        setGgufScanNotice({ kind: 'err', text: 'Enter or browse to a GGUF models folder first.' });
+        return;
+      }
+      setIsScanningGguf(true);
+      setGgufScanNotice(null);
+      const [scanRes, rtRes] = await Promise.all([
+        scanLocalGgufFolder(targetDir),
+        fetchLocalGgufRuntime(workspaceRef.current.settings.localGguf?.llamaServerPath),
+      ]);
+      setIsScanningGguf(false);
+      if (rtRes.ok) {
+        setGgufRuntimeStatus(rtRes.status);
+      }
+      if (!scanRes.ok) {
+        setGgufScanNotice({ kind: 'err', text: scanRes.error });
+        setWorkspace((prev) =>
+          prev.settings.activeBackendType === 'lowcon_local'
+            ? {
+                ...prev,
+                settings: {
+                  ...prev.settings,
+                  connectionStatus: `LowCon Runner scan error: ${scanRes.error}`,
+                },
+              }
+            : prev,
+        );
+        return;
+      }
+
+      setAvailableMmprojFiles(scanRes.mmprojFiles);
+      const runtimeEndpoint =
+        (rtRes.ok && rtRes.status.endpoint) ||
+        workspaceRef.current.settings.providerEndpoints?.lowcon_local ||
+        'http://127.0.0.1:41740/v1';
+      applyDiscoveredGgufModels(
+        scanRes.models,
+        runtimeEndpoint,
+        scanRes.rootDir,
+        scanRes.excludedCount,
+      );
+      const visionCount = scanRes.models.filter((m) => m.visionSupported).length;
+      setGgufScanNotice({
+        kind: 'ok',
+        text: `Found ${scanRes.models.length} chat GGUF model(s)${visionCount > 0 ? ` (${visionCount} with paired mmproj vision)` : ''}${scanRes.excludedCount > 0 ? ` · ${scanRes.excludedCount} utility/embedding file(s) excluded` : ''}.`,
+      });
+    },
+    [applyDiscoveredGgufModels],
+  );
+
   const fetchModelsForProvider = useCallback(
     async (endpoint: string, targetBackend: BackendType) => {
+      if (targetBackend === 'lowcon_local') {
+        setIsTestingConnection(true);
+        setBannerError(null);
+        const modelsDir = workspaceRef.current.settings.localGguf?.modelsDir?.trim() ?? '';
+        const llamaServerPath = workspaceRef.current.settings.localGguf?.llamaServerPath;
+        const res = await fetchLocalLmStudioModels(endpoint, logger, {
+          backendType: 'lowcon_local',
+          modelsDir,
+          llamaServerPath,
+        });
+        setIsTestingConnection(false);
+        if (!res.ok) {
+          setWorkspace((prev) => {
+            if (prev.settings.activeBackendType !== 'lowcon_local') return prev;
+            return {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                connectionStatus: `LowCon Runner error: ${res.error}`,
+              },
+            };
+          });
+          return;
+        }
+        if (res.runtime) setGgufRuntimeStatus(res.runtime);
+        if (res.mmprojFiles) setAvailableMmprojFiles(res.mmprojFiles);
+        if (modelsDir && res.discoveredModels) {
+          applyDiscoveredGgufModels(res.discoveredModels, res.endpoint, modelsDir);
+        } else {
+          await refreshGgufRuntime(llamaServerPath);
+          setWorkspace((prev) => {
+            if (prev.settings.activeBackendType !== 'lowcon_local') return prev;
+            return {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                connectionStatus: modelsDir
+                  ? prev.settings.connectionStatus
+                  : 'LowCon Runner selected — choose a GGUF Models Folder in Models or Settings.',
+              },
+            };
+          });
+        }
+        return;
+      }
+
       setIsTestingConnection(true);
       setBannerError(null);
       const res = await fetchLocalLmStudioModels(endpoint, logger);
@@ -1363,8 +1591,36 @@ export const App: React.FC = () => {
         };
       });
     },
-    [logger],
+    [applyDiscoveredGgufModels, logger, refreshGgufRuntime],
   );
+
+  useEffect(() => {
+    if (vaultLocked) return;
+    if (
+      workspace.settings.activeBackendType === 'lowcon_local' ||
+      currentTab === 'models' ||
+      activeOverlay === 'settings'
+    ) {
+      void refreshGgufRuntime(workspace.settings.localGguf?.llamaServerPath);
+    }
+    if (
+      !bootedGgufScanRef.current &&
+      workspace.settings.activeBackendType === 'lowcon_local' &&
+      workspace.settings.localGguf?.modelsDir?.trim()
+    ) {
+      bootedGgufScanRef.current = true;
+      void handleScanLocalGgufFolder(workspace.settings.localGguf.modelsDir);
+    }
+  }, [
+    activeOverlay,
+    currentTab,
+    handleScanLocalGgufFolder,
+    refreshGgufRuntime,
+    vaultLocked,
+    workspace.settings.activeBackendType,
+    workspace.settings.localGguf?.llamaServerPath,
+    workspace.settings.localGguf?.modelsDir,
+  ]);
 
   const handleSelectActiveModel = useCallback(
     (modelId: string) => {
@@ -1410,7 +1666,13 @@ export const App: React.FC = () => {
                   selectedLmModel: '',
                   connectionStatus: `Switched to ${getLocalProviderMeta(nextModel.backendType).name} — checking connection...`,
                 }
-              : {}),
+              : nextModel.backendType === 'lowcon_local'
+                ? {
+                    selectedLmModel: nextModel.id.startsWith('lowcon_gguf_')
+                      ? nextModel.id.slice('lowcon_gguf_'.length)
+                      : nextModel.name,
+                  }
+                : {}),
           },
         };
       });
@@ -1431,6 +1693,55 @@ export const App: React.FC = () => {
         target,
         workspace.settings.contextLimitOverride,
       );
+      if (target.backendType === 'lowcon_local' && target.localFilePath) {
+        const selectedGgufId = target.id.startsWith('lowcon_gguf_')
+          ? target.id.slice('lowcon_gguf_'.length)
+          : target.name;
+        setWorkerStatus({ state: 'loading', modelId: target.id, modelName: target.name });
+        void loadLocalGgufModel({
+          modelPath: target.localFilePath,
+          mmprojPath: target.mmprojPath,
+          modelId: selectedGgufId,
+          contextLength: effectiveCtx,
+          gpuLayers: workspace.settings.localGguf?.gpuLayers,
+          llamaServerPath: workspace.settings.localGguf?.llamaServerPath,
+        }).then(async (loadRes) => {
+          await refreshGgufRuntime(workspaceRef.current.settings.localGguf?.llamaServerPath);
+          if (!loadRes.ok) {
+            setBannerError(loadRes.error);
+            setWorkerStatus({ state: 'error', message: loadRes.error });
+            return;
+          }
+          const updatedTarget: ModelProfile = {
+            ...target,
+            filePath: loadRes.endpoint,
+            contextOverride: effectiveCtx,
+          };
+          setWorkspace((prev) => ({
+            ...prev,
+            activeModelId: target.id,
+            models: prev.models.map((m) =>
+              m.id === target.id ? { ...m, filePath: loadRes.endpoint } : m,
+            ),
+            settings: {
+              ...prev.settings,
+              activeBackendType: 'lowcon_local',
+              lmStudioEndpoint: loadRes.endpoint,
+              providerEndpoints: {
+                ...(prev.settings.providerEndpoints ?? {}),
+                lowcon_local: loadRes.endpoint,
+              },
+              selectedLmModel: selectedGgufId,
+              connectionStatus: `LowCon Runner active (${loadRes.backendVariant} · :${loadRes.port})`,
+            },
+          }));
+          const res = controllerRef.current?.loadModel(updatedTarget);
+          if (res && !res.ok) {
+            setBannerError(res.error);
+          }
+        });
+        return;
+      }
       const res = controllerRef.current.loadModel({
         ...target,
         contextOverride: effectiveCtx,
@@ -1439,15 +1750,24 @@ export const App: React.FC = () => {
         setBannerError(res.error);
       }
     },
-    [workspace.models, workspace.settings.contextLimitOverride],
+    [
+      refreshGgufRuntime,
+      workspace.models,
+      workspace.settings.contextLimitOverride,
+      workspace.settings.localGguf?.gpuLayers,
+      workspace.settings.localGguf?.llamaServerPath,
+    ],
   );
 
   const handleUnloadModel = useCallback(() => {
     manuallyUnloadedRef.current = true;
     controllerRef.current?.unloadModel();
     setGeneratingSessionId(null);
+    if (workspaceRef.current.settings.activeBackendType === 'lowcon_local') {
+      void unloadLocalGgufModel().then(() => refreshGgufRuntime());
+    }
     triggerLmStudioUnloadAll(workspaceRef.current.settings);
-  }, [triggerLmStudioUnloadAll]);
+  }, [refreshGgufRuntime, triggerLmStudioUnloadAll]);
 
   const handleSwitchBackend = useCallback(
     (backend: BackendType) => {
@@ -2502,6 +2822,11 @@ export const App: React.FC = () => {
                 : stopSequencesForTemplate(currentModel.chatTemplate),
             lmStudioEndpoint: workspaceRef.current.settings.lmStudioEndpoint,
             selectedLmModel: workspaceRef.current.settings.selectedLmModel,
+            backendType: currentModel.backendType,
+            localFilePath: currentModel.localFilePath,
+            mmprojPath: currentModel.mmprojPath,
+            gpuLayers: workspaceRef.current.settings.localGguf?.gpuLayers,
+            llamaServerPath: workspaceRef.current.settings.localGguf?.llamaServerPath,
             reasoningEffort:
               stepOptions?.reasoningEffortOverride ??
               (workspaceRef.current.settings.promptEffortEnabled
@@ -7667,10 +7992,28 @@ export const App: React.FC = () => {
       }
       const targetBackend = prevSettings.activeBackendType;
       const matchingProfile =
+        (targetBackend === 'lowcon_local'
+          ? currentWorkspace.models.find(
+              (m) =>
+                m.backendType === 'lowcon_local' &&
+                (m.id === `lowcon_gguf_${modelName}` ||
+                  m.localFilePath === modelName ||
+                  m.id === modelName),
+            )
+          : undefined) ??
         currentWorkspace.models.find((m) => m.backendType === targetBackend) ??
         currentWorkspace.models[0];
       setWorkspace((prev) => {
         const nextProfile =
+          (prev.settings.activeBackendType === 'lowcon_local'
+            ? prev.models.find(
+                (m) =>
+                  m.backendType === 'lowcon_local' &&
+                  (m.id === `lowcon_gguf_${modelName}` ||
+                    m.localFilePath === modelName ||
+                    m.id === modelName),
+              )
+            : undefined) ??
           prev.models.find((m) => m.backendType === prev.settings.activeBackendType) ??
           prev.models[0];
         const nextActiveModelId = nextProfile ? nextProfile.id : prev.activeModelId;
@@ -8527,6 +8870,25 @@ export const App: React.FC = () => {
               workerStatus={workerStatus}
               globalContextOverride={workspace.settings.contextLimitOverride}
               lmStudioEndpoint={workspace.settings.lmStudioEndpoint}
+              activeBackendType={workspace.settings.activeBackendType}
+              localGgufSettings={workspace.settings.localGguf}
+              onUpdateLocalGgufSettings={(patch) => {
+                setWorkspace((prev) => ({
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    localGguf: {
+                      ...(prev.settings.localGguf ?? { modelsDir: '' }),
+                      ...patch,
+                    },
+                  },
+                }));
+              }}
+              onScanLocalGgufFolder={handleScanLocalGgufFolder}
+              ggufRuntimeStatus={ggufRuntimeStatus}
+              isScanningGguf={isScanningGguf}
+              ggufScanNotice={ggufScanNotice}
+              availableMmprojFiles={availableMmprojFiles}
               leftSidebarOpen={effectiveLeftOpen}
               onToggleLeftSidebar={handleToggleLeftSidebar}
               onSelectActiveModel={handleSelectActiveModel}
@@ -8655,6 +9017,11 @@ export const App: React.FC = () => {
           onSwitchBackend={handleSwitchBackend}
           onTestLmStudioConnection={handleTestLmStudioConnection}
           onSelectLmModel={handleSelectLmModel}
+          ggufRuntimeStatus={ggufRuntimeStatus}
+          isScanningGguf={isScanningGguf}
+          ggufScanNotice={ggufScanNotice}
+          onScanLocalGgufFolder={handleScanLocalGgufFolder}
+          onRefreshGgufRuntime={refreshGgufRuntime}
           vaultModeActive={vaultModeActive}
           onLockVault={handleLockVault}
           onLockActiveVaultNow={() => void handleLockActiveVaultNow()}

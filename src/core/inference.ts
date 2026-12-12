@@ -44,6 +44,8 @@ import {
   parseToolArgumentsJson,
 } from './tools';
 import type {
+  BackendType,
+  ChatTemplateType,
   EffortLevel,
   ModelProfile,
   StructuredChatMessage,
@@ -51,6 +53,52 @@ import type {
   ToolDefinition,
   WorkerStatus,
 } from './types';
+
+export interface DiscoveredGgufModel {
+  id: string;
+  name: string;
+  filename: string;
+  relativePath: string;
+  modelPath: string;
+  mmprojPath?: string;
+  visionSupported: boolean;
+  architecture: string;
+  quantization: string;
+  contextLength: number;
+  fileSizeBytes: number;
+  tensorCount?: number;
+  chatTemplate?: string;
+  inferredTemplateType: ChatTemplateType;
+  shardCount: number;
+}
+
+export interface LocalGgufRuntimeStatus {
+  ok?: boolean;
+  runtimeFound: boolean;
+  selectedRuntime: {
+    binaryPath: string;
+    source: string;
+    backendVariant: string;
+    envPathDirs: string[];
+  } | null;
+  candidates: Array<{
+    binaryPath: string;
+    source: string;
+    backendVariant: string;
+  }>;
+  status: 'stopped' | 'starting' | 'ready' | 'error';
+  pid: number | null;
+  port: number | null;
+  endpoint: string;
+  modelPath: string;
+  mmprojPath?: string;
+  modelId: string;
+  ctxSize: number;
+  gpuLayers: number | string;
+  backendVariant: string;
+  lastError?: string;
+  logs: string[];
+}
 
 export interface GenerationParams {
   exactRenderedPrompt: string;
@@ -62,6 +110,11 @@ export interface GenerationParams {
   stopSequences: string[];
   lmStudioEndpoint?: string;
   selectedLmModel?: string;
+  backendType?: BackendType;
+  localFilePath?: string;
+  mmprojPath?: string;
+  gpuLayers?: number;
+  llamaServerPath?: string;
   reasoningEffort?: EffortLevel;
   tools?: ToolDefinition[];
   toolChoice?: 'auto' | 'none' | 'required';
@@ -2219,28 +2272,195 @@ console.log(greetLocal('LowCon'));
   });
 }
 
+export async function fetchLocalGgufRuntime(
+  customPath?: string,
+): Promise<{ ok: true; status: LocalGgufRuntimeStatus } | { ok: false; error: string }> {
+  try {
+    const query = customPath?.trim()
+      ? `?customPath=${encodeURIComponent(customPath.trim())}`
+      : '';
+    const resp = await fetch(`/api/local-gguf/runtime${query}`, { method: 'GET' });
+    const data = (await resp.json().catch(() => null)) as
+      | (LocalGgufRuntimeStatus & { error?: string })
+      | null;
+    if (!resp.ok || !data) {
+      return { ok: false, error: data?.error ?? `HTTP ${resp.status}` };
+    }
+    return { ok: true, status: data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function scanLocalGgufFolder(
+  folderPath: string,
+): Promise<
+  | {
+      ok: true;
+      rootDir: string;
+      models: DiscoveredGgufModel[];
+      mmprojFiles: Array<{ path: string; relativePath: string; filename: string; sizeBytes: number }>;
+      excludedCount: number;
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const resp = await fetch('/api/local-gguf/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folderPath }),
+    });
+    const data = (await resp.json().catch(() => null)) as {
+      ok?: boolean;
+      rootDir?: string;
+      models?: DiscoveredGgufModel[];
+      mmprojFiles?: Array<{ path: string; relativePath: string; filename: string; sizeBytes: number }>;
+      excludedCount?: number;
+      error?: string;
+    } | null;
+    if (!resp.ok || !data?.ok) {
+      return { ok: false, error: data?.error ?? `HTTP ${resp.status}` };
+    }
+    return {
+      ok: true,
+      rootDir: data.rootDir ?? folderPath,
+      models: Array.isArray(data.models) ? data.models : [],
+      mmprojFiles: Array.isArray(data.mmprojFiles) ? data.mmprojFiles : [],
+      excludedCount: typeof data.excludedCount === 'number' ? data.excludedCount : 0,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function loadLocalGgufModel(params: {
+  modelPath: string;
+  mmprojPath?: string;
+  modelId?: string;
+  contextLength?: number;
+  gpuLayers?: number;
+  llamaServerPath?: string;
+  forceReload?: boolean;
+}): Promise<
+  | {
+      ok: true;
+      endpoint: string;
+      port: number;
+      pid: number | null;
+      ctxSize: number;
+      modelId: string;
+      backendVariant: string;
+      reloaded?: boolean;
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const resp = await fetch('/api/local-gguf/load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = (await resp.json().catch(() => null)) as {
+      ok?: boolean;
+      endpoint?: string;
+      port?: number;
+      pid?: number | null;
+      ctxSize?: number;
+      modelId?: string;
+      backendVariant?: string;
+      reloaded?: boolean;
+      error?: string;
+    } | null;
+    if (!resp.ok || !data?.ok || !data.endpoint) {
+      return { ok: false, error: data?.error ?? `HTTP ${resp.status}` };
+    }
+    return {
+      ok: true,
+      endpoint: data.endpoint,
+      port: data.port ?? 0,
+      pid: data.pid ?? null,
+      ctxSize: data.ctxSize ?? params.contextLength ?? 8192,
+      modelId: data.modelId ?? params.modelId ?? params.modelPath,
+      backendVariant: data.backendVariant ?? 'Native',
+      reloaded: data.reloaded,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function unloadLocalGgufModel(): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const resp = await fetch('/api/local-gguf/unload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = (await resp.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+    if (!resp.ok) {
+      return { ok: false, error: data?.error ?? `HTTP ${resp.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /**
  * Async non-blocking model fetch against a local OpenAI-compatible server via the loopback proxy.
  */
 export async function fetchLocalLmStudioModels(
   rawEndpoint: string,
   logger: DiagnosticLogger,
-): Promise<{ ok: true; endpoint: string; models: string[] } | { ok: false; error: string }> {
-  const normalized = normalizeApiEndpoint(rawEndpoint);
-  if (!isLocalEndpoint(normalized)) {
+  options: {
+    backendType?: BackendType;
+    modelsDir?: string;
+    llamaServerPath?: string;
+  } = {},
+): Promise<
+  | {
+      ok: true;
+      endpoint: string;
+      models: string[];
+      discoveredModels?: DiscoveredGgufModel[];
+      mmprojFiles?: Array<{ path: string; relativePath: string; filename: string; sizeBytes: number }>;
+      runtime?: LocalGgufRuntimeStatus;
+    }
+  | { ok: false; error: string }
+> {
+  const isLowconLocal = options.backendType === 'lowcon_local';
+  const normalized = rawEndpoint.trim() ? normalizeApiEndpoint(rawEndpoint) : 'http://127.0.0.1:41740/v1';
+  if (!isLowconLocal && !isLocalEndpoint(normalized)) {
     const err = `LowCon privacy boundary: Remote endpoint '${normalized}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`;
     logger.warn('inference', err);
     return { ok: false, error: err };
   }
 
-  logger.info('inference', `Testing local server connection at ${normalized}`);
+  logger.info(
+    'inference',
+    isLowconLocal
+      ? `Scanning local GGUF folder (${options.modelsDir || 'unconfigured'})`
+      : `Testing local server connection at ${normalized}`,
+  );
   try {
     const resp = await fetch('/api/local-llm/models', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ endpoint: normalized }),
+      body: JSON.stringify({
+        endpoint: normalized,
+        ...(options.backendType ? { backendType: options.backendType } : {}),
+        ...(options.modelsDir !== undefined ? { modelsDir: options.modelsDir } : {}),
+        ...(options.llamaServerPath ? { llamaServerPath: options.llamaServerPath } : {}),
+      }),
     });
-    const data = (await resp.json()) as { endpoint?: string; models?: string[]; error?: string };
+    const data = (await resp.json()) as {
+      endpoint?: string;
+      models?: string[];
+      discoveredModels?: DiscoveredGgufModel[];
+      mmprojFiles?: Array<{ path: string; relativePath: string; filename: string; sizeBytes: number }>;
+      runtime?: LocalGgufRuntimeStatus;
+      error?: string;
+    };
     if (!resp.ok) {
       const msg = data.error ?? `HTTP ${resp.status} while querying ${normalized}/models`;
       logger.error('inference', `Model fetch failed: ${msg}`);
@@ -2249,7 +2469,14 @@ export async function fetchLocalLmStudioModels(
     const rawModels = Array.isArray(data.models) ? data.models : [];
     const models = filterVisibleLmModels(rawModels);
     logger.info('inference', `Connected to ${normalized}: found ${models.length} model(s)`);
-    return { ok: true, endpoint: data.endpoint ?? normalized, models };
+    return {
+      ok: true,
+      endpoint: data.endpoint ?? normalized,
+      models,
+      ...(data.discoveredModels ? { discoveredModels: data.discoveredModels } : {}),
+      ...(data.mmprojFiles ? { mmprojFiles: data.mmprojFiles } : {}),
+      ...(data.runtime ? { runtime: data.runtime } : {}),
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.error('inference', `Network error contacting local proxy: ${msg}`);
@@ -2264,10 +2491,10 @@ export async function fetchLocalLmStudioModels(
 export async function unloadLocalLmModels(
   rawEndpoint: string,
   models: string[],
-  options: { beacon?: boolean; logger?: DiagnosticLogger } = {},
+  options: { beacon?: boolean; logger?: DiagnosticLogger; backendType?: BackendType } = {},
 ): Promise<{ ok: boolean; unloaded?: string[]; error?: string }> {
-  const normalized = normalizeApiEndpoint(rawEndpoint);
-  if (!isLocalEndpoint(normalized)) {
+  const normalized = rawEndpoint.trim() ? normalizeApiEndpoint(rawEndpoint) : '';
+  if (normalized && !isLocalEndpoint(normalized)) {
     const err = `LowCon privacy boundary: Remote endpoint '${normalized}' rejected for unload.`;
     options.logger?.warn('inference', err);
     return { ok: false, error: err };
@@ -2276,6 +2503,7 @@ export async function unloadLocalLmModels(
   const payload = JSON.stringify({
     endpoint: normalized,
     models: models.filter((m) => typeof m === 'string' && m.trim().length > 0),
+    ...(options.backendType ? { backendType: options.backendType } : {}),
   });
 
   if (options.beacon) {
@@ -2374,7 +2602,8 @@ export class InferenceController {
     this.cancelGeneration();
     this.setStatus({ state: 'loading', modelId: profile.id, modelName: profile.name });
 
-    if (!isInProcessTestProfile(profile) && !isLocalEndpoint(profile.filePath)) {
+    const isLowconManaged = profile.backendType === 'lowcon_local';
+    if (!isInProcessTestProfile(profile) && !isLowconManaged && !isLocalEndpoint(profile.filePath)) {
       const msg = `Privacy boundary rejected non-loopback endpoint '${profile.filePath}'.`;
       this.loadedModel = null;
       this.setStatus({ state: 'error', message: msg });
@@ -2587,12 +2816,17 @@ export class InferenceController {
     callbacks: StreamCallbacks,
     allowContextRetry = true,
   ): Promise<void> {
-    const endpoint = normalizeApiEndpoint(params.lmStudioEndpoint || activeModel.filePath);
-    if (!isLocalEndpoint(endpoint)) {
+    const backendType = params.backendType ?? activeModel.backendType;
+    const isLowconLocal = backendType === 'lowcon_local';
+    const rawEndpoint = params.lmStudioEndpoint || activeModel.filePath || 'http://127.0.0.1:41740/v1';
+    const endpoint = normalizeApiEndpoint(rawEndpoint);
+    if (!isLowconLocal && !isLocalEndpoint(endpoint)) {
       throw new Error(`LowCon privacy boundary rejected remote endpoint '${endpoint}'.`);
     }
 
     const modelName = params.selectedLmModel?.trim() || activeModel.name;
+    const localFilePath = params.localFilePath ?? activeModel.localFilePath;
+    const mmprojPath = params.mmprojPath ?? activeModel.mmprojPath;
     const targetContextLength =
       typeof params.contextLength === 'number' &&
       Number.isFinite(params.contextLength) &&
@@ -2601,7 +2835,7 @@ export class InferenceController {
         : undefined;
     this.logger.info(
       'inference',
-      `POST ${endpoint}/chat/completions model=${modelName} max_tokens=${params.maxTokens} messages=${params.structuredMessages.length}${targetContextLength ? ` target_ctx=${targetContextLength}` : ''}${params.reasoningEffort ? ` reasoning_effort=${params.reasoningEffort}` : ''}`,
+      `POST ${endpoint}/chat/completions backend=${backendType} model=${modelName} max_tokens=${params.maxTokens} messages=${params.structuredMessages.length}${targetContextLength ? ` target_ctx=${targetContextLength}` : ''}${params.reasoningEffort ? ` reasoning_effort=${params.reasoningEffort}` : ''}`,
     );
 
     const resp = await fetch('/api/local-llm/chat', {
@@ -2609,7 +2843,12 @@ export class InferenceController {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         endpoint,
+        backendType,
         model: modelName,
+        ...(localFilePath ? { localFilePath } : {}),
+        ...(mmprojPath ? { mmprojPath } : {}),
+        ...(typeof params.gpuLayers === 'number' ? { gpuLayers: params.gpuLayers } : {}),
+        ...(params.llamaServerPath ? { llamaServerPath: params.llamaServerPath } : {}),
         messages: toUpstreamOpenAiMessages(params.structuredMessages),
         temperature: params.temperature,
         top_p: params.topP,

@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createLocalLlmProxyRouter, unloadAllLocalModels } from './server/localLlmProxy.ts';
+import {
+  createLocalGgufRouter,
+  createLocalLlmProxyRouter,
+  unloadAllLocalModels,
+} from './server/localLlmProxy.ts';
 import { createProjectToolsRouter } from './server/projectToolsRouter.ts';
 
 const require = createRequire(import.meta.url);
@@ -138,6 +142,7 @@ export function createApiApp(): express.Express {
   );
 
   app.use('/api/local-llm', createLocalLlmProxyRouter());
+  app.use('/api/local-gguf', createLocalGgufRouter());
   app.use('/api/project', createProjectToolsRouter());
 
   app.use('/api', (_req, res) => {

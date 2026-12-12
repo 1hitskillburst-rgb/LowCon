@@ -6,6 +6,8 @@ const { execFile } = require('node:child_process');
 const projectTools = require('./projectTools.cjs');
 const mcpBridge = require('./mcpBridge.cjs');
 const lmStudioContext = require('./lmStudioContext.cjs');
+const ggufScanner = require('./ggufScanner.cjs');
+const localGgufRunner = require('./localGgufRunner.cjs');
 const workspaceSync = require('./workspaceSync.cjs');
 const systemMetrics = require('./systemMetrics.cjs');
 
@@ -15,7 +17,11 @@ const DEFAULT_DESKTOP_PORTS = [41735, 41736, 41737, 41738, 41739, 0];
 let lastTrackedEndpoint = '';
 
 function hasTrackedLocalUsage() {
-  return Boolean(lastTrackedEndpoint) || lastTrackedModels.size > 0;
+  return (
+    Boolean(lastTrackedEndpoint) ||
+    lastTrackedModels.size > 0 ||
+    Boolean(localGgufRunner.getRuntimeStatus().pid)
+  );
 }
 const lastTrackedModels = new Set();
 
@@ -104,11 +110,44 @@ function runLmsUnloadAll(timeoutMs = 2500) {
   });
 }
 
-async function unloadAllLocalModels(rawEndpoint, fallbackModels = []) {
+async function unloadAllLocalModels(rawEndpoint, fallbackModels = [], options = {}) {
+  const runnerSnapshot = localGgufRunner.getRuntimeStatus();
+  const normalizedCandidate =
+    typeof rawEndpoint === 'string' && rawEndpoint.trim() && isLocalLoopbackEndpoint(rawEndpoint)
+      ? normalizeLocalEndpoint(rawEndpoint)
+      : '';
+  const matchesManagedRunner =
+    options.backendType === 'lowcon_local' ||
+    Boolean(
+      runnerSnapshot.endpoint &&
+        normalizedCandidate &&
+        normalizedCandidate === runnerSnapshot.endpoint,
+    );
+
+  let stoppedManagedId = '';
+  if (runnerSnapshot.pid || matchesManagedRunner) {
+    stoppedManagedId = runnerSnapshot.modelId || runnerSnapshot.modelPath || '';
+    await localGgufRunner.stopRunner();
+  }
+
+  if (matchesManagedRunner) {
+    lastTrackedModels.clear();
+    return {
+      ok: true,
+      endpoint: runnerSnapshot.endpoint || normalizedCandidate || undefined,
+      unloaded: stoppedManagedId ? [stoppedManagedId] : [],
+      cliFallbackUsed: false,
+    };
+  }
+
   const candidate = (typeof rawEndpoint === 'string' ? rawEndpoint.trim() : '') || lastTrackedEndpoint;
   if (!candidate || !isLocalLoopbackEndpoint(candidate)) {
     const cliFallbackUsed = await runLmsUnloadAll();
-    return { ok: true, unloaded: [], cliFallbackUsed };
+    return {
+      ok: true,
+      unloaded: stoppedManagedId ? [stoppedManagedId] : [],
+      cliFallbackUsed,
+    };
   }
 
   const normalized = normalizeLocalEndpoint(candidate);
@@ -612,7 +651,49 @@ async function handleModelsProxy(req, res) {
 
   try {
     const body = await readJsonBody(req, 16 * 1024 * 1024);
+    const backendType = typeof body.backendType === 'string' ? body.backendType.trim() : '';
+    const runnerStatus = localGgufRunner.getRuntimeStatus(
+      typeof body.llamaServerPath === 'string' ? body.llamaServerPath.trim() : undefined,
+    );
     const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
+
+    if (backendType === 'lowcon_local') {
+      if (endpoint.trim() && !isLocalLoopbackEndpoint(endpoint)) {
+        sendJson(res, 403, {
+          error: `LowCon privacy boundary: Remote endpoint '${endpoint}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`,
+        });
+        return;
+      }
+      const modelsDir = typeof body.modelsDir === 'string' ? body.modelsDir.trim() : '';
+      if (modelsDir) {
+        const scan = ggufScanner.scanGgufFolder(modelsDir);
+        if (!scan.ok) {
+          sendJson(res, 400, { error: scan.error });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          endpoint: runnerStatus.endpoint || 'http://127.0.0.1:41740/v1',
+          models: scan.models.map((m) => m.id),
+          discoveredModels: scan.models,
+          mmprojFiles: scan.mmprojFiles,
+          excludedCount: scan.excludedCount,
+          runtime: runnerStatus,
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        endpoint: runnerStatus.endpoint || 'http://127.0.0.1:41740/v1',
+        models: runnerStatus.status === 'ready' && runnerStatus.modelId ? [runnerStatus.modelId] : [],
+        discoveredModels: [],
+        mmprojFiles: [],
+        excludedCount: 0,
+        runtime: runnerStatus,
+      });
+      return;
+    }
+
     if (!isLocalLoopbackEndpoint(endpoint)) {
       sendJson(res, 403, {
         error: `LowCon privacy boundary: Remote endpoint '${endpoint}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`,
@@ -690,8 +771,32 @@ async function handleChatProxy(req, res) {
 
   try {
     const body = await readJsonBody(req, 16 * 1024 * 1024);
+    const backendType = typeof body.backendType === 'string' ? body.backendType.trim() : '';
+    const localFilePath = typeof body.localFilePath === 'string' ? body.localFilePath.trim() : '';
+    const mmprojPath = typeof body.mmprojPath === 'string' ? body.mmprojPath.trim() : '';
+    const llamaServerPath =
+      typeof body.llamaServerPath === 'string' ? body.llamaServerPath.trim() : undefined;
+    const gpuLayers =
+      typeof body.gpuLayers === 'number' && Number.isFinite(body.gpuLayers)
+        ? body.gpuLayers
+        : undefined;
     const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
-    if (!isLocalLoopbackEndpoint(endpoint)) {
+    const runnerSnapshot = localGgufRunner.getRuntimeStatus(llamaServerPath);
+    const endpointMatchesRunner =
+      Boolean(runnerSnapshot.endpoint) &&
+      Boolean(endpoint.trim()) &&
+      isLocalLoopbackEndpoint(endpoint) &&
+      normalizeLocalEndpoint(endpoint) === runnerSnapshot.endpoint;
+    const isManagedLowconLocal =
+      backendType === 'lowcon_local' || Boolean(localFilePath) || endpointMatchesRunner;
+
+    if (!isManagedLowconLocal && !isLocalLoopbackEndpoint(endpoint)) {
+      sendJson(res, 403, {
+        error: `LowCon privacy boundary: Remote endpoint '${endpoint}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`,
+      });
+      return;
+    }
+    if (isManagedLowconLocal && endpoint.trim() && !isLocalLoopbackEndpoint(endpoint)) {
       sendJson(res, 403, {
         error: `LowCon privacy boundary: Remote endpoint '${endpoint}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`,
       });
@@ -710,8 +815,6 @@ async function handleChatProxy(req, res) {
     }
 
     const stream = body.stream !== false;
-    const base = normalizeLocalEndpoint(endpoint);
-    const origin = new URL(base).origin;
     const modelName = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'local-model';
     const targetContextLength =
       typeof body.target_context_length === 'number' &&
@@ -730,9 +833,33 @@ async function handleChatProxy(req, res) {
       tools,
     );
 
+    let base = isManagedLowconLocal ? runnerSnapshot.endpoint : normalizeLocalEndpoint(endpoint);
+    let origin = base ? new URL(base).origin : 'http://127.0.0.1';
     let effectiveModel = modelName;
     let loadedCpuKv = false;
-    if (targetContextLength !== undefined) {
+
+    if (isManagedLowconLocal) {
+      const targetModelPath = localFilePath || runnerSnapshot.modelPath;
+      const loadRes = await localGgufRunner.ensureModelLoaded({
+        modelPath: targetModelPath,
+        mmprojPath: mmprojPath || (localFilePath ? '' : runnerSnapshot.mmprojPath),
+        modelId: modelName,
+        targetContextLength: targetContextLength || 8192,
+        minRequiredContextLength,
+        gpuLayers,
+        llamaServerPath,
+        signal: controller.signal,
+      });
+      if (!loadRes.ok) {
+        sendJson(res, 502, {
+          error: loadRes.error || 'Failed to launch LowCon local llama-server runner.',
+        });
+        return;
+      }
+      base = loadRes.endpoint;
+      origin = new URL(base).origin;
+      effectiveModel = loadRes.modelId || modelName;
+    } else if (targetContextLength !== undefined) {
       const ensureRes = await lmStudioContext.ensureLmStudioContextLength({
         origin,
         model: modelName,
@@ -818,16 +945,28 @@ async function handleChatProxy(req, res) {
           const retryMinRequired = parsedCtxErr.nPromptTokens
             ? Math.max(minRequiredContextLength, parsedCtxErr.nPromptTokens + 1024)
             : Math.max(minRequiredContextLength, (parsedCtxErr.nCtx ?? 0) + 1024);
-          const retryEnsure = await lmStudioContext.ensureLmStudioContextLength({
-            origin,
-            model: modelName,
-            targetContextLength,
-            minRequiredContextLength: retryMinRequired,
-            forceReload: true,
-            signal: controller.signal,
-          });
+          const retryEnsure = isManagedLowconLocal
+            ? await localGgufRunner.ensureModelLoaded({
+                modelPath: localFilePath || localGgufRunner.getRuntimeStatus().modelPath,
+                mmprojPath: mmprojPath || (localFilePath ? '' : localGgufRunner.getRuntimeStatus().mmprojPath),
+                modelId: modelName,
+                targetContextLength,
+                minRequiredContextLength: retryMinRequired,
+                gpuLayers,
+                llamaServerPath,
+                forceReload: true,
+                signal: controller.signal,
+              })
+            : await lmStudioContext.ensureLmStudioContextLength({
+                origin,
+                model: modelName,
+                targetContextLength,
+                minRequiredContextLength: retryMinRequired,
+                forceReload: true,
+                signal: controller.signal,
+              });
           if (retryEnsure.ok && retryEnsure.reloaded) {
-            effectiveModel = retryEnsure.modelToUse || effectiveModel;
+            effectiveModel = retryEnsure.modelToUse || retryEnsure.modelId || effectiveModel;
             if (retryEnsure.offloadKvCacheToGpu === false) loadedCpuKv = true;
             candidate = await dispatchUpstream(effectiveModel, activeOverrides, attemptSignal);
             if (!candidate.ok || !candidate.body) {
@@ -1004,7 +1143,7 @@ async function handleChatProxy(req, res) {
 
       if (streamOutcome === 'stalled' && !controller.signal.aborted) {
         let recovered = false;
-        if (!loadedCpuKv) {
+        if (!isManagedLowconLocal && !loadedCpuKv) {
           let recoveryCtx = targetContextLength;
           if (recoveryCtx === undefined) {
             const inspected = await lmStudioContext
@@ -1307,6 +1446,31 @@ function startDesktopServer(distDir, options = {}) {
       }
       return;
     }
+    if (urlPath === '/api/local-gguf/runtime' && req.method === 'GET') {
+      if (validateProxyRequestOrigin(req, res)) {
+        const customPath = parsedReqUrl.searchParams.get('customPath') || undefined;
+        sendJson(res, 200, { ok: true, ...localGgufRunner.getRuntimeStatus(customPath) });
+      }
+      return;
+    }
+    if (urlPath === '/api/local-gguf/scan' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        void handleLocalGgufScan(req, res);
+      }
+      return;
+    }
+    if (urlPath === '/api/local-gguf/load' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        void handleLocalGgufLoad(req, res);
+      }
+      return;
+    }
+    if (urlPath === '/api/local-gguf/unload' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        void handleLocalGgufUnload(req, res);
+      }
+      return;
+    }
     if (urlPath === '/api/local-llm/mcp/tools' && req.method === 'POST') {
       if (validateProxyRequestOrigin(req, res)) {
         void handleMcpToolsProxy(req, res);
@@ -1400,11 +1564,74 @@ async function handleUnloadAllProxy(req, res) {
     const fallbackModels = Array.isArray(body.models)
       ? body.models.filter((m) => typeof m === 'string' && m.trim()).slice(0, 32)
       : [];
-    const result = await unloadAllLocalModels(rawEndpoint || undefined, fallbackModels);
+    const backendType = typeof body.backendType === 'string' ? body.backendType.trim() : undefined;
+    const result = await unloadAllLocalModels(rawEndpoint || undefined, fallbackModels, {
+      backendType,
+    });
     sendJson(res, 200, result);
   } catch (err) {
     const status = err instanceof HttpError ? err.statusCode : 500;
     sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+async function handleLocalGgufScan(req, res) {
+  try {
+    const body = await readJsonBody(req, 1024 * 1024);
+    const folderPath = typeof body.folderPath === 'string' ? body.folderPath : '';
+    const maxDepth = typeof body.maxDepth === 'number' ? body.maxDepth : undefined;
+    const result = ggufScanner.scanGgufFolder(folderPath, { maxDepth });
+    sendJson(res, result.ok ? 200 : 400, result);
+  } catch (err) {
+    const status = err instanceof HttpError ? err.statusCode : 500;
+    sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+async function handleLocalGgufLoad(req, res) {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  res.on('close', onClose);
+  try {
+    const body = await readJsonBody(req, 1024 * 1024);
+    const result = await localGgufRunner.ensureModelLoaded({
+      modelPath: typeof body.modelPath === 'string' ? body.modelPath : '',
+      mmprojPath: typeof body.mmprojPath === 'string' ? body.mmprojPath : undefined,
+      modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+      targetContextLength:
+        typeof body.contextLength === 'number' && Number.isFinite(body.contextLength)
+          ? body.contextLength
+          : 8192,
+      gpuLayers:
+        typeof body.gpuLayers === 'number' && Number.isFinite(body.gpuLayers)
+          ? body.gpuLayers
+          : undefined,
+      llamaServerPath:
+        typeof body.llamaServerPath === 'string' ? body.llamaServerPath : undefined,
+      forceReload: body.forceReload === true,
+      signal: controller.signal,
+    });
+    if (!res.headersSent && !res.destroyed) {
+      sendJson(res, result.ok ? 200 : 400, result);
+    }
+  } catch (err) {
+    if (!res.headersSent && !res.destroyed) {
+      const status = err instanceof HttpError ? err.statusCode : 500;
+      sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  } finally {
+    res.off('close', onClose);
+  }
+}
+
+async function handleLocalGgufUnload(_req, res) {
+  try {
+    const result = await localGgufRunner.stopRunner();
+    sendJson(res, 200, result);
+  } catch (err) {
+    sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 }
 

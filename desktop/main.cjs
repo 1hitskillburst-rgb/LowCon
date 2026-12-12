@@ -38,6 +38,14 @@ function getDesktopServerModule() {
   return desktopServerModule;
 }
 
+let localGgufRunnerModule = null;
+function getLocalGgufRunnerModule() {
+  if (!localGgufRunnerModule) {
+    localGgufRunnerModule = require('./localGgufRunner.cjs');
+  }
+  return localGgufRunnerModule;
+}
+
 let mainWindow = null;
 let embeddedServer = null;
 let isUnloadingOnQuit = false;
@@ -387,9 +395,13 @@ if (!gotSingleInstanceLock) {
       app.quit();
     });
 
-    ipcMain.handle('lowcon:pick-directory', async () => {
+    ipcMain.handle('lowcon:pick-directory', async (_event, options) => {
+      const customTitle =
+        options && typeof options === 'object' && typeof options.title === 'string' && options.title.trim()
+          ? options.title.trim()
+          : 'Choose Local Project Folder for LowCon';
       const res = await dialog.showOpenDialog(mainWindow || undefined, {
-        title: 'Choose Local Project Folder for LowCon',
+        title: customTitle,
         properties: ['openDirectory'],
       });
       if (res.canceled || !Array.isArray(res.filePaths) || res.filePaths.length === 0) {
@@ -451,7 +463,10 @@ app.on('before-quit', (event) => {
     return;
   }
   const serverMod = desktopServerModule;
-  if (!serverMod || !serverMod.hasTrackedLocalUsage()) {
+  const ggufRunner = getLocalGgufRunnerModule();
+  const hasActiveGguf = Boolean(ggufRunner.getRuntimeStatus().pid);
+  const hasLocalUsage = Boolean(serverMod && serverMod.hasTrackedLocalUsage());
+  if (!hasActiveGguf && !hasLocalUsage) {
     quitUnloadDone = true;
     closeEmbeddedServer();
     return;
@@ -461,14 +476,21 @@ app.on('before-quit', (event) => {
   isUnloadingOnQuit = true;
 
   const timeout = new Promise((resolve) => setTimeout(resolve, 4500));
-  Promise.race([serverMod.unloadAllLocalModels().catch(() => {}), timeout]).finally(() => {
+  const stopTasks = [ggufRunner.stopRunner().catch(() => {})];
+  if (hasLocalUsage && serverMod) {
+    stopTasks.push(serverMod.unloadAllLocalModels().catch(() => {}));
+  }
+  Promise.race([Promise.all(stopTasks), timeout]).finally(() => {
     quitUnloadDone = true;
     closeEmbeddedServer();
     app.quit();
   });
 });
 
-app.on('will-quit', closeEmbeddedServer);
+app.on('will-quit', () => {
+  void getLocalGgufRunnerModule().stopRunner().catch(() => {});
+  closeEmbeddedServer();
+});
 
 app.on('window-all-closed', () => {
   closeEmbeddedServer();

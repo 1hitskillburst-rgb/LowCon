@@ -87,6 +87,84 @@ const mcpBridge = require('../desktop/mcpBridge.cjs') as {
     error?: string;
   }>;
 };
+const ggufScanner = require('../desktop/ggufScanner.cjs') as {
+  scanGgufFolder: (
+    rootDir: string,
+    options?: { maxDepth?: number },
+  ) => {
+    ok: boolean;
+    error?: string;
+    rootDir: string;
+    models: Array<{
+      id: string;
+      name: string;
+      filename: string;
+      relativePath: string;
+      modelPath: string;
+      mmprojPath?: string;
+      visionSupported: boolean;
+      architecture: string;
+      quantization: string;
+      contextLength: number;
+      fileSizeBytes: number;
+      tensorCount?: number;
+      chatTemplate?: string;
+      inferredTemplateType: string;
+      shardCount: number;
+    }>;
+    mmprojFiles: Array<{ path: string; relativePath: string; filename: string; sizeBytes: number }>;
+    excludedCount: number;
+  };
+};
+const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
+  getRuntimeStatus: (customPath?: string) => {
+    runtimeFound: boolean;
+    selectedRuntime: {
+      binaryPath: string;
+      source: string;
+      backendVariant: string;
+      envPathDirs: string[];
+    } | null;
+    candidates: Array<{ binaryPath: string; source: string; backendVariant: string }>;
+    status: string;
+    pid: number | null;
+    port: number | null;
+    endpoint: string;
+    modelPath: string;
+    mmprojPath?: string;
+    modelId: string;
+    ctxSize: number;
+    gpuLayers: number | string;
+    backendVariant: string;
+    lastError?: string;
+    logs: string[];
+  };
+  ensureModelLoaded: (options: {
+    modelPath: string;
+    mmprojPath?: string;
+    modelId?: string;
+    targetContextLength?: number;
+    minRequiredContextLength?: number;
+    gpuLayers?: number;
+    llamaServerPath?: string;
+    forceReload?: boolean;
+    signal?: AbortSignal;
+  }) => Promise<{
+    ok: boolean;
+    reloaded?: boolean;
+    endpoint?: string;
+    port?: number;
+    pid?: number | null;
+    ctxSize?: number;
+    gpuLayers?: number | string;
+    modelId?: string;
+    modelPath?: string;
+    mmprojPath?: string;
+    backendVariant?: string;
+    error?: string;
+  }>;
+  stopRunner: () => Promise<{ ok: boolean; stopped: boolean; pid: number | null }>;
+};
 
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -194,11 +272,45 @@ function runLmsUnloadAll(timeoutMs = 2500): Promise<boolean> {
 export async function unloadAllLocalModels(
   rawEndpoint?: string,
   fallbackModels: string[] = [],
+  options: { backendType?: string } = {},
 ): Promise<{ ok: boolean; endpoint?: string; unloaded: string[]; cliFallbackUsed: boolean }> {
+  const runnerSnapshot = localGgufRunner.getRuntimeStatus();
+  const normalizedCandidate =
+    rawEndpoint?.trim() && isLocalLoopbackEndpoint(rawEndpoint)
+      ? normalizeLocalEndpoint(rawEndpoint)
+      : '';
+  const matchesManagedRunner =
+    options.backendType === 'lowcon_local' ||
+    Boolean(
+      runnerSnapshot.endpoint &&
+        normalizedCandidate &&
+        normalizedCandidate === runnerSnapshot.endpoint,
+    );
+
+  let stoppedManagedId = '';
+  if (runnerSnapshot.pid || matchesManagedRunner) {
+    stoppedManagedId = runnerSnapshot.modelId || runnerSnapshot.modelPath || '';
+    await localGgufRunner.stopRunner();
+  }
+
+  if (matchesManagedRunner) {
+    lastTrackedModels.clear();
+    return {
+      ok: true,
+      endpoint: runnerSnapshot.endpoint || normalizedCandidate || undefined,
+      unloaded: stoppedManagedId ? [stoppedManagedId] : [],
+      cliFallbackUsed: false,
+    };
+  }
+
   const candidate = rawEndpoint?.trim() || lastTrackedEndpoint;
   if (!candidate || !isLocalLoopbackEndpoint(candidate)) {
     const cliUsed = await runLmsUnloadAll();
-    return { ok: true, unloaded: [], cliFallbackUsed: cliUsed };
+    return {
+      ok: true,
+      unloaded: stoppedManagedId ? [stoppedManagedId] : [],
+      cliFallbackUsed: cliUsed,
+    };
   }
 
   const normalized = normalizeLocalEndpoint(candidate);
@@ -704,7 +816,49 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
         return;
       }
 
+      const backendType = typeof body.backendType === 'string' ? body.backendType.trim() : '';
+      const runnerStatus = localGgufRunner.getRuntimeStatus(
+        typeof body.llamaServerPath === 'string' ? body.llamaServerPath.trim() : undefined,
+      );
       const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
+
+      if (backendType === 'lowcon_local') {
+        if (endpoint.trim() && !isLocalLoopbackEndpoint(endpoint)) {
+          res.status(403).json({
+            error: `LowCon privacy boundary: Remote endpoint '${endpoint}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`,
+          });
+          return;
+        }
+        const modelsDir = typeof body.modelsDir === 'string' ? body.modelsDir.trim() : '';
+        if (modelsDir) {
+          const scan = ggufScanner.scanGgufFolder(modelsDir);
+          if (!scan.ok) {
+            res.status(400).json({ error: scan.error });
+            return;
+          }
+          res.status(200).json({
+            ok: true,
+            endpoint: runnerStatus.endpoint || 'http://127.0.0.1:41740/v1',
+            models: scan.models.map((m) => m.id),
+            discoveredModels: scan.models,
+            mmprojFiles: scan.mmprojFiles,
+            excludedCount: scan.excludedCount,
+            runtime: runnerStatus,
+          });
+          return;
+        }
+        res.status(200).json({
+          ok: true,
+          endpoint: runnerStatus.endpoint || 'http://127.0.0.1:41740/v1',
+          models: runnerStatus.status === 'ready' && runnerStatus.modelId ? [runnerStatus.modelId] : [],
+          discoveredModels: [],
+          mmprojFiles: [],
+          excludedCount: 0,
+          runtime: runnerStatus,
+        });
+        return;
+      }
+
       if (!isLocalLoopbackEndpoint(endpoint)) {
         res.status(403).json({
           error: `LowCon privacy boundary: Remote endpoint '${endpoint}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`,
@@ -793,8 +947,32 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
         return;
       }
 
+      const backendType = typeof body.backendType === 'string' ? body.backendType.trim() : '';
+      const localFilePath = typeof body.localFilePath === 'string' ? body.localFilePath.trim() : '';
+      const mmprojPath = typeof body.mmprojPath === 'string' ? body.mmprojPath.trim() : '';
+      const llamaServerPath =
+        typeof body.llamaServerPath === 'string' ? body.llamaServerPath.trim() : undefined;
+      const gpuLayers =
+        typeof body.gpuLayers === 'number' && Number.isFinite(body.gpuLayers)
+          ? body.gpuLayers
+          : undefined;
       const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
-      if (!isLocalLoopbackEndpoint(endpoint)) {
+      const runnerSnapshot = localGgufRunner.getRuntimeStatus(llamaServerPath);
+      const endpointMatchesRunner =
+        Boolean(runnerSnapshot.endpoint) &&
+        Boolean(endpoint.trim()) &&
+        isLocalLoopbackEndpoint(endpoint) &&
+        normalizeLocalEndpoint(endpoint) === runnerSnapshot.endpoint;
+      const isManagedLowconLocal =
+        backendType === 'lowcon_local' || Boolean(localFilePath) || endpointMatchesRunner;
+
+      if (!isManagedLowconLocal && !isLocalLoopbackEndpoint(endpoint)) {
+        res.status(403).json({
+          error: `LowCon privacy boundary: Remote endpoint '${endpoint}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`,
+        });
+        return;
+      }
+      if (isManagedLowconLocal && endpoint.trim() && !isLocalLoopbackEndpoint(endpoint)) {
         res.status(403).json({
           error: `LowCon privacy boundary: Remote endpoint '${endpoint}' rejected. Only local loopback addresses (127.0.0.1 / localhost / ::1) are permitted.`,
         });
@@ -847,15 +1025,38 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
           ? Math.min(131072, Math.floor(body.target_context_length))
           : undefined;
 
-      const base = normalizeLocalEndpoint(endpoint);
-      const origin = new URL(base).origin;
+      let base = isManagedLowconLocal ? runnerSnapshot.endpoint : normalizeLocalEndpoint(endpoint);
+      let origin = base ? new URL(base).origin : 'http://127.0.0.1';
       const minRequiredContextLength = lmStudioContext.estimateMinRequiredContextTokens(
         messages,
         tools,
       );
       let effectiveModel = model;
       let loadedCpuKv = false;
-      if (targetContextLength !== undefined) {
+      if (isManagedLowconLocal) {
+        const targetModelPath = localFilePath || runnerSnapshot.modelPath;
+        const loadRes = await localGgufRunner.ensureModelLoaded({
+          modelPath: targetModelPath,
+          mmprojPath: mmprojPath || (localFilePath ? '' : runnerSnapshot.mmprojPath),
+          modelId: model,
+          targetContextLength: targetContextLength ?? 8192,
+          minRequiredContextLength,
+          gpuLayers,
+          llamaServerPath,
+          signal: controller.signal,
+        });
+        if (!loadRes.ok || !loadRes.endpoint) {
+          if (!res.headersSent && !res.destroyed) {
+            res.status(502).json({
+              error: loadRes.error || 'Failed to launch LowCon local llama-server runner.',
+            });
+          }
+          return;
+        }
+        base = loadRes.endpoint;
+        origin = new URL(base).origin;
+        effectiveModel = loadRes.modelId || model;
+      } else if (targetContextLength !== undefined) {
         const ensureRes = await lmStudioContext.ensureLmStudioContextLength({
           origin,
           model,
@@ -983,17 +1184,34 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
           const retryMinRequired = parsedCtxErr.nPromptTokens
             ? Math.max(minRequiredContextLength, parsedCtxErr.nPromptTokens + 1024)
             : Math.max(minRequiredContextLength, (parsedCtxErr.nCtx ?? 0) + 1024);
-          const retryEnsure = await lmStudioContext.ensureLmStudioContextLength({
-            origin,
-            model,
-            targetContextLength,
-            minRequiredContextLength: retryMinRequired,
-            forceReload: true,
-            signal: controller.signal,
-          });
+          const retryEnsure = isManagedLowconLocal
+            ? await localGgufRunner.ensureModelLoaded({
+                modelPath: localFilePath || localGgufRunner.getRuntimeStatus().modelPath,
+                mmprojPath: mmprojPath || (localFilePath ? '' : localGgufRunner.getRuntimeStatus().mmprojPath),
+                modelId: model,
+                targetContextLength,
+                minRequiredContextLength: retryMinRequired,
+                gpuLayers,
+                llamaServerPath,
+                forceReload: true,
+                signal: controller.signal,
+              })
+            : await lmStudioContext.ensureLmStudioContextLength({
+                origin,
+                model,
+                targetContextLength,
+                minRequiredContextLength: retryMinRequired,
+                forceReload: true,
+                signal: controller.signal,
+              });
           if (retryEnsure.ok && retryEnsure.reloaded) {
-            effectiveModel = retryEnsure.modelToUse || effectiveModel;
-            if (retryEnsure.offloadKvCacheToGpu === false) loadedCpuKv = true;
+            effectiveModel =
+              ('modelToUse' in retryEnsure && retryEnsure.modelToUse) ||
+              ('modelId' in retryEnsure && retryEnsure.modelId) ||
+              effectiveModel;
+            if ('offloadKvCacheToGpu' in retryEnsure && retryEnsure.offloadKvCacheToGpu === false) {
+              loadedCpuKv = true;
+            }
             candidateRes = await dispatchUpstreamChat(effectiveModel, activeDispatchOverrides);
             upstreamStatus = candidateRes.statusCode ?? 502;
             if (upstreamStatus < 200 || upstreamStatus >= 300) {
@@ -1214,7 +1432,7 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
       let streamResult = await pipeStreamWithFirstChunkWatchdog(upstreamRes);
       if (streamResult === 'stalled' && !controller.signal.aborted) {
         let recovered = false;
-        if (!loadedCpuKv) {
+        if (!isManagedLowconLocal && !loadedCpuKv) {
           let recoveryCtx = targetContextLength;
           if (recoveryCtx === undefined) {
             const inspected = await lmStudioContext
@@ -1341,8 +1559,11 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
       const fallbackModels = Array.isArray(body.models)
         ? body.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).slice(0, 32)
         : [];
+      const backendType = typeof body.backendType === 'string' ? body.backendType.trim() : undefined;
 
-      const result = await unloadAllLocalModels(rawEndpoint || undefined, fallbackModels);
+      const result = await unloadAllLocalModels(rawEndpoint || undefined, fallbackModels, {
+        backendType,
+      });
       res.status(200).json(result);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
@@ -1382,6 +1603,130 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
       body && typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined,
     );
     res.status(result.ok ? 200 : result.statusCode ?? 502).json(result);
+  });
+
+  return router;
+}
+
+export function createLocalGgufRouter(): Router {
+  const router = Router();
+
+  router.use((req: Request, res: Response, next) => {
+    const fetchSite = (req.headers['sec-fetch-site'] ?? '').toString().trim().toLowerCase();
+    if (fetchSite === 'cross-site') {
+      res.status(403).json({
+        error: 'LowCon privacy boundary: Cross-site requests to local GGUF runner are blocked.',
+      });
+      return;
+    }
+
+    const originHeader = req.headers.origin;
+    if (typeof originHeader === 'string' && originHeader.trim()) {
+      const hostHeader = (req.headers.host ?? '').trim().toLowerCase();
+      try {
+        const parsedOrigin = new URL(originHeader);
+        if (!hostHeader || parsedOrigin.host.toLowerCase() !== hostHeader) {
+          res.status(403).json({
+            error: 'LowCon privacy boundary: Cross-origin requests to local GGUF runner are blocked.',
+          });
+          return;
+        }
+      } catch {
+        res.status(403).json({
+          error: 'LowCon privacy boundary: Invalid request Origin header rejected.',
+        });
+        return;
+      }
+    }
+
+    const method = req.method.toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      const contentType = (req.headers['content-type'] ?? '').toString().trim().toLowerCase();
+      if (!contentType.startsWith('application/json')) {
+        res.status(415).json({
+          error: 'Unsupported Content-Type: expected application/json.',
+        });
+        return;
+      }
+    }
+
+    next();
+  });
+
+  router.get('/runtime', (req: Request, res: Response) => {
+    const customPath =
+      typeof req.query.customPath === 'string' && req.query.customPath.trim()
+        ? req.query.customPath.trim()
+        : undefined;
+    res.status(200).json({ ok: true, ...localGgufRunner.getRuntimeStatus(customPath) });
+  });
+
+  router.post('/scan', (req: Request, res: Response) => {
+    const body = parseJsonObjectBody(req.body);
+    if (!body) {
+      res.status(400).json({ ok: false, error: 'Invalid request body: expected a JSON object.' });
+      return;
+    }
+    const folderPath = typeof body.folderPath === 'string' ? body.folderPath : '';
+    const maxDepth = typeof body.maxDepth === 'number' ? body.maxDepth : undefined;
+    const result = ggufScanner.scanGgufFolder(folderPath, { maxDepth });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  router.post('/load', async (req: Request, res: Response) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const body = parseJsonObjectBody(req.body);
+      if (!body) {
+        res.status(400).json({ ok: false, error: 'Invalid request body: expected a JSON object.' });
+        return;
+      }
+      const result = await localGgufRunner.ensureModelLoaded({
+        modelPath: typeof body.modelPath === 'string' ? body.modelPath : '',
+        mmprojPath: typeof body.mmprojPath === 'string' ? body.mmprojPath : undefined,
+        modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+        targetContextLength:
+          typeof body.contextLength === 'number' && Number.isFinite(body.contextLength)
+            ? body.contextLength
+            : 8192,
+        gpuLayers:
+          typeof body.gpuLayers === 'number' && Number.isFinite(body.gpuLayers)
+            ? body.gpuLayers
+            : undefined,
+        llamaServerPath:
+          typeof body.llamaServerPath === 'string' ? body.llamaServerPath : undefined,
+        forceReload: body.forceReload === true,
+        signal: controller.signal,
+      });
+      if (!res.headersSent && !res.destroyed) {
+        res.status(result.ok ? 200 : 400).json(result);
+      }
+    } catch (err) {
+      if (!res.headersSent && !res.destroyed) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  router.post('/unload', async (_req: Request, res: Response) => {
+    try {
+      const result = await localGgufRunner.stopRunner();
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   });
 
   return router;

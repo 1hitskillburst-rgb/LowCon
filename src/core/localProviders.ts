@@ -20,6 +20,14 @@ export const LOCAL_PROVIDER_PRESETS: readonly LocalProviderMeta[] = [
     iconOrigin: 'lmstudio',
   },
   {
+    id: 'lowcon_local',
+    name: 'LowCon Runner (GGUF)',
+    shortName: 'LowCon Runner',
+    defaultEndpoint: 'http://127.0.0.1:41740/v1',
+    tagline: 'Direct GGUF folder runner via local llama-server (no LM Studio required)',
+    iconOrigin: 'lowcon',
+  },
+  {
     id: 'ollama',
     name: 'Ollama',
     shortName: 'Ollama',
@@ -83,6 +91,7 @@ export function getLocalProviderMeta(backend: BackendType | string | undefined):
 /** Builds the default endpoint map for all local loopback inference providers. */
 export function createDefaultProviderEndpoints(): Record<BackendType, string> {
   return {
+    lowcon_local: 'http://127.0.0.1:41740/v1',
     lm_studio: 'http://127.0.0.1:1234/v1',
     ollama: 'http://127.0.0.1:11434/v1',
     llama_cpp: 'http://127.0.0.1:8080/v1',
