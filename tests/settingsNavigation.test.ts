@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ChatView } from '../src/components/chat/ChatView';
+import { RightSidebarPanel } from '../src/components/chat/RightSidebarPanel';
 import { SidebarNav } from '../src/components/layout/SidebarNav';
 import { WorkspaceOverlayModal } from '../src/components/modals/WorkspaceOverlayModal';
 import { ProfileView } from '../src/components/views/ProfileView';
@@ -21,10 +22,13 @@ import {
 } from '../src/core/workspaceOverlay';
 import {
   CHAT_RETENTION_OPTIONS,
+  clampCompactSidebarHeight,
+  clampCompactSidebarWidth,
   countExpiredSessions,
   createDefaultWorkspace,
   formatSessionAsMarkdown,
   pruneExpiredSessions,
+  resolveCompactSidebarPosition,
   toSessionMarkdownFilename,
 } from '../src/core/storage';
 import { createEmptyTokenUsage } from '../src/core/tokenUsage';
@@ -632,4 +636,217 @@ test('chatRetentionPeriod prunes inactive sessions cleanly and SettingsView rend
   assert.ok(rightChatHtml.includes('data-user-align="right"'));
   assert.ok(rightChatHtml.includes('data-testid="user-bubble-right-u_msg_1"'));
   assert.ok(rightChatHtml.includes('justify-end'));
+});
+
+test('Compact Sidebar settings, 2D resize handles, horizontal Context tab, font match, and compact Files tab', () => {
+  const ws = createDefaultWorkspace();
+  assert.equal(ws.settings.floatingRightSidebar, false);
+  assert.equal(ws.settings.compactSidebarPosition, 'top-right');
+  assert.equal(resolveCompactSidebarPosition(undefined), 'top-right');
+  assert.equal(resolveCompactSidebarPosition('middle-right'), 'middle-right');
+  assert.equal(resolveCompactSidebarPosition('bottom-right'), 'bottom-right');
+  assert.equal(resolveCompactSidebarPosition('invalid'), 'top-right');
+  assert.equal(clampCompactSidebarWidth(120, 600), 260);
+  assert.equal(clampCompactSidebarWidth(900, 600), 600);
+  assert.equal(clampCompactSidebarHeight(100, 500), 240);
+  assert.equal(clampCompactSidebarHeight(700, 500), 500);
+  assert.equal(clampCompactSidebarHeight(null, 500), null);
+
+  const settingsBaseProps = {
+    activeModel: ws.models[0],
+    diagnosticEntries: [],
+    isTestingConnection: false,
+    initialCategory: 'appearance' as const,
+    onUpdateSettings: () => {},
+    onSwitchBackend: () => {},
+    onTestLmStudioConnection: async () => {},
+    onSelectLmModel: () => {},
+    onLockVault: async () => ({ ok: true as const }),
+    onClearDiagnostics: () => {},
+  };
+
+  // Renamed label "Compact Sidebar" and conditional position control
+  const compactOffHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, { ...settingsBaseProps, settings: ws.settings }),
+  );
+  assert.ok(compactOffHtml.includes('Compact Sidebar'));
+  assert.equal(compactOffHtml.includes('Floating Right Window'), false);
+  assert.equal(compactOffHtml.includes('data-testid="compact-sidebar-position-group"'), false);
+
+  const compactMiddleHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      ...settingsBaseProps,
+      settings: {
+        ...ws.settings,
+        floatingRightSidebar: true,
+        compactSidebarPosition: 'middle-right',
+      },
+    }),
+  );
+  assert.ok(compactMiddleHtml.includes('data-testid="compact-sidebar-position-group"'));
+  assert.ok(compactMiddleHtml.includes('data-testid="compact-sidebar-pos-top-right"'));
+  assert.ok(compactMiddleHtml.includes('data-testid="compact-sidebar-pos-middle-right"'));
+  assert.ok(compactMiddleHtml.includes('data-testid="compact-sidebar-pos-bottom-right"'));
+  assert.match(
+    compactMiddleHtml,
+    /data-testid="compact-sidebar-pos-middle-right"[^>]*aria-pressed="true"/,
+  );
+
+  const sampleBudget = {
+    totalLimit: 8192,
+    segments: [
+      {
+        key: 'core' as const,
+        name: 'Core instructions',
+        description: 'System prompt',
+        tokens: 400,
+        color: '#161B26',
+        isHeld: false,
+        isFree: false,
+      },
+      {
+        key: 'free' as const,
+        name: 'Free',
+        description: 'Available space',
+        tokens: 6000,
+        color: '#EAEEF2',
+        isHeld: false,
+        isFree: true,
+      },
+    ],
+  };
+
+  const baseSidebarProps = {
+    floatingWindow: true,
+    width: 320,
+    height: 410,
+    onSelectTab: () => {},
+    budget: sampleBudget,
+    onUpdateTaskGoal: () => {},
+    memoryNotes: [
+      {
+        id: 'mem_compact_1',
+        title: 'Pinned rule that should be omitted in compact mode',
+        content: 'Do not show in compact sidebar',
+        sourceReference: 'test',
+        sourceMessageIds: [],
+        isPinned: true,
+        isSummary: false,
+        isDisabled: false,
+        userApproved: true,
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+    ],
+    includedMemoryIds: ['mem_compact_1'],
+    memoryRetrievalEnabled: true,
+    onToggleMemoryRetrieval: () => {},
+    hoveredSegment: null,
+    onHoverSegment: () => {},
+    onOpenPromptInspector: () => {},
+    workspaceFiles: [
+      {
+        id: 'wf_1',
+        filename: 'notes.md',
+        title: 'Notes',
+        language: 'markdown',
+        content: '# Notes',
+        sizeBytes: 7,
+        createdAt: 1000,
+        updatedAt: 1000,
+        lockedByUser: false,
+        source: 'upload' as const,
+      },
+    ],
+    sessionFiles: [
+      {
+        id: 'sf_att',
+        filename: 'input.csv',
+        content: 'a,b\n1,2',
+        kind: 'attached' as const,
+      },
+      {
+        id: 'sf_gen',
+        filename: 'report.html',
+        content: '<h1>Report</h1>',
+        kind: 'generated' as const,
+      },
+      {
+        id: 'sf_exp',
+        filename: 'src/index.ts',
+        content: '',
+        kind: 'explored' as const,
+      },
+    ],
+    allowAiFileEdits: true,
+    onUploadWorkspaceFiles: () => {},
+    onToggleWorkspaceFileLock: () => {},
+    onDeleteWorkspaceFile: () => {},
+    onPreviewWorkspaceFile: () => {},
+    onResizeWidth: () => {},
+    onResizeHeight: () => {},
+  };
+
+  // Top-right compact Context tab: horizontal bar, no vertical stack, no memory notes, no font-mono in metrics, bottom+bottom-left resizers
+  const compactContextTopHtml = renderToStaticMarkup(
+    React.createElement(RightSidebarPanel, {
+      ...baseSidebarProps,
+      activeTab: 'context',
+      compactPosition: 'top-right',
+    }),
+  );
+  assert.ok(compactContextTopHtml.includes('data-compact-position="top-right"'));
+  assert.ok(compactContextTopHtml.includes('height:410px'));
+  assert.ok(compactContextTopHtml.includes('data-testid="horizontal-context-bar"'));
+  assert.equal(compactContextTopHtml.includes('Vertical context budget stack'), false);
+  assert.equal(compactContextTopHtml.includes('Memory in this prompt'), false);
+  assert.equal(compactContextTopHtml.includes('Pinned rule that should be omitted'), false);
+  assert.ok(compactContextTopHtml.includes('data-testid="right-sidebar-resizer-bottom"'));
+  assert.ok(compactContextTopHtml.includes('data-testid="right-sidebar-resizer-bottom-left"'));
+  assert.equal(compactContextTopHtml.includes('data-testid="right-sidebar-resizer-top"'), false);
+  const perfSlice = compactContextTopHtml.slice(
+    compactContextTopHtml.indexOf('data-testid="system-performance-metrics"'),
+  );
+  assert.equal(perfSlice.includes('font-mono'), false);
+
+  // Bottom-right exposes top + top-left resizers; middle-right exposes all 4 height/corner resizers
+  const compactBottomHtml = renderToStaticMarkup(
+    React.createElement(RightSidebarPanel, {
+      ...baseSidebarProps,
+      activeTab: 'context',
+      compactPosition: 'bottom-right',
+    }),
+  );
+  assert.ok(compactBottomHtml.includes('data-testid="right-sidebar-resizer-top"'));
+  assert.ok(compactBottomHtml.includes('data-testid="right-sidebar-resizer-top-left"'));
+  assert.equal(compactBottomHtml.includes('data-testid="right-sidebar-resizer-bottom"'), false);
+
+  const compactSidebarMiddleHtml = renderToStaticMarkup(
+    React.createElement(RightSidebarPanel, {
+      ...baseSidebarProps,
+      activeTab: 'context',
+      compactPosition: 'middle-right',
+    }),
+  );
+  assert.ok(compactSidebarMiddleHtml.includes('data-testid="right-sidebar-resizer-top"'));
+  assert.ok(compactSidebarMiddleHtml.includes('data-testid="right-sidebar-resizer-bottom"'));
+  assert.ok(compactSidebarMiddleHtml.includes('data-testid="right-sidebar-resizer-top-left"'));
+  assert.ok(compactSidebarMiddleHtml.includes('data-testid="right-sidebar-resizer-bottom-left"'));
+
+  // Compact Files tab shows attached, generated, explored, and workspace files cleanly
+  const compactFilesHtml = renderToStaticMarkup(
+    React.createElement(RightSidebarPanel, {
+      ...baseSidebarProps,
+      activeTab: 'files',
+      compactPosition: 'top-right',
+    }),
+  );
+  assert.ok(compactFilesHtml.includes('data-testid="session-files-list"'));
+  assert.ok(compactFilesHtml.includes('data-testid="session-file-input.csv"'));
+  assert.ok(compactFilesHtml.includes('data-testid="session-file-report.html"'));
+  assert.ok(compactFilesHtml.includes('data-testid="session-file-src/index.ts"'));
+  assert.ok(compactFilesHtml.includes('Attached'));
+  assert.ok(compactFilesHtml.includes('Generated'));
+  assert.ok(compactFilesHtml.includes('Explored'));
+  assert.ok(compactFilesHtml.includes('data-testid="workspace-file-notes.md"'));
 });

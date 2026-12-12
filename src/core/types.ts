@@ -22,6 +22,7 @@ export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh';
 
 export type ChatWidthPreset = 'default' | 'medium' | 'wide' | 'fill';
 export type ChatMessageAlignment = 'left' | 'right';
+export type CompactSidebarPosition = 'top-right' | 'middle-right' | 'bottom-right';
 export type ChatRetentionPeriod = 'forever' | '365d' | '180d' | '90d' | '30d' | '7d' | '1d';
 
 export type PromptEffortPrompts = Record<EffortLevel, string>;
@@ -429,6 +430,7 @@ export interface AppSettings {
   inlineContextBarEnabled?: boolean;
   mergeToolUseAndThinking?: boolean;
   floatingRightSidebar?: boolean;
+  compactSidebarPosition?: CompactSidebarPosition;
   effortLevel: EffortLevel;
   promptEffortEnabled: boolean;
   promptEffortPrompts: PromptEffortPrompts;

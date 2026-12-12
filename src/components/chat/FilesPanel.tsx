@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BookmarkPlus,
   Download,
   Eye,
   FolderOpen,
@@ -15,9 +16,10 @@ import {
 } from 'lucide-react';
 import { extractUploadedFileContent, FILES_PANEL_UPLOAD_ACCEPT } from '../../core/fileExtractor';
 import { formatRelativeTime } from '../../core/privacy';
-import { countLines } from '../../core/tools';
-import type { WorkspaceFile } from '../../core/types';
+import { countLines, getFileExtensionBadge } from '../../core/tools';
+import type { GeneratedFileArtifact, WorkspaceFile } from '../../core/types';
 import {
+  computeUtf8Bytes,
   DEFAULT_SORT_DIRECTIONS,
   filterAndSortWorkspaceFiles,
   formatWorkspaceFileSize,
@@ -28,21 +30,35 @@ import {
 } from '../../core/workspaceFiles';
 import { FileTypeIcon } from './FileTypeIcon';
 
+export interface SessionFileItem {
+  id: string;
+  filename: string;
+  content: string;
+  kind: 'attached' | 'generated' | 'explored';
+  language?: string;
+  artifact?: GeneratedFileArtifact;
+  createdAt?: number;
+}
+
 interface FilesPanelProps {
+  compact?: boolean;
   files: WorkspaceFile[];
+  sessionFiles?: SessionFileItem[];
   allowAiFileEdits: boolean;
   onUploadFiles: (items: Array<{ filename: string; content: string }>) => void;
   onToggleFileLock: (fileId: string, locked: boolean) => void;
   onDeleteFile: (fileId: string) => void;
   onPreviewFile: (file: WorkspaceFile) => void;
+  onPreviewSessionFile?: (item: SessionFileItem) => void;
+  onSaveSessionFileToWorkspace?: (item: SessionFileItem) => void;
   onOpenFileSettings?: () => void;
 }
 
 const SORT_LABELS: Record<WorkspaceFileSortField, string> = {
-  updatedAt: 'Date modified',
-  createdAt: 'Date created',
+  updatedAt: 'Modified',
+  createdAt: 'Created',
   name: 'Name',
-  type: 'File type',
+  type: 'Type',
   size: 'Size',
 };
 
@@ -52,13 +68,35 @@ const SOURCE_LABELS: Record<WorkspaceFile['source'], string> = {
   ai: 'Saved by AI',
 };
 
+const SESSION_KIND_META: Record<
+  SessionFileItem['kind'],
+  { label: string; badgeClass: string }
+> = {
+  attached: {
+    label: 'Attached',
+    badgeClass: 'border-[var(--lc-surf-line)] bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink2)]',
+  },
+  generated: {
+    label: 'Generated',
+    badgeClass: 'border-[var(--lc-accent)]/35 bg-[var(--lc-accent)]/10 text-[var(--lc-accent)]',
+  },
+  explored: {
+    label: 'Explored',
+    badgeClass: 'border-[var(--lc-surf-line)] bg-[var(--lc-panel)] text-[var(--lc-panel-ink2)]',
+  },
+};
+
 export const FilesPanel: React.FC<FilesPanelProps> = ({
+  compact = false,
   files,
+  sessionFiles = [],
   allowAiFileEdits,
   onUploadFiles,
   onToggleFileLock,
   onDeleteFile,
   onPreviewFile,
+  onPreviewSessionFile,
+  onSaveSessionFileToWorkspace,
   onOpenFileSettings,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -73,10 +111,28 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
     [files, searchQuery, sortBy, sortDir],
   );
 
+  const visibleSessionFiles = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sessionFiles;
+    return sessionFiles.filter(
+      (item) =>
+        item.filename.toLowerCase().includes(q) ||
+        (item.language ?? '').toLowerCase().includes(q) ||
+        item.kind.toLowerCase().includes(q),
+    );
+  }, [sessionFiles, searchQuery]);
+
+  const workspaceFilenameSet = useMemo(
+    () => new Set(files.map((f) => f.filename.toLowerCase())),
+    [files],
+  );
+
   const totalBytes = useMemo(
     () => files.reduce((sum, f) => sum + f.sizeBytes, 0),
     [files],
   );
+
+  const totalFileCount = files.length + sessionFiles.length;
 
   const ingestFileList = async (list: FileList | null) => {
     setUploadError(null);
@@ -113,12 +169,12 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
     setSortDir(DEFAULT_SORT_DIRECTIONS[nextField]);
   };
 
-  const handleDownloadFile = (file: WorkspaceFile) => {
-    const blob = new Blob([file.content], { type: 'text/plain;charset=utf-8' });
+  const handleDownloadContent = (filename: string, content: string) => {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = file.filename;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -138,19 +194,27 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
         setIsDragOver(false);
         void ingestFileList(e.dataTransfer.files);
       }}
-      className={`flex min-h-0 flex-1 flex-col overflow-y-auto px-[22px] pt-4 pb-6 transition-colors ${
-        isDragOver ? 'bg-[var(--lc-accent)]/6' : ''
-      }`}
+      className={`flex min-h-0 flex-1 flex-col overflow-y-auto transition-colors ${
+        compact ? 'px-3.5 pt-2.5 pb-3' : 'px-[18px] pt-3 pb-4'
+      } ${isDragOver ? 'bg-[var(--lc-accent)]/6' : ''}`}
     >
-      {/* Header & Upload */}
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="text-[15px] font-bold text-[var(--lc-panel-ink)]">Local Files</h2>
-          <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--lc-panel-mute)]">
-            {files.length === 0
-              ? 'Persistent across all chats'
-              : `${files.length} ${files.length === 1 ? 'file' : 'files'} · ${formatWorkspaceFileSize(totalBytes)}`}
-          </p>
+      {/* Compact Header & Upload */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h2
+            className={`${
+              compact ? 'text-[13px]' : 'text-[14.5px]'
+            } font-bold text-[var(--lc-panel-ink)]`}
+          >
+            Files
+          </h2>
+          <span className="truncate text-[11px] text-[var(--lc-panel-mute)] tabular-nums">
+            {totalFileCount === 0
+              ? 'Persistent across chats'
+              : files.length > 0
+                ? `${totalFileCount} · ${formatWorkspaceFileSize(totalBytes)}`
+                : `${totalFileCount} in chat`}
+          </span>
         </div>
 
         <input
@@ -166,9 +230,9 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
           type="button"
           data-testid="files-upload-button"
           onClick={() => fileInputRef.current?.click()}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-[7px] bg-[var(--lc-accent)] px-2.5 py-1.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
+          className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[var(--lc-accent)] px-2 py-1 text-[11.5px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
         >
-          <Upload className="h-3.5 w-3.5" />
+          <Upload className="h-3 w-3" />
           <span>Upload</span>
         </button>
       </div>
@@ -177,10 +241,10 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
       {!allowAiFileEdits && (
         <div
           data-testid="files-global-edits-disabled-banner"
-          className="mt-3 flex items-center justify-between gap-2 rounded-[7px] border border-[var(--lc-warn)]/40 bg-[var(--lc-warn)]/10 px-2.5 py-2 text-[11.5px] text-[var(--lc-warn)]"
+          className="mt-2 flex items-center justify-between gap-2 rounded-[6px] border border-[var(--lc-warn)]/40 bg-[var(--lc-warn)]/10 px-2 py-1 text-[11px] text-[var(--lc-warn)]"
         >
           <span className="flex items-center gap-1.5 font-medium">
-            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+            <ShieldAlert className="h-3 w-3 shrink-0" />
             <span>AI edits disabled overall</span>
           </span>
           {onOpenFileSettings && (
@@ -198,7 +262,7 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
       {uploadError && (
         <div
           role="alert"
-          className="mt-2.5 flex items-center justify-between gap-2 rounded-[6px] border border-[var(--lc-danger)]/40 bg-[var(--lc-danger)]/10 px-2.5 py-1.5 text-[11.5px] text-[var(--lc-danger)]"
+          className="mt-2 flex items-center justify-between gap-2 rounded-[6px] border border-[var(--lc-danger)]/40 bg-[var(--lc-danger)]/10 px-2 py-1 text-[11px] text-[var(--lc-danger)]"
         >
           <span className="truncate">{uploadError}</span>
           <button
@@ -212,44 +276,43 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
         </div>
       )}
 
-      {/* Name Search */}
-      <div className="relative mt-3">
-        <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lc-surf-mute)]" />
-        <label htmlFor="files-search-input" className="sr-only">
-          Search local files by name
-        </label>
-        <input
-          id="files-search-input"
-          data-testid="files-search-input"
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search files by name..."
-          className="w-full rounded-[7px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] py-1.5 pr-7 pl-8 text-[12.5px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none"
-        />
-        {searchQuery && (
-          <button
-            type="button"
-            aria-label="Clear file search"
-            onClick={() => setSearchQuery('')}
-            className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[var(--lc-surf-mute)] hover:text-[var(--lc-surf-ink)]"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        )}
-      </div>
-
-      {/* Sort Bar */}
+      {/* Single-row Search & Sort Bar */}
       <div className="mt-2 flex items-center gap-1.5">
-        <label htmlFor="files-sort-select" className="text-[11.5px] text-[var(--lc-panel-mute)]">
-          Sort:
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--lc-surf-mute)]" />
+          <label htmlFor="files-search-input" className="sr-only">
+            Search local files by name
+          </label>
+          <input
+            id="files-search-input"
+            data-testid="files-search-input"
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter files..."
+            className="w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] py-1 pr-6 pl-6.5 text-[11.5px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              aria-label="Clear file search"
+              onClick={() => setSearchQuery('')}
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-[var(--lc-surf-mute)] hover:text-[var(--lc-surf-ink)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+
+        <label htmlFor="files-sort-select" className="sr-only">
+          Sort files by
         </label>
         <select
           id="files-sort-select"
           data-testid="files-sort-select"
           value={sortBy}
           onChange={(e) => handleSortFieldChange(e.target.value as WorkspaceFileSortField)}
-          className="min-w-0 flex-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1 text-[12px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+          className="w-[88px] shrink-0 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-1.5 py-1 text-[11px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
         >
           {(Object.keys(SORT_LABELS) as WorkspaceFileSortField[]).map((field) => (
             <option key={field} value={field}>
@@ -263,132 +326,226 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
           aria-label={`Sort direction: ${sortDir === 'asc' ? 'ascending' : 'descending'}`}
           title={sortDir === 'asc' ? 'Ascending (click to reverse)' : 'Descending (click to reverse)'}
           onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-          className="inline-flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+          className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
         >
-          {sortDir === 'asc' ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
+          {sortDir === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />}
         </button>
       </div>
 
-      {/* Files List */}
-      <div className="mt-3.5 space-y-2">
-        {files.length === 0 ? (
-          <div className="rounded-[8px] border border-dashed border-[var(--lc-surf-line)] bg-[var(--lc-surface)]/75 px-3.5 py-5 text-center">
-            <FolderOpen className="mx-auto h-5 w-5 text-[var(--lc-surf-mute)]" />
-            <p className="mt-2 text-[12.5px] font-medium text-[var(--lc-surf-ink)]">
-              No saved workspace files yet
+      {/* Session Files (Attached / Generated / Explored in active chat) */}
+      {visibleSessionFiles.length > 0 && (
+        <div className="mt-2.5">
+          <div className="mb-1 flex items-center justify-between text-[10.5px] font-semibold tracking-wide text-[var(--lc-panel-mute)] uppercase">
+            <span>In this chat</span>
+            <span className="tabular-nums">{visibleSessionFiles.length}</span>
+          </div>
+          <div
+            data-testid="session-files-list"
+            className="divide-y divide-[var(--lc-surf-line)]/70 overflow-hidden rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)]"
+          >
+            {visibleSessionFiles.map((item) => {
+              const ext = getFileExtensionBadge(item.filename, item.language ?? '');
+              const kindMeta = SESSION_KIND_META[item.kind];
+              const hasContent = item.content.length > 0;
+              const isAlreadySaved = workspaceFilenameSet.has(item.filename.toLowerCase());
+              const sizeStr = hasContent
+                ? formatWorkspaceFileSize(computeUtf8Bytes(item.content))
+                : '';
+
+              return (
+                <div
+                  key={`${item.kind}-${item.id}`}
+                  data-testid={`session-file-${item.filename}`}
+                  className="flex items-center gap-1.5 px-2 py-1.5 text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)]/45"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPreviewSessionFile?.(item)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:opacity-85"
+                    title={`Preview ${item.filename}`}
+                  >
+                    <FileTypeIcon filename={item.filename} extension={ext} size={14} />
+                    <span className="truncate text-[12px] font-medium text-[var(--lc-surf-ink)]">
+                      {item.filename}
+                    </span>
+                  </button>
+
+                  <span
+                    className={`shrink-0 rounded-[4px] border px-1.5 py-[1px] text-[9.5px] font-semibold ${kindMeta.badgeClass}`}
+                  >
+                    {kindMeta.label}
+                  </span>
+
+                  {sizeStr && !compact && (
+                    <span className="shrink-0 text-[10.5px] text-[var(--lc-surf-mute)] tabular-nums">
+                      {sizeStr}
+                    </span>
+                  )}
+
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {onSaveSessionFileToWorkspace && hasContent && !isAlreadySaved && (
+                      <button
+                        type="button"
+                        onClick={() => onSaveSessionFileToWorkspace(item)}
+                        aria-label={`Save ${item.filename} to Files`}
+                        title="Save to persistent Files"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-accent)]"
+                      >
+                        <BookmarkPlus className="h-3 w-3" />
+                      </button>
+                    )}
+                    {hasContent && (
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadContent(item.filename, item.content)}
+                        aria-label={`Download ${item.filename}`}
+                        title="Download file"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                      >
+                        <Download className="h-3 w-3" />
+                      </button>
+                    )}
+                    {onPreviewSessionFile && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewSessionFile(item)}
+                        aria-label={`Preview ${item.filename}`}
+                        title="View file"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                      >
+                        <Eye className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Persistent Workspace Files */}
+      <div className="mt-2.5">
+        {sessionFiles.length > 0 && files.length > 0 && (
+          <div className="mb-1 flex items-center justify-between text-[10.5px] font-semibold tracking-wide text-[var(--lc-panel-mute)] uppercase">
+            <span>Saved across chats</span>
+            <span className="tabular-nums">{visibleFiles.length}</span>
+          </div>
+        )}
+
+        {files.length === 0 && sessionFiles.length === 0 ? (
+          <div className="rounded-[8px] border border-dashed border-[var(--lc-surf-line)] bg-[var(--lc-surface)]/75 px-3 py-4 text-center">
+            <FolderOpen className="mx-auto h-4 w-4 text-[var(--lc-surf-mute)]" />
+            <p className="mt-1.5 text-[12px] font-medium text-[var(--lc-surf-ink)]">
+              No files in this chat yet
             </p>
-            <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--lc-surf-mute)]">
-              Upload files here or tell the model in chat to remember a file—models can reference
-              them in any session without re-uploading.
+            <p className="mt-0.5 text-[11px] leading-snug text-[var(--lc-surf-mute)]">
+              Upload files here or attach/generate files in chat for quick access.
             </p>
           </div>
-        ) : visibleFiles.length === 0 ? (
-          <div className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3.5 py-5 text-center text-[12px] text-[var(--lc-surf-mute)]">
+        ) : visibleFiles.length === 0 && visibleSessionFiles.length === 0 ? (
+          <div className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-4 text-center text-[11.5px] text-[var(--lc-surf-mute)]">
             No files match &ldquo;{searchQuery}&rdquo;.
           </div>
-        ) : (
-          visibleFiles.map((file) => {
-            const ext = getWorkspaceFileExtension(file);
-            const lines = countLines(file.content);
-            return (
-              <div
-                key={file.id}
-                data-testid={`workspace-file-${file.filename}`}
-                className="rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-2.5 text-[var(--lc-surf-ink)] transition-colors hover:border-[var(--lc-accent)]/45"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onPreviewFile(file)}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left hover:opacity-85"
-                    title={`Open ${file.filename}`}
-                  >
-                    <FileTypeIcon filename={file.filename} extension={ext} size={16} />
-                    <span className="truncate font-mono text-[12.5px] font-semibold text-[var(--lc-surf-ink)]">
-                      {file.filename}
-                    </span>
-                    <span className="shrink-0 rounded-[4px] border border-[var(--lc-surf-line)] bg-[var(--lc-surf-hover)] px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-[var(--lc-surf-ink2)]">
-                      {ext}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={file.lockedByUser}
-                    data-testid={`file-lock-toggle-${file.filename}`}
-                    onClick={() => onToggleFileLock(file.id, !file.lockedByUser)}
-                    title={
-                      file.lockedByUser
-                        ? 'Locked: LLMs cannot edit this file (click to unlock)'
-                        : 'Unlocked: LLMs can edit this file if global edits are enabled (click to lock)'
-                    }
-                    className={`inline-flex shrink-0 items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors ${
-                      file.lockedByUser
-                        ? 'border-[var(--lc-warn)]/45 bg-[var(--lc-warn)]/12 text-[var(--lc-warn)]'
-                        : 'border-[var(--lc-surf-line)] bg-[var(--lc-surf-hover)]/75 text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
-                    }`}
-                  >
-                    {file.lockedByUser ? (
-                      <>
-                        <Lock className="h-3 w-3" />
-                        <span>Locked</span>
-                      </>
-                    ) : (
-                      <>
-                        <LockOpen className="h-3 w-3" />
-                        <span>Editable</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--lc-surf-mute)]">
-                  <span className="truncate">
-                    {lines} {lines === 1 ? 'line' : 'lines'} · {formatWorkspaceFileSize(file.sizeBytes)} ·{' '}
-                    {formatRelativeTime(file.updatedAt)}
-                  </span>
-                </div>
-
-                <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--lc-surf-line)] pt-1.5">
-                  <span className="text-[10.5px] text-[var(--lc-surf-mute)]">
-                    {SOURCE_LABELS[file.source]}
-                  </span>
-                  <div className="flex items-center gap-1">
+        ) : visibleFiles.length > 0 ? (
+          <div className="divide-y divide-[var(--lc-surf-line)]/70 overflow-hidden rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)]">
+            {visibleFiles.map((file) => {
+              const ext = getWorkspaceFileExtension(file);
+              const lines = countLines(file.content);
+              return (
+                <div
+                  key={file.id}
+                  data-testid={`workspace-file-${file.filename}`}
+                  className={`text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)]/35 ${
+                    compact ? 'px-2 py-1.5' : 'px-2.5 py-2'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => onPreviewFile(file)}
-                      aria-label={`Preview ${file.filename}`}
-                      title="View file"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:opacity-85"
+                      title={`Open ${file.filename}`}
                     >
-                      <Eye className="h-3.5 w-3.5" />
+                      <FileTypeIcon filename={file.filename} extension={ext} size={14} />
+                      <span className="truncate text-[12px] font-semibold text-[var(--lc-surf-ink)]">
+                        {file.filename}
+                      </span>
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => handleDownloadFile(file)}
-                      aria-label={`Download ${file.filename}`}
-                      title="Download file"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                      role="switch"
+                      aria-checked={file.lockedByUser}
+                      data-testid={`file-lock-toggle-${file.filename}`}
+                      onClick={() => onToggleFileLock(file.id, !file.lockedByUser)}
+                      title={
+                        file.lockedByUser
+                          ? 'Locked: LLMs cannot edit this file (click to unlock)'
+                          : 'Unlocked: LLMs can edit this file if global edits are enabled (click to lock)'
+                      }
+                      className={`inline-flex shrink-0 items-center gap-0.5 rounded-[4px] border px-1.5 py-[1px] text-[10px] font-semibold transition-colors ${
+                        file.lockedByUser
+                          ? 'border-[var(--lc-warn)]/45 bg-[var(--lc-warn)]/12 text-[var(--lc-warn)]'
+                          : 'border-[var(--lc-surf-line)] bg-[var(--lc-surf-hover)]/75 text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                      }`}
                     >
-                      <Download className="h-3.5 w-3.5" />
+                      {file.lockedByUser ? (
+                        <>
+                          <Lock className="h-2.5 w-2.5" />
+                          <span>Locked</span>
+                        </>
+                      ) : (
+                        <>
+                          <LockOpen className="h-2.5 w-2.5" />
+                          <span>Editable</span>
+                        </>
+                      )}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteFile(file.id)}
-                      data-testid={`file-delete-${file.filename}`}
-                      aria-label={`Delete ${file.filename}`}
-                      title="Remove from Files tab"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--lc-surf-mute)] hover:bg-[var(--lc-danger)]/10 hover:text-[var(--lc-danger)]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => onPreviewFile(file)}
+                        aria-label={`Preview ${file.filename}`}
+                        title="View file"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                      >
+                        <Eye className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadContent(file.filename, file.content)}
+                        aria-label={`Download ${file.filename}`}
+                        title="Download file"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                      >
+                        <Download className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteFile(file.id)}
+                        data-testid={`file-delete-${file.filename}`}
+                        aria-label={`Delete ${file.filename}`}
+                        title="Remove from Files tab"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--lc-surf-mute)] hover:bg-[var(--lc-danger)]/10 hover:text-[var(--lc-danger)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="mt-0.5 flex items-center gap-1.5 pl-[20px] text-[10.5px] text-[var(--lc-surf-mute)] tabular-nums">
+                    <span className="truncate">
+                      {lines}L · {formatWorkspaceFileSize(file.sizeBytes)} ·{' '}
+                      {SOURCE_LABELS[file.source]} · {formatRelativeTime(file.updatedAt)}
+                    </span>
                   </div>
                 </div>
-              </div>
-            );
-          })
-        )}
+              );
+            })}
+          </div>
+        ) : null}
       </div>
     </div>
   );

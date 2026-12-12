@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { AlertTriangle, FolderOpen, X } from 'lucide-react';
 import { ChatView } from './components/chat/ChatView';
 import { RightSidebarPanel, type RightSidebarTab } from './components/chat/RightSidebarPanel';
+import type { SessionFileItem } from './components/chat/FilesPanel';
 import { LowConLogoMark } from './components/layout/LowConBrand';
 import { SidebarNav } from './components/layout/SidebarNav';
 import {
@@ -108,13 +109,15 @@ import {
   FILE_PREVIEW_MIN_WIDTH,
   LEFT_SIDEBAR_MIN,
   loadSidebarLayoutState,
-  RIGHT_SIDEBAR_DEFAULT,
   RIGHT_SIDEBAR_MIN,
   saveSidebarLayoutState,
   type SidebarLayoutState,
 } from './core/sidebarLayout';
 import {
   clearActiveVaultKey,
+  clampCompactSidebarHeight,
+  clampCompactSidebarWidth,
+  COMPACT_SIDEBAR_MIN_HEIGHT,
   createUuid,
   createWorkspaceAccountApi,
   createWorkspaceStarterForAccount,
@@ -126,13 +129,16 @@ import {
   getUrlPinnedAccountId,
   isVaultModeActive,
   isVaultSealed,
+  loadCompactSidebarSize,
   loadUnsealedWorkspace,
   lockActiveVaultNow,
   persistActiveWorkspace,
   pruneExpiredSessions,
   resetAndWipeVault,
   resetIsolatedAccountWorkspace,
+  resolveCompactSidebarPosition,
   resolveOrCreateEmptySession,
+  saveCompactSidebarSize,
   saveThemePreference,
   saveTypographyPreference,
   sealWorkspaceVault,
@@ -141,6 +147,7 @@ import {
   syncWorkspaceWithServer,
   TEST_ACCOUNT_ID,
   unsealWorkspaceVault,
+  type CompactSidebarSize,
   type WorkspaceAccountInfo,
 } from './core/storage';
 import { loadFontFamilyStylesheets } from './core/fontLoader';
@@ -715,17 +722,25 @@ export const App: React.FC = () => {
   const [sidebarLayout, setSidebarLayout] = useState<SidebarLayoutState>(() =>
     loadSidebarLayoutState(),
   );
+  const [compactSidebarSize, setCompactSidebarSize] = useState<CompactSidebarSize>(() =>
+    loadCompactSidebarSize(),
+  );
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+  const [viewportHeight, setViewportHeight] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerHeight : 900,
   );
   const [mobileDrawer, setMobileDrawer] = useState<'none' | 'left' | 'right'>('none');
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onResize = () => {
-      const next = window.innerWidth;
-      setViewportWidth(next);
-      if (next >= 900) {
+      const nextWidth = window.innerWidth;
+      const nextHeight = window.innerHeight;
+      setViewportWidth(nextWidth);
+      setViewportHeight(nextHeight);
+      if (nextWidth >= 900) {
         setMobileDrawer('none');
       }
     };
@@ -740,6 +755,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     saveSidebarLayoutState(sidebarLayout);
   }, [sidebarLayout]);
+
+  useEffect(() => {
+    saveCompactSidebarSize(compactSidebarSize);
+  }, [compactSidebarSize]);
 
   const handleToggleLeftSidebar = useCallback(() => {
     if (isCompactViewport) {
@@ -770,6 +789,25 @@ export const App: React.FC = () => {
       rightWidth: clampRightSidebarWidth(nextWidth),
     }));
   }, []);
+
+  const handleResizeCompactDimensions = useCallback(
+    (dims: { width?: number; height?: number | null }) => {
+      const leftOccupied = effectiveLeftOpen ? sidebarLayout.leftWidth + 24 : 24;
+      const maxWidth = Math.max(RIGHT_SIDEBAR_MIN, viewportWidth - leftOccupied - 340);
+      const maxHeight = Math.max(COMPACT_SIDEBAR_MIN_HEIGHT, viewportHeight - 104);
+      setCompactSidebarSize((prev) => ({
+        width:
+          dims.width !== undefined
+            ? clampCompactSidebarWidth(dims.width, maxWidth)
+            : prev.width,
+        height:
+          dims.height !== undefined
+            ? clampCompactSidebarHeight(dims.height, maxHeight)
+            : prev.height,
+      }));
+    },
+    [effectiveLeftOpen, sidebarLayout.leftWidth, viewportHeight, viewportWidth],
+  );
   const [composerText, setComposerText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<AttachedFileAttachment[]>([]);
   const [attachedImages, setAttachedImages] = useState<AttachedImageAttachment[]>([]);
@@ -7381,6 +7419,61 @@ export const App: React.FC = () => {
     [workspace.workspaceFiles],
   );
 
+  const activeSessionFiles = useMemo<SessionFileItem[]>(() => {
+    if (!activeSession || currentTab === 'agent') return [];
+    const byKey = new Map<string, SessionFileItem>();
+
+    for (const msg of activeSession.messages) {
+      for (const att of msg.attachedFiles ?? []) {
+        byKey.set(`attached:${att.name.toLowerCase()}`, {
+          id: `${msg.id}-${att.name}`,
+          filename: att.name,
+          content: att.content,
+          kind: 'attached',
+          language: inferLanguageFromFilename(att.name),
+          createdAt: msg.createdAt,
+        });
+      }
+      for (const gen of msg.generatedFiles ?? []) {
+        byKey.set(`generated:${gen.filename.toLowerCase()}`, {
+          id: gen.id,
+          filename: gen.filename,
+          content: gen.content,
+          kind: 'generated',
+          language: gen.language,
+          artifact: gen,
+          createdAt: gen.updatedAt ?? gen.createdAt,
+        });
+      }
+      for (const act of msg.actionEntries ?? []) {
+        if (act.kind === 'read' && act.path) {
+          const base = getDisplayBasename(act.path);
+          byKey.set(`explored:${act.path.toLowerCase()}`, {
+            id: act.id,
+            filename: act.path,
+            content: '',
+            kind: 'explored',
+            language: inferLanguageFromFilename(base),
+            createdAt: msg.createdAt,
+          });
+        }
+      }
+    }
+
+    for (const att of attachedFiles) {
+      byKey.set(`attached:${att.name.toLowerCase()}`, {
+        id: `draft-${att.name}`,
+        filename: att.name,
+        content: att.content,
+        kind: 'attached',
+        language: inferLanguageFromFilename(att.name),
+        createdAt: Date.now(),
+      });
+    }
+
+    return Array.from(byKey.values()).reverse();
+  }, [activeSession, attachedFiles, currentTab]);
+
   const handleUploadWorkspaceFiles = useCallback(
     (items: Array<{ filename: string; content: string }>) => {
       setBannerError(null);
@@ -7932,14 +8025,32 @@ export const App: React.FC = () => {
                   !hasActivePreview &&
                   effectiveRightOpen,
               );
+              const compactPosition = resolveCompactSidebarPosition(
+                workspace.settings.compactSidebarPosition,
+              );
+              const leftOccupiedWidth = effectiveLeftOpen ? sidebarLayout.leftWidth + 24 : 24;
+              const maxCompactWidth = Math.max(
+                RIGHT_SIDEBAR_MIN,
+                viewportWidth - leftOccupiedWidth - 340,
+              );
+              const maxCompactHeight = Math.max(COMPACT_SIDEBAR_MIN_HEIGHT, viewportHeight - 104);
+              const effectiveCompactWidth = clampCompactSidebarWidth(
+                compactSidebarSize.width,
+                maxCompactWidth,
+              );
+              const effectiveCompactHeight = clampCompactSidebarHeight(
+                compactSidebarSize.height,
+                maxCompactHeight,
+              );
               const rightPanelWidth = isCompactViewport
                 ? compactRightWidth
-                : workspace.settings.floatingRightSidebar && desktopRightWidth === RIGHT_SIDEBAR_DEFAULT
-                  ? 304
+                : isFloatingRightWindow
+                  ? effectiveCompactWidth
                   : desktopRightWidth;
               const rightSidebarElement = effectiveRightOpen ? (
                 <RightSidebarPanel
                   floatingWindow={Boolean(workspace.settings.floatingRightSidebar && !isCompactViewport)}
+                  compactPosition={compactPosition}
                   mode={currentTab === 'agent' ? 'agent' : 'chat'}
                   activeTab={rightSidebarTab}
                   onSelectTab={setRightSidebarTab}
@@ -8007,6 +8118,7 @@ export const App: React.FC = () => {
                   onHoverSegment={setHoveredSegment}
                   onOpenPromptInspector={() => setShowPromptInspector(true)}
                   workspaceFiles={workspace.workspaceFiles}
+                  sessionFiles={activeSessionFiles}
                   allowAiFileEdits={workspace.settings.allowAiFileEdits}
                   onUploadWorkspaceFiles={handleUploadWorkspaceFiles}
                   onToggleWorkspaceFileLock={handleToggleWorkspaceFileLock}
@@ -8018,6 +8130,35 @@ export const App: React.FC = () => {
                       workspaceFileId: wf.id,
                     })
                   }
+                  onPreviewSessionFile={(item) => {
+                    if (item.kind === 'explored') {
+                      void handleOpenProjectFileByPath(item.filename, activeSession.id);
+                      return;
+                    }
+                    const artifact: GeneratedFileArtifact = item.artifact ?? {
+                      id: `session_${item.kind}_${item.id}`,
+                      filename: item.filename,
+                      title: formatTitleFromFilename(item.filename),
+                      language: item.language ?? inferLanguageFromFilename(item.filename),
+                      content: item.content,
+                      createdAt: item.createdAt ?? Date.now(),
+                    };
+                    setPreviewFile({
+                      file: artifact,
+                      sessionId: activeSession.id,
+                    });
+                  }}
+                  onSaveSessionFileToWorkspace={(item) => {
+                    const artifact: GeneratedFileArtifact = item.artifact ?? {
+                      id: `session_${item.kind}_${item.id}`,
+                      filename: item.filename,
+                      title: formatTitleFromFilename(item.filename),
+                      language: item.language ?? inferLanguageFromFilename(item.filename),
+                      content: item.content,
+                      createdAt: item.createdAt ?? Date.now(),
+                    };
+                    handleSaveArtifactToWorkspaceFiles(artifact);
+                  }}
                   onOpenFileSettings={() => {
                     setRequestedSettingsCategory((prev) => ({
                       category: 'tools',
@@ -8026,7 +8167,25 @@ export const App: React.FC = () => {
                     setActiveOverlay('settings');
                   }}
                   width={rightPanelWidth}
-                  onResizeWidth={isCompactViewport ? undefined : handleResizeRightSidebar}
+                  maxWidth={isFloatingRightWindow ? maxCompactWidth : undefined}
+                  height={isFloatingRightWindow ? effectiveCompactHeight : undefined}
+                  minHeight={COMPACT_SIDEBAR_MIN_HEIGHT}
+                  maxHeight={isFloatingRightWindow ? maxCompactHeight : undefined}
+                  onResizeWidth={
+                    isCompactViewport
+                      ? undefined
+                      : isFloatingRightWindow
+                        ? (w) => handleResizeCompactDimensions({ width: w })
+                        : handleResizeRightSidebar
+                  }
+                  onResizeHeight={
+                    isFloatingRightWindow
+                      ? (h) => handleResizeCompactDimensions({ height: h })
+                      : undefined
+                  }
+                  onResizeDimensions={
+                    isFloatingRightWindow ? handleResizeCompactDimensions : undefined
+                  }
                 />
               ) : null;
 
@@ -8182,7 +8341,14 @@ export const App: React.FC = () => {
                     {isFloatingRightWindow && rightSidebarElement && (
                       <div
                         data-testid="floating-right-window-slot"
-                        className="flex h-full shrink-0 items-start py-5 pr-5 pl-2"
+                        data-compact-position={compactPosition}
+                        className={`flex h-full shrink-0 py-5 pr-5 pl-2 ${
+                          compactPosition === 'bottom-right'
+                            ? 'items-end'
+                            : compactPosition === 'middle-right'
+                              ? 'items-center'
+                              : 'items-start'
+                        }`}
                       >
                         {rightSidebarElement}
                       </div>

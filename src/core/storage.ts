@@ -27,6 +27,7 @@ import type {
   BackendType,
   ChatMessageAlignment,
   ChatRetentionPeriod,
+  CompactSidebarPosition,
   FontFamilyPresetId,
   LocalPermissionMode,
   MemoryNote,
@@ -60,7 +61,17 @@ const THEME_PREF_STORAGE_KEY = 'lowcon.theme.pref.v1';
 const TYPOGRAPHY_PREF_STORAGE_KEY = 'lowcon.typography.pref.v1';
 const SYNC_META_STORAGE_KEY = 'lowcon.sync.meta.v1';
 const ACTIVE_ACCOUNT_STORAGE_KEY = 'lowcon.active_account.v1';
+const COMPACT_SIDEBAR_SIZE_STORAGE_KEY = 'lowcon.compact_sidebar_size.v1';
 const DEFAULT_BUILTIN_MAX_CONTEXT = 131072;
+
+export const COMPACT_SIDEBAR_DEFAULT_WIDTH = 320;
+export const COMPACT_SIDEBAR_MIN_HEIGHT = 240;
+export const COMPACT_SIDEBAR_MAX_HEIGHT = 960;
+
+export interface CompactSidebarSize {
+  width: number;
+  height: number | null;
+}
 
 export const DEFAULT_ACCOUNT_ID = 'default';
 export const TEST_ACCOUNT_ID = 'test';
@@ -299,6 +310,61 @@ export function resolveChatMessageAlignment(raw?: unknown): ChatMessageAlignment
   return raw === 'right' ? 'right' : 'left';
 }
 
+export function resolveCompactSidebarPosition(raw?: unknown): CompactSidebarPosition {
+  if (raw === 'middle-right' || raw === 'bottom-right') return raw;
+  return 'top-right';
+}
+
+export function clampCompactSidebarWidth(width: number, maxWidth = 1040): number {
+  const effectiveMax = Math.max(260, Math.round(maxWidth));
+  if (!Number.isFinite(width)) return Math.min(COMPACT_SIDEBAR_DEFAULT_WIDTH, effectiveMax);
+  return Math.max(260, Math.min(effectiveMax, Math.round(width)));
+}
+
+export function clampCompactSidebarHeight(
+  height: number | null | undefined,
+  maxHeight = COMPACT_SIDEBAR_MAX_HEIGHT,
+): number | null {
+  if (height === null || height === undefined || !Number.isFinite(height)) return null;
+  const effectiveMax = Math.max(COMPACT_SIDEBAR_MIN_HEIGHT, Math.round(maxHeight));
+  return Math.max(COMPACT_SIDEBAR_MIN_HEIGHT, Math.min(effectiveMax, Math.round(height)));
+}
+
+export function loadCompactSidebarSize(): CompactSidebarSize {
+  const defaults: CompactSidebarSize = {
+    width: COMPACT_SIDEBAR_DEFAULT_WIDTH,
+    height: null,
+  };
+  try {
+    const raw = globalThis.localStorage?.getItem(COMPACT_SIDEBAR_SIZE_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<CompactSidebarSize>;
+    return {
+      width:
+        typeof parsed.width === 'number'
+          ? clampCompactSidebarWidth(parsed.width)
+          : defaults.width,
+      height: clampCompactSidebarHeight(parsed.height),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveCompactSidebarSize(size: CompactSidebarSize): void {
+  try {
+    globalThis.localStorage?.setItem(
+      COMPACT_SIDEBAR_SIZE_STORAGE_KEY,
+      JSON.stringify({
+        width: clampCompactSidebarWidth(size.width),
+        height: clampCompactSidebarHeight(size.height),
+      }),
+    );
+  } catch {
+    // Ignore storage quota errors for non-sensitive UI geometry
+  }
+}
+
 export function getChatRetentionMaxAgeMs(period?: ChatRetentionPeriod): number | null {
   const days = CHAT_RETENTION_DAYS[resolveChatRetentionPeriod(period)];
   return days === null ? null : days * 24 * 60 * 60 * 1000;
@@ -388,6 +454,7 @@ export function createDefaultSettings(): AppSettings {
     inlineContextBarEnabled: true,
     mergeToolUseAndThinking: false,
     floatingRightSidebar: false,
+    compactSidebarPosition: 'top-right',
     effortLevel: 'medium',
     promptEffortEnabled: false,
     promptEffortPrompts: { ...DEFAULT_PROMPT_EFFORT_PROMPTS },
@@ -529,6 +596,7 @@ function sanitizeLoadedSettings(
     chatRetentionPeriod: resolveChatRetentionPeriod(rawSettings?.chatRetentionPeriod),
     mergeToolUseAndThinking: rawSettings?.mergeToolUseAndThinking === true,
     floatingRightSidebar: rawSettings?.floatingRightSidebar === true,
+    compactSidebarPosition: resolveCompactSidebarPosition(rawSettings?.compactSidebarPosition),
     promptEffortPrompts: {
       ...DEFAULT_PROMPT_EFFORT_PROMPTS,
       ...(rawSettings?.promptEffortPrompts ?? {}),

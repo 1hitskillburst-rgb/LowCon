@@ -104,6 +104,92 @@ export const VerticalContextStack: React.FC<VerticalStackProps> = ({
   );
 };
 
+export const HorizontalContextBar: React.FC<VerticalStackProps> = ({
+  budget,
+  hoveredKey,
+  onHoverChange,
+}) => {
+  const visibleSegments = budget.segments.filter((seg) => seg.tokens > 0);
+  const sumVisible = visibleSegments.reduce((sum, seg) => sum + seg.tokens, 0);
+  const total = Math.max(1, budget.totalLimit, sumVisible);
+
+  return (
+    <div
+      data-testid="horizontal-context-bar"
+      className="flex h-[12px] w-full items-stretch gap-[2px]"
+      onMouseLeave={() => onHoverChange(null)}
+      aria-label="Horizontal context budget bar"
+    >
+      {visibleSegments.map((seg) => {
+        const pct = Math.max(1.8, (seg.tokens / total) * 100);
+        const isHovered = hoveredKey === seg.key;
+        const isDimmed = hoveredKey !== null && !isHovered;
+
+        return (
+          <div
+            key={`${seg.key}-${seg.name}`}
+            style={{
+              flexGrow: pct,
+              flexBasis: 0,
+              minWidth: '4px',
+              backgroundColor: seg.isFree ? 'transparent' : SEGMENT_CSS_VARS[seg.key] || seg.color,
+              opacity: isDimmed ? 0.25 : 1,
+            }}
+            onMouseEnter={() => onHoverChange(seg.key)}
+            title={`${seg.name}: ${formatNumber(seg.tokens)} tokens — ${seg.description}`}
+            className={`h-full rounded-[3px] transition-opacity ${
+              seg.isFree ? 'border-[1.5px] border-[var(--lc-seg-tpl)]' : ''
+            }`}
+          />
+        );
+      })}
+    </div>
+  );
+};
+
+export const CompactContextSegmentCell: React.FC<RowProps> = ({
+  segment,
+  isHovered,
+  onHoverChange,
+}) => {
+  return (
+    <div
+      onMouseEnter={() => onHoverChange(segment.key)}
+      onMouseLeave={() => onHoverChange(null)}
+      title={`${segment.name}: ${formatNumber(segment.tokens)} tokens — ${segment.description}`}
+      className={`flex items-center justify-between gap-1.5 rounded-[4px] px-1.5 py-0.5 transition-colors ${
+        isHovered ? 'bg-[var(--lc-hover)]' : ''
+      }`}
+    >
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span
+          aria-hidden="true"
+          style={{
+            backgroundColor: segment.isFree
+              ? 'transparent'
+              : SEGMENT_CSS_VARS[segment.key] || segment.color,
+          }}
+          className={`h-2 w-2 shrink-0 rounded-[1px] ${
+            segment.isFree ? 'border border-[var(--lc-seg-tpl)]' : ''
+          }`}
+        />
+        <span className="truncate text-[11px] font-medium text-[var(--lc-panel-ink)]">
+          {segment.name}
+        </span>
+      </div>
+      <span
+        className={`shrink-0 text-[11px] font-semibold tabular-nums ${
+          segment.isFree && segment.tokens > 0
+            ? 'text-[var(--lc-success)]'
+            : 'text-[var(--lc-panel-ink2)]'
+        }`}
+      >
+        {formatNumber(segment.tokens)}
+      </span>
+    </div>
+  );
+};
+
 interface RowProps {
   segment: ContextSegment;
   isHovered: boolean;

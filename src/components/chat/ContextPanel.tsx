@@ -18,10 +18,16 @@ import type {
   MemoryNote,
   TurnContextBudget,
 } from '../../core/types';
-import { ContextSegmentRow, VerticalContextStack } from './ContextBudgetViz';
+import {
+  CompactContextSegmentCell,
+  ContextSegmentRow,
+  HorizontalContextBar,
+  VerticalContextStack,
+} from './ContextBudgetViz';
 
 interface ContextPanelProps {
   embedded?: boolean;
+  compact?: boolean;
   budget: TurnContextBudget;
   previewWarning?: string | null;
   excludedCandidates?: ExcludedCandidate[];
@@ -44,8 +50,9 @@ const MetricBarRow: React.FC<{
   pct: number;
   title?: string;
   mutedValue?: boolean;
+  compact?: boolean;
   testId: string;
-}> = ({ label, value, pct, title, mutedValue = false, testId }) => {
+}> = ({ label, value, pct, title, mutedValue = false, compact = false, testId }) => {
   const clamped = Math.max(0, Math.min(100, pct));
   const fillClass =
     clamped >= 95
@@ -54,8 +61,12 @@ const MetricBarRow: React.FC<{
         ? 'bg-[var(--lc-warn)]'
         : 'bg-[var(--lc-panel-ink2)]/75';
   return (
-    <div data-testid={testId} title={title} className="flex items-center gap-2.5">
-      <span className="w-[52px] shrink-0 whitespace-nowrap text-[12px] text-[var(--lc-panel-mute)]">
+    <div data-testid={testId} title={title} className="flex items-center gap-2">
+      <span
+        className={`${
+          compact ? 'w-[46px] text-[11px]' : 'w-[52px] text-[12px]'
+        } shrink-0 whitespace-nowrap text-[var(--lc-panel-mute)]`}
+      >
         {label}
       </span>
       <div
@@ -73,7 +84,9 @@ const MetricBarRow: React.FC<{
         />
       </div>
       <span
-        className={`w-[108px] shrink-0 whitespace-nowrap text-right font-mono text-[11px] tabular-nums ${
+        className={`${
+          compact ? 'w-[96px] text-[11px]' : 'w-[108px] text-[11.5px]'
+        } shrink-0 whitespace-nowrap text-right tabular-nums ${
           mutedValue ? 'text-[var(--lc-panel-mute)]' : 'text-[var(--lc-panel-ink2)]'
         }`}
       >
@@ -85,6 +98,7 @@ const MetricBarRow: React.FC<{
 
 export const ContextPanel: React.FC<ContextPanelProps> = ({
   embedded = false,
+  compact = false,
   budget,
   previewWarning,
   excludedCandidates = [],
@@ -182,7 +196,177 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
     return parts.join(' & ');
   })();
 
-  const content = (
+  const content = compact ? (
+    <>
+      {/* Compact Header */}
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-[13px] font-bold text-[var(--lc-panel-ink)]">Context window</h2>
+        <span className="text-[11.5px] text-[var(--lc-panel-mute)]">{limitLabel}</span>
+      </div>
+
+      {/* Compact Token Packed Summary */}
+      <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+        <div className="flex items-baseline gap-1.5">
+          <span
+            data-testid="context-packed-tokens"
+            className={`text-[22px] leading-none font-bold tracking-tight tabular-nums ${
+              isOverBudget ? 'text-[var(--lc-danger)]' : 'text-[var(--lc-panel-ink)]'
+            }`}
+          >
+            {formatNumber(packed)}
+          </span>
+          <span className="text-[11.5px] text-[var(--lc-panel-mute)]">
+            of {formatNumber(budget.totalLimit)} · {Math.round(pct)}%
+          </span>
+        </div>
+      </div>
+
+      <p
+        data-testid="context-capacity-summary"
+        className={`mt-0.5 text-[11.5px] leading-snug ${
+          isOverBudget ? 'font-medium text-[var(--lc-danger)]' : 'text-[var(--lc-panel-ink2)]'
+        }`}
+      >
+        {overflowTokens > 0
+          ? `Over prompt budget by ${formatNumber(overflowTokens)} tokens.`
+          : free === 0
+            ? 'Prompt budget full — oldest turns trim next.'
+            : `${formatNumber(free)} free for history or memory.`}
+      </p>
+
+      {previewWarning && (
+        <div
+          role="alert"
+          data-testid="context-overflow-warning"
+          className="mt-1.5 rounded-[6px] border border-[var(--lc-danger)]/40 bg-[var(--lc-danger)]/10 px-2 py-1 text-[11px] leading-snug text-[var(--lc-danger)]"
+        >
+          {previewWarning}
+        </div>
+      )}
+
+      {excludedCandidates.length > 0 && (
+        <button
+          type="button"
+          data-testid="context-trimmed-notice"
+          onClick={onOpenPromptInspector}
+          className="mt-1.5 flex w-full items-center justify-between rounded-[6px] border border-[var(--lc-warn)]/40 bg-[var(--lc-warn)]/10 px-2 py-1 text-left text-[11px] font-medium text-[var(--lc-panel-ink)] transition-colors hover:bg-[var(--lc-warn)]/15"
+        >
+          <span className="truncate">{trimmedSummaryLabel} trimmed</span>
+          <span className="ml-2 shrink-0 font-semibold text-[var(--lc-accent)]">Inspect</span>
+        </button>
+      )}
+
+      {/* Horizontal Context Bar + 2-Column Segment Grid */}
+      <div className="mt-2.5">
+        <HorizontalContextBar
+          budget={budget}
+          hoveredKey={hoveredSegment}
+          onHoverChange={onHoverSegment}
+        />
+        <div className="mt-2 grid grid-cols-2 gap-x-2 gap-y-0.5">
+          {budget.segments.map((seg) => (
+            <CompactContextSegmentCell
+              key={`${seg.key}-${seg.name}`}
+              segment={seg}
+              isHovered={hoveredSegment === seg.key}
+              onHoverChange={onHoverSegment}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* Inspect Exact Prompt Button */}
+      <button
+        type="button"
+        onClick={onOpenPromptInspector}
+        className="mt-2.5 h-[30px] w-full rounded-[7px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[12px] font-semibold text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)]"
+      >
+        Inspect exact prompt
+      </button>
+
+      {/* Active Session Task Goal (Compact) */}
+      <div className="mt-2.5 border-t border-[var(--lc-panel-line)] pt-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[12px] font-bold text-[var(--lc-panel-ink)]">Active task goal</h3>
+          {!isEditingGoal && (
+            <div className="flex items-center gap-2">
+              {taskGoal?.trim() && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateTaskGoal('')}
+                  className="text-[11px] font-medium text-[var(--lc-panel-mute)] hover:text-[var(--lc-danger)]"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setGoalDraft(taskGoal ?? '');
+                  setIsEditingGoal(true);
+                }}
+                className="text-[11.5px] font-semibold text-[var(--lc-accent)] hover:underline"
+              >
+                {taskGoal?.trim() ? 'Edit' : 'Set goal'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {isEditingGoal ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onUpdateTaskGoal(goalDraft);
+              setIsEditingGoal(false);
+            }}
+            className="mt-1.5 space-y-1.5"
+          >
+            <label htmlFor="session-task-goal-input" className="sr-only">
+              Active session task goal
+            </label>
+            <textarea
+              id="session-task-goal-input"
+              rows={2}
+              value={goalDraft}
+              onChange={(e) => setGoalDraft(e.target.value)}
+              placeholder="e.g. Keep answers under 150 words"
+              className="w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1 text-[11.5px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none"
+            />
+            <div className="flex justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setGoalDraft(taskGoal ?? '');
+                  setIsEditingGoal(false);
+                }}
+                className="rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-[5px] bg-[var(--lc-accent)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+              >
+                Save
+              </button>
+            </div>
+          </form>
+        ) : taskGoal?.trim() ? (
+          <p
+            data-testid="active-task-goal-display"
+            className="mt-1 line-clamp-2 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1 text-[11.5px] leading-snug text-[var(--lc-surf-ink)]"
+          >
+            {taskGoal}
+          </p>
+        ) : (
+          <p className="mt-0.5 text-[11.5px] italic text-[var(--lc-panel-mute)]">
+            No task goal set for this session.
+          </p>
+        )}
+      </div>
+    </>
+  ) : (
     <>
       {/* Header */}
       <div className="flex items-center justify-between">
@@ -408,13 +592,16 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
     <div
       data-testid="system-performance-metrics"
       aria-label="System performance metrics"
-      className="shrink-0 space-y-2 border-t border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-[22px] py-3.5"
+      className={`shrink-0 border-t border-[var(--lc-panel-line)] bg-[var(--lc-panel)] ${
+        compact ? 'space-y-1 px-3.5 py-2' : 'space-y-2 px-[22px] py-3.5'
+      }`}
     >
       <MetricBarRow
         label="CPU"
         value={metrics ? `${metrics.cpuPct}%` : '--%'}
         pct={metrics?.cpuPct ?? 0}
         mutedValue={!metrics}
+        compact={compact}
         testId="metric-row-cpu"
       />
       <MetricBarRow
@@ -426,6 +613,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
         }
         pct={metrics?.memory.pct ?? 0}
         mutedValue={!metrics}
+        compact={compact}
         testId="metric-row-memory"
       />
       <MetricBarRow
@@ -445,6 +633,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
             : undefined)
         }
         mutedValue={!metrics?.vram}
+        compact={compact}
         testId="metric-row-vram"
       />
       <MetricBarRow
@@ -458,6 +647,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
         }
         pct={metrics?.disk?.pct ?? 0}
         mutedValue={!metrics?.disk}
+        compact={compact}
         testId="metric-row-disk"
       />
     </div>
@@ -466,7 +656,13 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   if (embedded) {
     return (
       <div className="flex min-h-0 flex-1 flex-col text-[var(--lc-panel-ink)]">
-        <div className="min-h-0 flex-1 overflow-y-auto px-[22px] pt-4 pb-5">{content}</div>
+        <div
+          className={`min-h-0 flex-1 overflow-y-auto ${
+            compact ? 'px-3.5 pt-2.5 pb-2.5' : 'px-[22px] pt-4 pb-5'
+          }`}
+        >
+          {content}
+        </div>
         {metricsFooter}
       </div>
     );

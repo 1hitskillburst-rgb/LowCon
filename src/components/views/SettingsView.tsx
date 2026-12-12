@@ -46,6 +46,7 @@ import {
   DEFAULT_PROMPT_EFFORT_PROMPTS,
   resolveChatMessageAlignment,
   resolveChatRetentionPeriod,
+  resolveCompactSidebarPosition,
 } from '../../core/storage';
 import {
   getAdjacentSettingsCategory,
@@ -77,6 +78,7 @@ import {
   type ChatMessageAlignment,
   type ChatRetentionPeriod,
   type ChatWidthPreset,
+  type CompactSidebarPosition,
   type DiagnosticEntry,
   type DiagnosticLevel,
   type EffortLevel,
@@ -185,6 +187,15 @@ const CHAT_ALIGNMENT_OPTIONS: Array<{
 }> = [
   { id: 'left', label: 'Classic (Left)', hint: 'Document flow' },
   { id: 'right', label: 'Texting (Right)', hint: 'Right bubbles' },
+];
+
+const COMPACT_SIDEBAR_POSITION_OPTIONS: Array<{
+  id: CompactSidebarPosition;
+  label: string;
+}> = [
+  { id: 'top-right', label: 'Top Right' },
+  { id: 'middle-right', label: 'Middle Right' },
+  { id: 'bottom-right', label: 'Bottom Right' },
 ];
 
 /** Unified pill switch used across every boolean setting in SettingsView. */
@@ -1137,13 +1148,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       />
 
                       <SettingRow
-                        title="Floating Right Window"
+                        title="Compact Sidebar"
                         description="Display the right sidebar as a compact floating card on the right instead of a full-height docked column."
                         control={
                           <SettingSwitch
                             checked={settings.floatingRightSidebar === true}
                             testId="toggle-floating-right-sidebar"
-                            ariaLabel="Toggle floating right sidebar window"
+                            ariaLabel="Toggle compact sidebar"
                             onToggle={() =>
                               onUpdateSettings({
                                 floatingRightSidebar: !(settings.floatingRightSidebar === true),
@@ -1152,6 +1163,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           />
                         }
                       />
+
+                      {settings.floatingRightSidebar === true && (
+                        <SettingRow
+                          title="Compact Sidebar Position"
+                          description="Anchor the compact sidebar card to the top, middle, or bottom right."
+                          control={
+                            <div
+                              className="inline-flex flex-wrap items-center gap-1 rounded-[9px] bg-[var(--lc-surface)] p-1"
+                              role="group"
+                              aria-label="Compact sidebar position"
+                              data-testid="compact-sidebar-position-group"
+                            >
+                              {COMPACT_SIDEBAR_POSITION_OPTIONS.map((opt) => {
+                                const activePosition = resolveCompactSidebarPosition(
+                                  settings.compactSidebarPosition,
+                                );
+                                const isActive = activePosition === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    data-testid={`compact-sidebar-pos-${opt.id}`}
+                                    aria-pressed={isActive}
+                                    onClick={() =>
+                                      onUpdateSettings({ compactSidebarPosition: opt.id })
+                                    }
+                                    className={`rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                                      isActive
+                                        ? 'bg-[var(--lc-active-pill-bg)] text-[var(--lc-active-pill-fg)] shadow-xs'
+                                        : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          }
+                        />
+                      )}
                     </div>
                   </section>
 
