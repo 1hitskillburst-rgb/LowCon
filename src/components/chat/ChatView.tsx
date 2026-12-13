@@ -1014,7 +1014,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     !isInProcessTestProfile(activeModel)
       ? selectedLmModel &&
         selectedLmModel.trim().toLowerCase() !== 'providers' &&
-        selectedLmModel.trim() !== activeModel?.name?.trim() &&
         (sortedLmModels.length === 0 || sortedLmModels.includes(selectedLmModel))
         ? selectedLmModel
         : sortedLmModels[0] ?? ''
@@ -2307,10 +2306,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <div
                     role="menu"
                     data-testid="composer-model-effort-menu"
-                    className="absolute bottom-full left-0 z-40 mb-2 flex flex-col gap-2 sm:flex-row sm:items-end"
+                    className="absolute bottom-full left-0 z-50 mb-2 flex flex-col gap-2 sm:flex-row sm:items-end"
                   >
                     {/* Model list (LLMs only — server selection lives in Servers tab) */}
-                    <div className="w-[295px] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
+                    <div className="w-[min(252px,calc(100vw-3rem))] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
                       <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
                         <span>{sortedLmModels.length > 0 ? `${activeProviderMeta.name} LLMs` : 'Model'}</span>
                         {(modelSortOrder !== 'default' || pinnedModels.length > 0) && (
@@ -2408,7 +2407,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     </div>
 
                     {/* Thinking Effort list */}
-                    <div className="w-[175px] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
+                    <div className="w-[min(148px,calc(100vw-3rem))] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
                       <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
                         Thinking effort
                       </div>
