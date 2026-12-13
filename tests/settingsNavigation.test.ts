@@ -88,13 +88,13 @@ test('SidebarNav removes Settings from primary nav and places Settings cog right
     }),
   );
 
-  // Primary nav must contain Chat, Agent, Models, Memory and NOT Settings text item
+  // Primary nav must contain Chat, Agent, Servers, Memory and NOT Settings text item
   const navMatch = html.match(/<nav aria-label="Main sections"[\s\S]*?<\/nav>/);
   assert.ok(navMatch, 'Main sections nav should be rendered');
   const mainNavHtml = navMatch[0];
   assert.ok(mainNavHtml.includes('>Chat<'));
   assert.ok(mainNavHtml.includes('>Agent<'));
-  assert.ok(mainNavHtml.includes('>Models<'));
+  assert.ok(mainNavHtml.includes('>Servers<'));
   assert.ok(mainNavHtml.includes('>Memory<'));
   assert.equal(mainNavHtml.includes('Settings'), false);
 

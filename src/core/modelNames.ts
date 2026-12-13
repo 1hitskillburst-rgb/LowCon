@@ -200,9 +200,76 @@ export function formatCleanModelName(rawModelId: string): string {
   return tokens.map(formatToken).join(' ');
 }
 
+const GENERIC_GGUF_SUBDIRS = new Set([
+  'gguf',
+  'weights',
+  'models',
+  'quant',
+  'quants',
+  'quantized',
+]);
+
+function cleanGgufNameStem(raw: string): string {
+  let cleaned = raw.trim();
+  if (!cleaned) return '';
+  cleaned = cleaned
+    .replace(/\.gguf$/i, '')
+    .replace(/[-_.]\d{5}[-_]of[-_]\d{5}$/i, '');
+  for (let i = 0; i < 4; i += 1) {
+    const next = cleaned
+      .replace(/[-_.]gguf$/i, '')
+      .replace(
+        /(?:[-_.]ud)?[-_.](?:iq\d+_[a-z0-9]+|q\d+_[a-z0-9_]+|tq\d+_[a-z0-9]+|bf16|f16|f32)$/i,
+        '',
+      );
+    if (next === cleaned || !next.trim()) break;
+    cleaned = next.trim();
+  }
+  return cleaned.replace(/^[-_.\s]+|[-_.\s]+$/g, '');
+}
+
+/**
+ * Extracts a clean repo-based display name from a GGUF relative path or filename
+ * (e.g. `lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf` -> `Qwen3.5-9B`).
+ */
+export function extractGgufRepoDisplayName(rawPath: string): string {
+  const normalized = rawPath
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
+  if (!normalized) return '';
+  const parts = normalized.split('/').filter(Boolean);
+  const effectiveFilename = parts.length > 0 ? parts[parts.length - 1] : normalized;
+  const fileStem = cleanGgufNameStem(effectiveFilename);
+
+  if (parts.length >= 3) {
+    let repoIdx = parts.length - 2;
+    if (repoIdx > 1 && GENERIC_GGUF_SUBDIRS.has(parts[repoIdx].toLowerCase())) {
+      repoIdx -= 1;
+    }
+    const repoName = cleanGgufNameStem(parts[repoIdx]);
+    if (repoName) return repoName;
+  } else if (parts.length === 2) {
+    const folderRaw = parts[0];
+    const folderClean = cleanGgufNameStem(folderRaw);
+    if (/[-_.]gguf$/i.test(folderRaw) && folderClean) {
+      return folderClean;
+    }
+    if (folderClean && fileStem && folderClean.toLowerCase() === fileStem.toLowerCase()) {
+      return folderClean;
+    }
+    if (fileStem && !/^(?:model|weights|gguf)$/i.test(fileStem)) {
+      return fileStem;
+    }
+    if (folderClean) return folderClean;
+  }
+
+  return fileStem || effectiveFilename.replace(/\.gguf$/i, '');
+}
+
 /**
  * Resolves the display name for a model identifier, preferring any user-defined
- * custom alias and falling back to `formatCleanModelName`.
+ * custom alias and falling back to clean GGUF repo extraction or `formatCleanModelName`.
  */
 export function resolveModelDisplayName(
   rawModelId: string,
@@ -210,8 +277,37 @@ export function resolveModelDisplayName(
 ): string {
   const custom = aliases?.[rawModelId]?.trim();
   if (custom) return custom;
+  if (/\.gguf$/i.test(rawModelId.trim())) {
+    const repoName = extractGgufRepoDisplayName(rawModelId);
+    if (repoName) return repoName;
+  }
   const cleaned = formatCleanModelName(rawModelId);
   return cleaned || rawModelId;
+}
+
+/**
+ * Picks the preferred default model ID from a list when no valid selection exists,
+ * prioritizing newest `LowCon` models (e.g. `LowCon1.3*` > `LowCon1.2*` > any `/lowcon/i`).
+ */
+export function pickPreferredDefaultModelId(
+  modelIds: readonly string[],
+  displayNamesById?: ReadonlyMap<string, string>,
+): string {
+  if (!modelIds.length) return '';
+  let bestId = '';
+  let bestScore = -1;
+  for (const id of modelIds) {
+    const label = displayNamesById?.get(id) ?? '';
+    const text = `${label} ${id}`;
+    if (!/lowcon/i.test(text)) continue;
+    const verMatch = /lowcon[\s_-]*(\d+(?:\.\d+)?)/i.exec(text);
+    const score = verMatch ? Number.parseFloat(verMatch[1]) || 0 : 0;
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = id;
+    }
+  }
+  return bestId || modelIds[0];
 }
 
 function stripPublisherPrefix(raw: string): string {
@@ -325,6 +421,11 @@ export function detectModelOrigin(params: {
   const leafId = params.modelId ? stripPublisherPrefix(params.modelId) : '';
   const fromLeaf = detectOriginFromText(leafId);
   if (fromLeaf) return fromLeaf;
+
+  if (params.modelId && /\.gguf$/i.test(params.modelId.trim())) {
+    const fromRepo = detectOriginFromText(extractGgufRepoDisplayName(params.modelId));
+    if (fromRepo) return fromRepo;
+  }
 
   // 2. Loaded GGUF/profile architecture field (e.g. `qwen2`, `gemma3`, `llama`, `mistral`)
   if (params.architecture && !/openai-compatible/i.test(params.architecture)) {

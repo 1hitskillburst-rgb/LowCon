@@ -8,11 +8,13 @@ import { SettingsView } from '../src/components/views/SettingsView';
 import { LOCAL_PROVIDER_PRESETS } from '../src/core/localProviders';
 import {
   detectModelOrigin,
+  extractGgufRepoDisplayName,
   filterVisibleLmModels,
   formatCleanModelName,
   isEmbeddingOrUtilityModelId,
   MODEL_ICON_OPTIONS,
   MODEL_SORT_OPTIONS,
+  pickPreferredDefaultModelId,
   resolveModelDisplayName,
   resolveModelOrigin,
   resolveModelSortOrder,
@@ -43,6 +45,45 @@ test('resolveModelDisplayName prefers user custom alias and falls back to auto-c
   assert.equal(resolveModelDisplayName('google/gemma-4-e2b', aliases), 'Gemma4 2B');
   assert.equal(resolveModelDisplayName('blank/model', aliases), 'Model');
   assert.equal(resolveModelDisplayName('qwen/qwen3-8b', aliases), 'Qwen 3 8B');
+
+  // Clean GGUF repo path resolution for LowCon Runner & LM Studio
+  assert.equal(
+    resolveModelDisplayName('LowCon/LowCon1.3-4b/lowcon1.3-4b-Q8_0.gguf'),
+    'LowCon1.3-4b',
+  );
+  assert.equal(
+    resolveModelDisplayName('lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf'),
+    'Qwen3.5-9B',
+  );
+  assert.equal(
+    extractGgufRepoDisplayName(
+      'unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf',
+    ),
+    'NVIDIA-Nemotron-3.5-Bolt-E4B',
+  );
+  assert.equal(
+    extractGgufRepoDisplayName(
+      'ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF/Qwen3.8-27B-GSQ-RCO-IQ2_XS.gguf',
+    ),
+    'Qwen3.8-27B-GSQ-RCO',
+  );
+});
+
+test('pickPreferredDefaultModelId prioritizes newest LowCon version and falls back to first model', () => {
+  assert.equal(
+    pickPreferredDefaultModelId([
+      'ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF/Qwen3.8-27B-GSQ-RCO-IQ2_XS.gguf',
+      'LowCon/LowCon1.2-4b/lowcon1.2-4b-Q8_0.gguf',
+      'LowCon/LowCon1.3-4b/lowcon1.3-4b-Q8_0.gguf',
+      'lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf',
+    ]),
+    'LowCon/LowCon1.3-4b/lowcon1.3-4b-Q8_0.gguf',
+  );
+  assert.equal(
+    pickPreferredDefaultModelId(['qwen/qwen3.5-9b', 'google/gemma-4-e2b']),
+    'qwen/qwen3.5-9b',
+  );
+  assert.equal(pickPreferredDefaultModelId([]), '');
 });
 
 test('detectModelOrigin identifies base model family across fine-tunes, architectures, and unknown fallbacks', () => {

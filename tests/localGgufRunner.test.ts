@@ -49,6 +49,12 @@ const ggufScanner = require('../desktop/ggufScanner.cjs') as {
     isProjector: boolean;
     isEmbedding: boolean;
   };
+  extractRepoDisplayName: (
+    relativePath: string,
+    filename: string,
+    internalGeneralName?: string,
+  ) => string;
+  SKIP_DIR_NAMES: Set<string>;
   scanGgufFolder: (
     rootDir: string,
     options?: { maxDepth?: number },
@@ -512,6 +518,10 @@ test('lowcon_local provider preset, storage normalization, and ModelsView/Settin
     assert.ok(modelsHtml.includes('data-testid="lowcon-gguf-folder-panel"'));
     assert.ok(modelsHtml.includes('data-testid="mmproj-paired-badge"'));
     assert.ok(modelsHtml.includes('Runtime: CUDA 12'));
+    assert.ok(modelsHtml.includes('Servers'));
+    assert.ok(modelsHtml.includes('Inference Servers &amp; Local GGUF Runtime'));
+    assert.ok(modelsHtml.includes('Inspect .gguf header...'));
+    assert.equal(modelsHtml.includes('data-testid="gguf-dropzone"'), false);
 
     const settingsHtml = renderToStaticMarkup(
       React.createElement(SettingsView, {
@@ -656,6 +666,97 @@ test('HTTP integration: Express and desktop servers validate /api/local-gguf/* a
     await new Promise<void>((resolve) => desktopStarted.server.close(() => resolve()));
     expressSrv.closeAllConnections?.();
     await new Promise<void>((resolve) => expressSrv.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ggufScanner derives clean repo names, disambiguates multi-quant repos, skips system dirs, and sorts LowCon first', () => {
+  assert.equal(
+    ggufScanner.extractRepoDisplayName(
+      'LowCon/LowCon1.3-4b/lowcon1.3-4b-Q8_0.gguf',
+      'lowcon1.3-4b-Q8_0.gguf',
+      'noisy-internal-general-name',
+    ),
+    'LowCon1.3-4b',
+  );
+  assert.equal(
+    ggufScanner.extractRepoDisplayName(
+      'lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf',
+      'Qwen3.5-9B-Q4_K_M.gguf',
+      'Qwen3.5 9B Instruct Weird Meta',
+    ),
+    'Qwen3.5-9B',
+  );
+  assert.equal(
+    ggufScanner.extractRepoDisplayName(
+      'unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf',
+      'NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf',
+      'nemotron',
+    ),
+    'NVIDIA-Nemotron-3.5-Bolt-E4B',
+  );
+  assert.equal(
+    ggufScanner.extractRepoDisplayName(
+      'ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF/Qwen3.8-27B-GSQ-RCO-IQ2_XS.gguf',
+      'Qwen3.8-27B-GSQ-RCO-IQ2_XS.gguf',
+      'qwen',
+    ),
+    'Qwen3.8-27B-GSQ-RCO',
+  );
+
+  for (const skipped of [
+    'appdata',
+    '.cache',
+    '.unsloth',
+    '.gemini',
+    '.npm',
+    '.venv',
+    'site-packages',
+    '__pycache__',
+  ]) {
+    assert.equal(ggufScanner.SKIP_DIR_NAMES.has(skipped), true);
+  }
+
+  const tmpDir = makeTempDir('lowcon-gguf-repo-names-');
+  try {
+    writeFakeGgufFile(
+      path.join(tmpDir, 'ISTA-DASLab', 'Qwen3.8-27B-GSQ-RCO-GGUF', 'Qwen3.8-27B-GSQ-RCO-IQ2_XS.gguf'),
+      { arch: 'qwen2', name: 'ugly-internal-qwen', ctx: 32768, fileType: 20 },
+    );
+    writeFakeGgufFile(
+      path.join(tmpDir, 'LowCon', 'LowCon1.2-4b', 'lowcon1.2-4b-Q8_0.gguf'),
+      { arch: 'qwen2', name: 'ugly-lowcon-1.2', ctx: 32768, fileType: 7 },
+    );
+    writeFakeGgufFile(
+      path.join(tmpDir, 'LowCon', 'LowCon1.3-4b', 'lowcon1.3-4b-Q8_0.gguf'),
+      { arch: 'qwen2', name: 'ugly-lowcon-1.3', ctx: 32768, fileType: 7 },
+    );
+    // Two quants inside the exact same repo folder must disambiguate cleanly
+    writeFakeGgufFile(
+      path.join(tmpDir, 'lmstudio-community', 'Qwen3.5-9B-GGUF', 'Qwen3.5-9B-Q4_K_M.gguf'),
+      { arch: 'qwen2', name: 'qwen3.5', ctx: 32768, fileType: 15 },
+    );
+    writeFakeGgufFile(
+      path.join(tmpDir, 'lmstudio-community', 'Qwen3.5-9B-GGUF', 'Qwen3.5-9B-Q8_0.gguf'),
+      { arch: 'qwen2', name: 'qwen3.5', ctx: 32768, fileType: 7 },
+    );
+    // Skipped dir must not be scanned
+    writeFakeGgufFile(
+      path.join(tmpDir, 'site-packages', 'Ignored-1B-Q4_K_M.gguf'),
+      { arch: 'llama', name: 'Ignored', ctx: 4096, fileType: 15 },
+    );
+
+    const scan = ggufScanner.scanGgufFolder(tmpDir);
+    assert.equal(scan.ok, true);
+    assert.equal(scan.models.length, 5);
+    assert.equal(scan.models[0].name, 'LowCon1.3-4b');
+    assert.equal(scan.models[0].quantization, 'Q8_0');
+    assert.equal(scan.models[1].name, 'LowCon1.2-4b');
+    assert.ok(scan.models.some((m) => m.name === 'Qwen3.8-27B-GSQ-RCO' && m.quantization === 'IQ2_XS'));
+    assert.ok(scan.models.some((m) => m.name === 'Qwen3.5-9B · Q4_K_M'));
+    assert.ok(scan.models.some((m) => m.name === 'Qwen3.5-9B · Q8_0'));
+    assert.equal(scan.models.some((m) => m.name.includes('Ignored')), false);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

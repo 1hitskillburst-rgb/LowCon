@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import {
-  CheckCircle2,
+  Check,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Edit3,
   Eye,
@@ -15,7 +17,7 @@ import {
 import { parseGgufHeader } from '../../core/gguf';
 import type { LocalGgufRuntimeStatus } from '../../core/inference';
 import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
-import { formatCleanModelName } from '../../core/modelNames';
+import { extractGgufRepoDisplayName } from '../../core/modelNames';
 import { formatNumber, isLocalEndpoint } from '../../core/privacy';
 import { createUuid } from '../../core/storage';
 import type {
@@ -54,8 +56,17 @@ interface ModelsViewProps {
 
 const CHAT_TEMPLATES: ChatTemplateType[] = ['ChatML', 'Llama3', 'Llama2', 'Mistral', 'Gemma', 'Raw'];
 
+const INPUT_CLASS =
+  'h-[34px] rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 text-[12.5px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none';
+
+const SECONDARY_BTN_CLASS =
+  'inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 text-[12.5px] font-medium text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] disabled:opacity-50';
+
+const COMPACT_BTN_CLASS =
+  'inline-flex h-7 items-center gap-1 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2.5 text-[12px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:opacity-50';
+
 function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return 'In-process / server';
+  if (!bytes || bytes <= 0) return 'Server-managed';
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / 1024).toFixed(1)} KB`;
@@ -109,12 +120,12 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
       }
     }
   };
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resolvedDefaultEndpoint = lmStudioEndpoint.trim() || 'http://127.0.0.1:1234/v1';
   const [parseMessage, setParseMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null,
   );
-  const [isDraggingGguf, setIsDraggingGguf] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [newEndpoint, setNewEndpoint] = useState(resolvedDefaultEndpoint);
@@ -124,6 +135,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   const [endpointError, setEndpointError] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [expandedGgufIds, setExpandedGgufIds] = useState<Record<string, boolean>>({});
 
   const loadedModelId =
     workerStatus.state === 'loaded' || workerStatus.state === 'generating'
@@ -135,21 +147,19 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     if (!file.name.toLowerCase().endsWith('.gguf')) {
       setParseMessage({
         kind: 'err',
-        text: `Unsupported file '${file.name}'. Please select or drop a .gguf model file.`,
+        text: `Unsupported file '${file.name}'. Please select a .gguf model file.`,
       });
       return;
     }
 
     try {
-      // Read up to 4 MB of the binary header (enough for GGUF v1/v2/v3 metadata without loading GB weights)
       const headerSlice = file.slice(0, Math.min(file.size, 4 * 1024 * 1024));
       const buffer = await headerSlice.arrayBuffer();
       const parsed = parseGgufHeader(buffer, file.size, file.name);
-
-      const cleanName = formatCleanModelName(parsed.name) || parsed.name;
+      const cleanName = extractGgufRepoDisplayName(file.name) || parsed.name;
       const profile: ModelProfile = {
         id: `gguf_${createUuid().slice(0, 8)}`,
-        name: `${cleanName} (${parsed.quantization})`,
+        name: cleanName,
         filePath: resolvedDefaultEndpoint,
         backendType: 'lm_studio',
         architecture: parsed.architecture,
@@ -162,7 +172,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
       onAddModel(profile);
       setParseMessage({
         kind: 'ok',
-        text: `Parsed GGUF v${parsed.version} header: ${parsed.name} · arch=${parsed.architecture} · quant=${parsed.quantization} · ctx=${formatNumber(parsed.contextLength)} · template=${parsed.inferredTemplateType}. Profile added (routes through ${resolvedDefaultEndpoint}).`,
+        text: `GGUF v${parsed.version} inspected: ${cleanName} · arch=${parsed.architecture} · quant=${parsed.quantization} · ctx=${formatNumber(parsed.contextLength)} · template=${parsed.inferredTemplateType} (routed via ${resolvedDefaultEndpoint}).`,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -177,30 +187,6 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     await inspectGgufFile(file);
   };
 
-  const handleGgufDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!isDraggingGguf) {
-      setIsDraggingGguf(true);
-    }
-  };
-
-  const handleGgufDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDraggingGguf(false);
-  };
-
-  const handleGgufDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDraggingGguf(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (file) {
-      void inspectGgufFile(file);
-    }
-  };
-
   const handleCreateCustomProfile = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
@@ -208,9 +194,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     const endpointToUse =
       newEndpoint.trim() || getLocalProviderMeta(newBackend).defaultEndpoint || resolvedDefaultEndpoint;
     if (!isLocalEndpoint(endpointToUse)) {
-      setEndpointError(
-        'Only local loopback endpoints (127.0.0.1, localhost, ::1) are allowed.',
-      );
+      setEndpointError('Only local loopback endpoints (127.0.0.1, localhost, ::1) are allowed.');
       return;
     }
     const profile: ModelProfile = {
@@ -228,36 +212,156 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     setNewName('');
     setEndpointError(null);
     setShowAddForm(false);
-    setParseMessage({ kind: 'ok', text: `Added local model profile "${profile.name}".` });
+    setParseMessage({ kind: 'ok', text: `Added local server "${profile.name}".` });
   };
 
-  const actionButtons = (
-    <div className="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        onClick={() => fileInputRef.current?.click()}
-        className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
-      >
-        <FileUp className="h-3.5 w-3.5" />
-        <span>Inspect .gguf Header</span>
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          setShowAddForm((prev) => {
-            const next = !prev;
-            if (next) {
-              setNewEndpoint(resolvedDefaultEndpoint);
-              setEndpointError(null);
-            }
-            return next;
-          })
+  const toggleGgufExpanded = (id: string) => {
+    setExpandedGgufIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const showNativeGgufSection = Boolean(onScanLocalGgufFolder || onUpdateLocalGgufSettings);
+  const discoveredGgufModels = showNativeGgufSection
+    ? models.filter((m) => m.backendType === 'lowcon_local' && Boolean(m.localFilePath))
+    : [];
+  const configuredServerModels = showNativeGgufSection
+    ? models.filter((m) => !(m.backendType === 'lowcon_local' && Boolean(m.localFilePath)))
+    : models;
+
+  const addServerButton = (
+    <button
+      type="button"
+      data-testid="add-server-toggle-btn"
+      onClick={() =>
+        setShowAddForm((prev) => {
+          const next = !prev;
+          if (next) {
+            setNewEndpoint(resolvedDefaultEndpoint);
+            setEndpointError(null);
+          }
+          return next;
+        })
+      }
+      className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--lc-accent)] px-3 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
+    >
+      <Plus className="h-3.5 w-3.5" />
+      <span>Add Server</span>
+    </button>
+  );
+
+  const renderInlineRenameForm = (model: ModelProfile) => (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (renameDraft.trim()) {
+          onUpdateModel(model.id, { name: renameDraft.trim() });
         }
-        className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--lc-accent)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+        setRenamingId(null);
+      }}
+      className="flex items-center gap-1.5"
+    >
+      <input
+        type="text"
+        autoFocus
+        value={renameDraft}
+        onChange={(e) => setRenameDraft(e.target.value)}
+        aria-label={`Rename ${model.name}`}
+        className="h-7 rounded-[6px] border border-[var(--lc-accent)] bg-[var(--lc-surface)] px-2 text-[13px] font-medium text-[var(--lc-surf-ink)] focus:outline-none"
+      />
+      <button
+        type="submit"
+        className="h-7 rounded-[6px] bg-[var(--lc-accent)] px-2.5 text-[11.5px] font-semibold text-[var(--lc-accent-contrast)]"
       >
-        <Plus className="h-3.5 w-3.5" />
-        <span>Add Profile</span>
+        Save
       </button>
+      <button
+        type="button"
+        onClick={() => setRenamingId(null)}
+        className="h-7 rounded-[6px] border border-[var(--lc-line)] px-2 text-[11.5px] text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
+      >
+        Cancel
+      </button>
+    </form>
+  );
+
+  const renderInlineControls = (model: ModelProfile) => (
+    <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-2.5 pt-1 text-[12px]">
+      <div className="flex min-w-[200px] flex-1 items-center gap-2.5">
+        <label
+          htmlFor={`ctx-override-${model.id}`}
+          className="shrink-0 text-[12px] font-medium text-[var(--lc-mute)]"
+        >
+          Context
+        </label>
+        <input
+          id={`ctx-override-${model.id}`}
+          type="range"
+          min={256}
+          max={Math.max(256, model.contextLimit)}
+          step={256}
+          value={model.contextOverride ?? model.contextLimit}
+          onChange={(e) =>
+            onUpdateModel(model.id, { contextOverride: Number(e.target.value) })
+          }
+          className="min-w-[90px] flex-1 accent-[var(--lc-accent)]"
+        />
+        <span className="shrink-0 font-medium text-[var(--lc-ink2)] tabular-nums">
+          {formatNumber(model.contextOverride ?? model.contextLimit)} /{' '}
+          {formatNumber(model.contextLimit)}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <label
+          htmlFor={`tpl-select-${model.id}`}
+          className="shrink-0 text-[12px] font-medium text-[var(--lc-mute)]"
+        >
+          Template
+        </label>
+        <select
+          id={`tpl-select-${model.id}`}
+          value={model.chatTemplate}
+          onChange={(e) =>
+            onUpdateModel(model.id, {
+              chatTemplate: e.target.value as ChatTemplateType,
+            })
+          }
+          className="h-7 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 text-[12px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+        >
+          {CHAT_TEMPLATES.map((tpl) => (
+            <option key={tpl} value={tpl}>
+              {tpl}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {model.backendType === 'lowcon_local' && availableMmprojFiles.length > 0 && (
+        <div className="flex min-w-[210px] items-center gap-2">
+          <label
+            htmlFor={`mmproj-select-${model.id}`}
+            className="shrink-0 text-[12px] font-medium text-[var(--lc-mute)]"
+          >
+            Vision
+          </label>
+          <select
+            id={`mmproj-select-${model.id}`}
+            value={model.mmprojPath ?? ''}
+            onChange={(e) =>
+              onUpdateModel(model.id, {
+                mmprojPath: e.target.value || undefined,
+              })
+            }
+            className="h-7 min-w-[150px] flex-1 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 font-mono text-[11.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+          >
+            <option value="">None (Text-only)</option>
+            {availableMmprojFiles.map((mm) => (
+              <option key={mm.path} value={mm.path}>
+                {mm.relativePath || mm.filename}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
     </div>
   );
 
@@ -270,16 +374,16 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
         onChange={(e) => void handleGgufInspect(e)}
         className="hidden"
       />
-      {/* Header (standalone fallback when not rendered under unified app titlebar) */}
+
+      {/* Standalone Header Fallback */}
       {!hideTopHeader && (
-        <header className="flex shrink-0 items-center justify-between border-b border-[var(--lc-line)] px-7 py-3">
+        <header className="flex shrink-0 items-center justify-between border-b border-[var(--lc-line)] px-6 py-3">
           <div className="flex items-center text-[13px]">
             <span className="text-[var(--lc-mute)]">Workspace /</span>
-            <span className="ml-1 font-semibold text-[var(--lc-ink)]">Models</span>
+            <span className="ml-1 font-semibold text-[var(--lc-ink)]">Servers</span>
           </div>
-
           <div className="flex items-center gap-2">
-            {actionButtons}
+            {addServerButton}
             {onToggleLeftSidebar && (
               <LeftSidebarToggleButton open={leftSidebarOpen} onToggle={onToggleLeftSidebar} />
             )}
@@ -287,80 +391,270 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
         </header>
       )}
 
-      {/* Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6">
-        <div className="mx-auto max-w-[820px] space-y-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+      {/* Body — Clean flat divider-separated layout matching SettingsView & ProfileView */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-10">
+        <div className="mx-auto max-w-[780px] pb-12">
+          {/* Page Heading */}
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--lc-line)] pb-5">
             <div className="min-w-0 flex-1">
-              <h1 className="text-[22px] font-bold tracking-tight text-[var(--lc-ink)]">
-                Local Model Profiles
+              <h1 className="text-[20px] font-semibold tracking-tight text-[var(--lc-ink)]">
+                Servers
               </h1>
-              <p className="mt-1 text-[13.5px] text-[var(--lc-ink2)]">
-                Inspect GGUF v1/v2/v3 headers directly in-browser, configure per-model context limits
-                and chat templates, and manage the live inference worker state.
+              <p className="mt-1 text-[13px] text-[var(--lc-mute)]">
+                Inference Servers &amp; Local GGUF Runtime
               </p>
             </div>
-            {hideTopHeader && <div className="shrink-0">{actionButtons}</div>}
+            {hideTopHeader && <div className="shrink-0">{addServerButton}</div>}
           </div>
 
-          {/* Real Worker Status Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-4 py-3 text-[var(--lc-panel-ink)]">
-            <div className="flex items-center gap-2.5 text-[13px]">
-              <Cpu className="h-4 w-4 text-[var(--lc-panel-ink)]" />
-              <span className="font-semibold text-[var(--lc-panel-ink)]">Inference Worker:</span>
+          {/* Streamlined Live Worker Status Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--lc-line)] py-3 text-[12.5px]">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  workerStatus.state === 'loaded'
+                    ? 'bg-[var(--lc-success)]'
+                    : workerStatus.state === 'generating' || workerStatus.state === 'loading'
+                      ? 'animate-pulse bg-[var(--lc-accent)]'
+                      : workerStatus.state === 'error'
+                        ? 'bg-[var(--lc-danger)]'
+                        : 'bg-[var(--lc-mute)]/45'
+                }`}
+              />
+              <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)]" />
+              <span className="font-medium text-[var(--lc-ink2)]">Worker:</span>
               {workerStatus.state === 'loaded' && (
-                <span className="font-medium text-[var(--lc-success)]">
+                <span className="truncate font-medium text-[var(--lc-success)]">
                   Loaded — {workerStatus.modelName} ({formatNumber(workerStatus.contextLimit)} ctx)
                 </span>
               )}
               {workerStatus.state === 'generating' && (
-                <span className="font-medium text-[var(--lc-accent)]">
+                <span className="truncate font-medium text-[var(--lc-accent)]">
                   Generating — {workerStatus.modelName}
                 </span>
               )}
               {workerStatus.state === 'loading' && (
-                <span className="text-[var(--lc-panel-ink2)]">Loading {workerStatus.modelName}...</span>
+                <span className="truncate text-[var(--lc-ink2)]">
+                  Loading {workerStatus.modelName}...
+                </span>
               )}
               {workerStatus.state === 'unloaded' && (
-                <span className="text-[var(--lc-panel-mute)]">Unloaded (no model active in worker)</span>
+                <span className="text-[var(--lc-mute)]">Unloaded</span>
               )}
               {workerStatus.state === 'error' && (
-                <span className="font-medium text-[var(--lc-danger)]">Error — {workerStatus.message}</span>
+                <span className="truncate font-medium text-[var(--lc-danger)]">
+                  Error — {workerStatus.message}
+                </span>
               )}
             </div>
 
-            {loadedModelId && (
+            <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={onUnloadModel}
-                className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
+                data-testid="inspect-gguf-header-btn"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--lc-mute)] transition-colors hover:text-[var(--lc-ink)]"
               >
-                <Power className="h-3.5 w-3.5" />
-                <span>Unload Worker</span>
+                <FileUp className="h-3.5 w-3.5" />
+                <span>Inspect .gguf header...</span>
               </button>
-            )}
+              {loadedModelId && (
+                <button
+                  type="button"
+                  onClick={onUnloadModel}
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--lc-mute)] transition-colors hover:text-[var(--lc-danger)]"
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  <span>Unload</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Native LowCon GGUF Folder Runner */}
-          {(onScanLocalGgufFolder || onUpdateLocalGgufSettings) && (
+          {/* Inline Parse / Action Feedback */}
+          {parseMessage && (
+            <div
+              role={parseMessage.kind === 'err' ? 'alert' : 'status'}
+              className={`flex items-start justify-between gap-3 border-b border-[var(--lc-line)] py-2.5 text-[12.5px] ${
+                parseMessage.kind === 'ok'
+                  ? 'text-[var(--lc-success)]'
+                  : 'text-[var(--lc-danger)]'
+              }`}
+            >
+              <span>{parseMessage.text}</span>
+              <button
+                type="button"
+                onClick={() => setParseMessage(null)}
+                aria-label="Dismiss notification"
+                className="shrink-0 opacity-70 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Add Local Server Form */}
+          {showAddForm && (
+            <form
+              onSubmit={handleCreateCustomProfile}
+              className="space-y-3 border-b border-[var(--lc-line)] py-5"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-[14px] font-semibold text-[var(--lc-ink)]">Add Local Server</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowAddForm(false)}
+                  aria-label="Close add server form"
+                  className="text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="new-model-name"
+                    className="block text-[12px] font-medium text-[var(--lc-ink2)]"
+                  >
+                    Server Name
+                  </label>
+                  <input
+                    id="new-model-name"
+                    type="text"
+                    required
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="e.g. Local LM Studio"
+                    className={`${INPUT_CLASS} mt-1 w-full`}
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="new-model-backend"
+                    className="block text-[12px] font-medium text-[var(--lc-ink2)]"
+                  >
+                    Backend Type
+                  </label>
+                  <select
+                    id="new-model-backend"
+                    value={newBackend}
+                    onChange={(e) => {
+                      const nextBackend = e.target.value as BackendType;
+                      setNewBackend(nextBackend);
+                      setNewEndpoint(getLocalProviderMeta(nextBackend).defaultEndpoint);
+                    }}
+                    className={`${INPUT_CLASS} mt-1 w-full`}
+                  >
+                    {LOCAL_PROVIDER_PRESETS.map((provider) => (
+                      <option key={provider.id} value={provider.id}>
+                        {provider.name} ({provider.defaultEndpoint})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="new-model-endpoint"
+                    className="block text-[12px] font-medium text-[var(--lc-ink2)]"
+                  >
+                    Loopback Endpoint
+                  </label>
+                  <input
+                    id="new-model-endpoint"
+                    type="text"
+                    value={newEndpoint}
+                    onChange={(e) => {
+                      setNewEndpoint(e.target.value);
+                      if (endpointError) setEndpointError(null);
+                    }}
+                    className={`${INPUT_CLASS} mt-1 w-full font-mono`}
+                  />
+                  {endpointError && (
+                    <p role="alert" className="mt-1 text-[11.5px] font-medium text-[var(--lc-danger)]">
+                      {endpointError}
+                    </p>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label
+                      htmlFor="new-model-ctx"
+                      className="block text-[12px] font-medium text-[var(--lc-ink2)]"
+                    >
+                      Context Limit
+                    </label>
+                    <input
+                      id="new-model-ctx"
+                      type="number"
+                      min={256}
+                      max={131072}
+                      step={256}
+                      value={newContextLimit}
+                      onChange={(e) => setNewContextLimit(Number(e.target.value))}
+                      className={`${INPUT_CLASS} mt-1 w-full tabular-nums`}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="new-model-template"
+                      className="block text-[12px] font-medium text-[var(--lc-ink2)]"
+                    >
+                      Template
+                    </label>
+                    <select
+                      id="new-model-template"
+                      value={newTemplate}
+                      onChange={(e) => setNewTemplate(e.target.value as ChatTemplateType)}
+                      className={`${INPUT_CLASS} mt-1 w-full`}
+                    >
+                      {CHAT_TEMPLATES.map((tpl) => (
+                        <option key={tpl} value={tpl}>
+                          {tpl}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowAddForm(false)}
+                  className={SECONDARY_BTN_CLASS}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="h-[34px] rounded-[8px] bg-[var(--lc-accent)] px-3.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+                >
+                  Save Server
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Section 1: Native GGUF Folder */}
+          {showNativeGgufSection && (
             <section
               data-testid="lowcon-gguf-folder-panel"
-              className="space-y-3 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-4 text-[var(--lc-surf-ink)]"
+              className="border-b border-[var(--lc-line)] py-6"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <h2 className="text-[14px] font-bold text-[var(--lc-surf-ink)]">
-                    LowCon Native GGUF Folder Runner
+                  <h2 className="text-[14.5px] font-semibold tracking-tight text-[var(--lc-ink)]">
+                    Native GGUF Folder
                   </h2>
-                  <p className="text-[12px] text-[var(--lc-surf-mute)]">
-                    Scan any local folder of <code className="font-mono">.gguf</code> weights (and{' '}
-                    <code className="font-mono">mmproj</code> vision files) and run directly via{' '}
-                    <code className="font-mono">llama-server</code> without LM Studio.
+                  <p className="mt-0.5 text-[12.5px] text-[var(--lc-mute)]">
+                    Scan local <code className="font-mono text-[11.5px]">.gguf</code> weights and{' '}
+                    <code className="font-mono text-[11.5px]">mmproj</code> vision files for native{' '}
+                    <code className="font-mono text-[11.5px]">llama-server</code> inference.
                   </p>
                 </div>
                 <span
                   data-testid="gguf-runtime-badge"
-                  className={`inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[11.5px] font-semibold ${
+                  className={`inline-flex items-center rounded-[5px] px-2 py-0.5 text-[11.5px] font-semibold ${
                     ggufRuntimeStatus?.runtimeFound
                       ? 'bg-[var(--lc-success)]/12 text-[var(--lc-success)]'
                       : 'bg-[var(--lc-warn)]/12 text-[var(--lc-warn)]'
@@ -369,29 +663,29 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                   {ggufRuntimeStatus?.runtimeFound
                     ? `Runtime: ${ggufRuntimeStatus.selectedRuntime?.backendVariant ?? 'Native'}${
                         ggufRuntimeStatus.status === 'ready' && ggufRuntimeStatus.port
-                          ? ` · Ready (:${ggufRuntimeStatus.port})`
+                          ? ` · :${ggufRuntimeStatus.port}`
                           : ''
                       }`
-                    : 'Not found — point to llama-server.exe in Settings'}
+                    : 'Runtime not found — configure in Settings'}
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
                 <input
                   type="text"
                   data-testid="gguf-models-dir-input"
                   value={effectiveModelsDir}
                   onChange={(e) => setEffectiveModelsDir(e.target.value)}
-                  placeholder="C:\Models\GGUF or /path/to/models"
+                  placeholder="C:\Users\<name>\.lmstudio\models or /path/to/models"
                   aria-label="GGUF Models Folder"
-                  className="min-w-[240px] flex-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)] px-2.5 py-1.5 font-mono text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                  className={`${INPUT_CLASS} min-w-[240px] flex-1 font-mono`}
                 />
                 {hasDesktopPicker && (
                   <button
                     type="button"
                     data-testid="gguf-pick-folder-btn"
                     onClick={() => void handlePickGgufFolder()}
-                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
+                    className={SECONDARY_BTN_CLASS}
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                     <span>Browse...</span>
@@ -402,438 +696,317 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                   data-testid="gguf-scan-folder-btn"
                   disabled={isScanningGguf || !effectiveModelsDir.trim()}
                   onClick={() => void onScanLocalGgufFolder?.(effectiveModelsDir)}
-                  className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--lc-accent)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)] disabled:opacity-50"
+                  className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--lc-accent)] px-3 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${isScanningGguf ? 'animate-spin' : ''}`} />
-                  <span>{isScanningGguf ? 'Scanning...' : 'Scan Folder'}</span>
+                  <span>{isScanningGguf ? 'Scanning...' : 'Scan'}</span>
                 </button>
               </div>
 
               {ggufScanNotice && (
                 <div
                   role={ggufScanNotice.kind === 'err' ? 'alert' : 'status'}
-                  className={`rounded-[6px] px-3 py-2 text-[12px] ${
+                  className={`mt-2.5 text-[12px] ${
                     ggufScanNotice.kind === 'ok'
-                      ? 'bg-[var(--lc-success)]/10 text-[var(--lc-success)]'
-                      : 'bg-[var(--lc-danger)]/10 text-[var(--lc-danger)]'
+                      ? 'text-[var(--lc-success)]'
+                      : 'text-[var(--lc-danger)]'
                   }`}
                 >
                   {ggufScanNotice.text}
                 </div>
               )}
+
+              {/* Discovered GGUF Rows */}
+              {discoveredGgufModels.length > 0 && (
+                <div className="mt-4 divide-y divide-[var(--lc-line)]/70 border-t border-[var(--lc-line)]/70">
+                  {discoveredGgufModels.map((model) => {
+                    const isLoadedInWorker = loadedModelId === model.id;
+                    const isSelectedActive = activeModelId === model.id;
+                    const isExpanded = Boolean(expandedGgufIds[model.id]);
+                    const effectiveLimit = Math.min(
+                      model.contextOverride ?? model.contextLimit,
+                      globalContextOverride,
+                    );
+
+                    return (
+                      <div
+                        key={model.id}
+                        data-testid={`model-card-${model.id}`}
+                        className="py-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {renamingId === model.id ? (
+                                renderInlineRenameForm(model)
+                              ) : (
+                                <>
+                                  <span className="truncate text-[13.5px] font-semibold text-[var(--lc-ink)]">
+                                    {model.name}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRenamingId(model.id);
+                                      setRenameDraft(model.name);
+                                    }}
+                                    aria-label={`Rename ${model.name}`}
+                                    title="Rename model"
+                                    className="rounded p-0.5 text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
+                                  >
+                                    <Edit3 className="h-3 w-3" />
+                                  </button>
+                                </>
+                              )}
+
+                              {model.quantization && model.quantization !== 'Unknown' && (
+                                <span className="rounded bg-[var(--lc-surface)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--lc-mute)]">
+                                  {model.quantization}
+                                </span>
+                              )}
+
+                              <span className="text-[11.5px] text-[var(--lc-mute)] tabular-nums">
+                                {formatNumber(effectiveLimit)} ctx · {formatBytes(model.fileSizeBytes)}
+                              </span>
+
+                              {model.mmprojPath && (
+                                <span
+                                  data-testid="mmproj-paired-badge"
+                                  title={`Vision projector: ${model.mmprojPath}`}
+                                  className="inline-flex items-center gap-1 rounded bg-[var(--lc-accent)]/12 px-1.5 py-0.5 text-[11px] font-medium text-[var(--lc-accent)]"
+                                >
+                                  <Eye className="h-3 w-3" />
+                                  <span>mmproj</span>
+                                </span>
+                              )}
+
+                              {isLoadedInWorker && (
+                                <span
+                                  data-testid="worker-loaded-badge"
+                                  className="rounded bg-[var(--lc-success)]/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--lc-success)] uppercase"
+                                >
+                                  Loaded
+                                </span>
+                              )}
+                              {isSelectedActive && !isLoadedInWorker && (
+                                <span className="rounded bg-[var(--lc-surface)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--lc-ink2)] uppercase">
+                                  Active
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {!isSelectedActive && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectActiveModel(model.id)}
+                                className={COMPACT_BTN_CLASS}
+                              >
+                                <span>Set Active</span>
+                              </button>
+                            )}
+                            {isLoadedInWorker ? (
+                              <button
+                                type="button"
+                                onClick={onUnloadModel}
+                                aria-label={`Unload ${model.name}`}
+                                className={COMPACT_BTN_CLASS}
+                              >
+                                Unload
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectActiveModel(model.id);
+                                  onLoadModel(model.id);
+                                }}
+                                aria-label={`Load ${model.name}`}
+                                className="inline-flex h-7 items-center rounded-[6px] bg-[var(--lc-accent)] px-2.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+                              >
+                                Load
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => toggleGgufExpanded(model.id)}
+                              aria-label={`Configure ${model.name}`}
+                              aria-expanded={isExpanded}
+                              title="Configure context, template, or mmproj"
+                              className={COMPACT_BTN_CLASS}
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            {models.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => onRemoveModel(model.id)}
+                                aria-label={`Remove ${model.name}`}
+                                title="Remove"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)]"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isExpanded && renderInlineControls(model)}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           )}
 
-          {/* GGUF Drag-and-Drop Inspector Card */}
-          <div
-            data-testid="gguf-dropzone"
-            onDragEnter={handleGgufDragOver}
-            onDragOver={handleGgufDragOver}
-            onDragLeave={handleGgufDragLeave}
-            onDrop={handleGgufDrop}
-            onClick={() => fileInputRef.current?.click()}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                fileInputRef.current?.click();
-              }
-            }}
-            aria-label="Drop a .gguf file here or click to inspect its header"
-            className={`flex cursor-pointer items-center justify-between gap-3 rounded-[8px] border border-dashed px-4 py-3 text-[13px] transition-colors ${
-              isDraggingGguf
-                ? 'border-[var(--lc-accent)] bg-[var(--lc-accent)]/10 text-[var(--lc-accent)]'
-                : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:border-[var(--lc-accent)]'
-            }`}
-          >
-            <div className="flex items-center gap-2.5">
-              <FileUp className="h-4 w-4 shrink-0" />
-              <span>
-                Drop a local <code className="font-mono text-[12px]">.gguf</code> file here (or click)
-                to inspect its binary header and create a profile targeting{' '}
-                <code className="font-mono text-[12px]">{resolvedDefaultEndpoint}</code>.
-              </span>
+          {/* Section 2: Configured Servers */}
+          <section className="pt-6">
+            <div className="mb-2">
+              <h2 className="text-[14.5px] font-semibold tracking-tight text-[var(--lc-ink)]">
+                Configured Servers
+              </h2>
+              <p className="mt-0.5 text-[12.5px] text-[var(--lc-mute)]">
+                Local loopback endpoints, context caps, and chat template framing.
+              </p>
             </div>
-          </div>
 
-          {parseMessage && (
-            <div
-              role={parseMessage.kind === 'err' ? 'alert' : 'status'}
-              className={`flex items-start justify-between gap-3 rounded-[8px] border px-4 py-2.5 text-[13px] ${
-                parseMessage.kind === 'ok'
-                  ? 'border-[var(--lc-success)]/30 bg-[var(--lc-success)]/8 text-[var(--lc-success)]'
-                  : 'border-[var(--lc-danger)]/30 bg-[var(--lc-danger)]/8 text-[var(--lc-danger)]'
-              }`}
-            >
-              <span>{parseMessage.text}</span>
-              <button
-                type="button"
-                onClick={() => setParseMessage(null)}
-                aria-label="Dismiss notification"
-                className="shrink-0 opacity-70 hover:opacity-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          )}
+            <div className="divide-y divide-[var(--lc-line)] border-t border-[var(--lc-line)]">
+              {configuredServerModels.map((model) => {
+                const isLoadedInWorker = loadedModelId === model.id;
+                const isSelectedActive = activeModelId === model.id;
+                const effectiveLimit = Math.min(
+                  model.contextOverride ?? model.contextLimit,
+                  globalContextOverride,
+                );
+                const providerMeta = getLocalProviderMeta(model.backendType);
 
-          {/* Add Custom Profile Form */}
-          {showAddForm && (
-            <form
-              onSubmit={handleCreateCustomProfile}
-              className="space-y-3 rounded-[8px] border border-[var(--lc-accent)] bg-[var(--lc-surface)] p-4 text-[var(--lc-surf-ink)]"
-            >
-              <div className="flex items-center justify-between">
-                <h2 className="text-[14px] font-bold text-[var(--lc-surf-ink)]">Add Local Model Profile</h2>
-                <button
-                  type="button"
-                  onClick={() => setShowAddForm(false)}
-                  aria-label="Close add profile form"
-                  className="text-[var(--lc-surf-mute)] hover:text-[var(--lc-surf-ink)]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="new-model-name" className="block text-[12px] font-medium text-[var(--lc-surf-ink2)]">
-                    Profile Name
-                  </label>
-                  <input
-                    id="new-model-name"
-                    type="text"
-                    required
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder="e.g. Qwen2.5-7B-Instruct Q4_K_M"
-                    className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[13px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="new-model-backend" className="block text-[12px] font-medium text-[var(--lc-surf-ink2)]">
-                    Inference Backend
-                  </label>
-                  <select
-                    id="new-model-backend"
-                    value={newBackend}
-                    onChange={(e) => {
-                      const nextBackend = e.target.value as BackendType;
-                      setNewBackend(nextBackend);
-                      setNewEndpoint(getLocalProviderMeta(nextBackend).defaultEndpoint);
-                    }}
-                    className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[13px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                return (
+                  <div
+                    key={model.id}
+                    data-testid={`model-card-${model.id}`}
+                    className="py-4"
                   >
-                    {LOCAL_PROVIDER_PRESETS.map((provider) => (
-                      <option key={provider.id} value={provider.id}>
-                        {provider.name} ({provider.defaultEndpoint})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="new-model-endpoint" className="block text-[12px] font-medium text-[var(--lc-surf-ink2)]">
-                    Local Loopback Endpoint
-                  </label>
-                  <input
-                    id="new-model-endpoint"
-                    type="text"
-                    value={newEndpoint}
-                    onChange={(e) => {
-                      setNewEndpoint(e.target.value);
-                      if (endpointError) setEndpointError(null);
-                    }}
-                    className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 font-mono text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-                  />
-                  {endpointError && (
-                    <p role="alert" className="mt-1 text-[11.5px] font-medium text-[var(--lc-danger)]">
-                      {endpointError}
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label htmlFor="new-model-ctx" className="block text-[12px] font-medium text-[var(--lc-surf-ink2)]">
-                    Native Context Limit (tokens)
-                  </label>
-                  <input
-                    id="new-model-ctx"
-                    type="number"
-                    min={256}
-                    max={131072}
-                    step={256}
-                    value={newContextLimit}
-                    onChange={(e) => setNewContextLimit(Number(e.target.value))}
-                    className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[13px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="new-model-template" className="block text-[12px] font-medium text-[var(--lc-surf-ink2)]">
-                    Chat Template
-                  </label>
-                  <select
-                    id="new-model-template"
-                    value={newTemplate}
-                    onChange={(e) => setNewTemplate(e.target.value as ChatTemplateType)}
-                    className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[13px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-                  >
-                    {CHAT_TEMPLATES.map((tpl) => (
-                      <option key={tpl} value={tpl}>
-                        {tpl}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowAddForm(false)}
-                  className="rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-[6px] bg-[var(--lc-accent)] px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-                >
-                  Save Profile
-                </button>
-              </div>
-            </form>
-          )}
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {renamingId === model.id ? (
+                            renderInlineRenameForm(model)
+                          ) : (
+                            <>
+                              <h3 className="text-[14px] font-semibold text-[var(--lc-ink)]">
+                                {model.name}
+                              </h3>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingId(model.id);
+                                  setRenameDraft(model.name);
+                                }}
+                                aria-label={`Rename ${model.name}`}
+                                title="Rename server"
+                                className="rounded p-0.5 text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
+                              >
+                                <Edit3 className="h-3 w-3" />
+                              </button>
+                            </>
+                          )}
 
-          {/* Model Cards */}
-          <div className="space-y-3">
-            {models.map((model) => {
-              const isLoadedInWorker = loadedModelId === model.id;
-              const isSelectedActive = activeModelId === model.id;
-              const effectiveLimit = Math.min(
-                model.contextOverride ?? model.contextLimit,
-                globalContextOverride,
-              );
+                          {isLoadedInWorker && (
+                            <span
+                              data-testid="worker-loaded-badge"
+                              className="inline-flex items-center gap-1 rounded bg-[var(--lc-success)]/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--lc-success)] uppercase"
+                            >
+                              <Check className="h-3 w-3" />
+                              <span>Loaded</span>
+                            </span>
+                          )}
+                          {isSelectedActive && !isLoadedInWorker && (
+                            <span className="rounded bg-[var(--lc-surface)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--lc-ink2)] uppercase">
+                              Active
+                            </span>
+                          )}
+                          {model.mmprojPath && (
+                            <span
+                              data-testid="mmproj-paired-badge"
+                              title={`Vision projector: ${model.mmprojPath}`}
+                              className="inline-flex items-center gap-1 rounded bg-[var(--lc-accent)]/12 px-1.5 py-0.5 text-[11px] font-medium text-[var(--lc-accent)]"
+                            >
+                              <Eye className="h-3 w-3" />
+                              <span>mmproj</span>
+                            </span>
+                          )}
+                        </div>
 
-              return (
-                <section
-                  key={model.id}
-                  data-testid={`model-card-${model.id}`}
-                  className={`rounded-[8px] border bg-[var(--lc-surface)] p-4 text-[var(--lc-surf-ink)] transition-colors ${
-                    isLoadedInWorker ? 'border-[var(--lc-accent)]' : 'border-[var(--lc-surf-line)]'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {renamingId === model.id ? (
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              if (renameDraft.trim()) {
-                                onUpdateModel(model.id, { name: renameDraft.trim() });
-                              }
-                              setRenamingId(null);
-                            }}
-                            className="flex items-center gap-1.5"
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-[var(--lc-mute)]">
+                          <span>{providerMeta.name}</span>
+                          <span className="font-mono text-[11.5px]">
+                            {model.localFilePath || model.filePath}
+                          </span>
+                          <span>{formatNumber(effectiveLimit)} ctx</span>
+                          {model.quantization && model.quantization !== 'Server-managed' && (
+                            <span>{model.quantization}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {!isSelectedActive && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectActiveModel(model.id)}
+                            className={COMPACT_BTN_CLASS}
                           >
-                            <input
-                              type="text"
-                              autoFocus
-                              value={renameDraft}
-                              onChange={(e) => setRenameDraft(e.target.value)}
-                              aria-label="Rename model profile"
-                              className="rounded-[6px] border border-[var(--lc-accent)] bg-[var(--lc-surface)] px-2.5 py-1 text-[13.5px] font-semibold text-[var(--lc-surf-ink)] focus:outline-none"
-                            />
-                            <button
-                              type="submit"
-                              className="rounded-[5px] bg-[var(--lc-accent)] px-2 py-1 text-[11.5px] font-semibold text-[var(--lc-accent-contrast)]"
-                            >
-                              Save
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setRenamingId(null)}
-                              className="rounded-[5px] border border-[var(--lc-surf-line)] px-2 py-1 text-[11.5px] text-[var(--lc-surf-ink2)]"
-                            >
-                              Cancel
-                            </button>
-                          </form>
+                            Set Active
+                          </button>
+                        )}
+                        {isLoadedInWorker ? (
+                          <button
+                            type="button"
+                            onClick={onUnloadModel}
+                            aria-label={`Unload ${model.name}`}
+                            className={COMPACT_BTN_CLASS}
+                          >
+                            Unload
+                          </button>
                         ) : (
-                          <>
-                            <h2 className="text-[15px] font-bold text-[var(--lc-surf-ink)]">{model.name}</h2>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRenamingId(model.id);
-                                setRenameDraft(model.name);
-                              }}
-                              aria-label={`Rename ${model.name}`}
-                              title="Rename profile"
-                              className="rounded p-1 text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
-                            >
-                              <Edit3 className="h-3 w-3" />
-                            </button>
-                          </>
-                        )}
-                        {isLoadedInWorker && (
-                          <span
-                            data-testid="worker-loaded-badge"
-                            className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--lc-success)]/15 px-2 py-0.5 text-[11px] font-bold tracking-wide text-[var(--lc-success)]"
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectActiveModel(model.id);
+                              onLoadModel(model.id);
+                            }}
+                            aria-label={`Load ${model.name}`}
+                            className="inline-flex h-7 items-center rounded-[6px] bg-[var(--lc-accent)] px-2.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
                           >
-                            <CheckCircle2 className="h-3 w-3" />
-                            LOADED
-                          </span>
+                            Load
+                          </button>
                         )}
-                        {isSelectedActive && !isLoadedInWorker && (
-                          <span className="rounded-[4px] bg-[var(--lc-surf-hover)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lc-surf-ink2)]">
-                            ACTIVE PROFILE (UNLOADED)
-                          </span>
-                        )}
-                        {model.mmprojPath && (
-                          <span
-                            data-testid="mmproj-paired-badge"
-                            title={`Vision projector: ${model.mmprojPath}`}
-                            className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--lc-accent)]/12 px-2 py-0.5 text-[11px] font-semibold text-[var(--lc-accent)]"
+                        {models.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveModel(model.id)}
+                            aria-label={`Remove ${model.name}`}
+                            title="Remove server"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)]"
                           >
-                            <Eye className="h-3 w-3" />
-                            Vision (mmproj)
-                          </span>
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         )}
                       </div>
-
-                      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[var(--lc-surf-mute)]">
-                        <span>Backend: {getLocalProviderMeta(model.backendType).name}</span>
-                        <span>Arch: {model.architecture}</span>
-                        <span>Quant: {model.quantization}</span>
-                        <span>Size: {formatBytes(model.fileSizeBytes)}</span>
-                        <span>Effective ctx: {formatNumber(effectiveLimit)} tok</span>
-                      </div>
-                      <div className="mt-1 truncate font-mono text-[11.5px] text-[var(--lc-surf-mute)]">
-                        {model.localFilePath || model.filePath}
-                      </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      {isLoadedInWorker ? (
-                        <button
-                          type="button"
-                          onClick={onUnloadModel}
-                          aria-label={`Unload ${model.name}`}
-                          className="rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
-                        >
-                          Unload
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectActiveModel(model.id);
-                            onLoadModel(model.id);
-                          }}
-                          aria-label={`Load ${model.name}`}
-                          className="rounded-[6px] bg-[var(--lc-accent)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-                        >
-                          Load Model
-                        </button>
-                      )}
-
-                      {models.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => onRemoveModel(model.id)}
-                          aria-label={`Remove ${model.name}`}
-                          title="Remove model profile"
-                          className="rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-mute)] hover:border-[var(--lc-danger)] hover:text-[var(--lc-danger)]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
+                    {renderInlineControls(model)}
                   </div>
-
-                  {/* Per-Model Configuration Controls */}
-                  <div className="mt-3.5 grid grid-cols-1 gap-4 border-t border-[var(--lc-surf-line)] pt-3 sm:grid-cols-2">
-                    <div>
-                      <div className="flex items-center justify-between text-[12px]">
-                        <label
-                          htmlFor={`ctx-override-${model.id}`}
-                          className="font-medium text-[var(--lc-surf-ink2)]"
-                        >
-                          Model Context Cap
-                        </label>
-                        <span className="font-semibold text-[var(--lc-surf-ink)] tabular-nums">
-                          {formatNumber(model.contextOverride ?? model.contextLimit)} /{' '}
-                          {formatNumber(model.contextLimit)} tok
-                        </span>
-                      </div>
-                      <input
-                        id={`ctx-override-${model.id}`}
-                        type="range"
-                        min={256}
-                        max={Math.max(256, model.contextLimit)}
-                        step={256}
-                        value={model.contextOverride ?? model.contextLimit}
-                        onChange={(e) =>
-                          onUpdateModel(model.id, { contextOverride: Number(e.target.value) })
-                        }
-                        className="mt-1.5 w-full accent-[var(--lc-accent)]"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor={`tpl-select-${model.id}`}
-                        className="block text-[12px] font-medium text-[var(--lc-surf-ink2)]"
-                      >
-                        Chat Template Framing
-                      </label>
-                      <select
-                        id={`tpl-select-${model.id}`}
-                        value={model.chatTemplate}
-                        onChange={(e) =>
-                          onUpdateModel(model.id, {
-                            chatTemplate: e.target.value as ChatTemplateType,
-                          })
-                        }
-                        className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-                      >
-                        {CHAT_TEMPLATES.map((tpl) => (
-                          <option key={tpl} value={tpl}>
-                            {tpl}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  {model.backendType === 'lowcon_local' && availableMmprojFiles.length > 0 && (
-                    <div className="mt-3 border-t border-[var(--lc-surf-line)] pt-2.5">
-                      <label
-                        htmlFor={`mmproj-select-${model.id}`}
-                        className="block text-[11.5px] font-medium text-[var(--lc-surf-ink2)]"
-                      >
-                        Paired Vision Projector (mmproj)
-                      </label>
-                      <select
-                        id={`mmproj-select-${model.id}`}
-                        value={model.mmprojPath ?? ''}
-                        onChange={(e) =>
-                          onUpdateModel(model.id, {
-                            mmprojPath: e.target.value || undefined,
-                          })
-                        }
-                        className="mt-1 w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 font-mono text-[12px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-                      >
-                        <option value="">None (Text-only)</option>
-                        {availableMmprojFiles.map((mm) => (
-                          <option key={mm.path} value={mm.path}>
-                            {mm.relativePath || mm.filename}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-                </section>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          </section>
         </div>
       </div>
     </div>

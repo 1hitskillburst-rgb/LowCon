@@ -15,6 +15,12 @@ const SKIP_DIR_NAMES = new Set([
   '__pycache__',
   '.venv',
   'venv',
+  'site-packages',
+  'appdata',
+  '.cache',
+  '.unsloth',
+  '.gemini',
+  '.npm',
   'tmp',
   'temp',
   '$recycle.bin',
@@ -769,6 +775,98 @@ function collectGgufFilesSync(realRoot, maxDepth) {
   return results;
 }
 
+const GENERIC_REPO_SUBDIRS = new Set([
+  'gguf',
+  'weights',
+  'models',
+  'quant',
+  'quants',
+  'quantized',
+]);
+
+function cleanGgufBaseName(rawName) {
+  let cleaned = String(rawName || '').trim();
+  if (!cleaned) return '';
+  cleaned = cleaned
+    .replace(/\.gguf$/i, '')
+    .replace(/[-_.]\d{5}[-_]of[-_]\d{5}$/i, '');
+
+  for (let i = 0; i < 4; i += 1) {
+    const next = cleaned
+      .replace(/[-_.]gguf$/i, '')
+      .replace(/(?:[-_.]ud)?[-_.](?:iq\d+_[a-z0-9]+|q\d+_[a-z0-9_]+|tq\d+_[a-z0-9]+|bf16|f16|f32)$/i, '');
+    if (next === cleaned || !next.trim()) break;
+    cleaned = next.trim();
+  }
+  return cleaned.replace(/^[-_.\s]+|[-_.\s]+$/g, '');
+}
+
+function extractRepoDisplayName(relativePath, filename, internalGeneralName) {
+  const normalizedRel = String(relativePath || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
+  const parts = normalizedRel ? normalizedRel.split('/').filter(Boolean) : [];
+  const effectiveFilename = filename || (parts.length > 0 ? parts[parts.length - 1] : '');
+  const fileStem = cleanGgufBaseName(effectiveFilename);
+
+  if (parts.length >= 3) {
+    let repoIdx = parts.length - 2;
+    if (repoIdx > 1 && GENERIC_REPO_SUBDIRS.has(parts[repoIdx].toLowerCase())) {
+      repoIdx -= 1;
+    }
+    const repoName = cleanGgufBaseName(parts[repoIdx]);
+    if (repoName) return repoName;
+  } else if (parts.length === 2) {
+    const folderRaw = parts[0];
+    const folderClean = cleanGgufBaseName(folderRaw);
+    if (/[-_.]gguf$/i.test(folderRaw) && folderClean) {
+      return folderClean;
+    }
+    if (folderClean && fileStem && folderClean.toLowerCase() === fileStem.toLowerCase()) {
+      return folderClean;
+    }
+    if (fileStem && !/^(?:model|weights|gguf)$/i.test(fileStem)) {
+      return fileStem;
+    }
+    if (folderClean) return folderClean;
+  }
+
+  if (fileStem) return fileStem;
+  const cleanedInternal = cleanGgufBaseName(internalGeneralName);
+  if (cleanedInternal) return cleanedInternal;
+  return String(internalGeneralName || effectiveFilename || 'model').replace(/\.gguf$/i, '');
+}
+
+function getLowconVersionScore(model) {
+  const text = `${model?.name || ''} ${model?.relativePath || ''}`;
+  const match = /lowcon[\s_-]*(\d+(?:\.\d+)?)/i.exec(text);
+  if (match) {
+    const parsed = Number.parseFloat(match[1]);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (/lowcon/i.test(text)) return 0;
+  return -1;
+}
+
+function compareDiscoveredModels(a, b) {
+  const aLowcon = getLowconVersionScore(a);
+  const bLowcon = getLowconVersionScore(b);
+  if (aLowcon >= 0 && bLowcon < 0) return -1;
+  if (bLowcon >= 0 && aLowcon < 0) return 1;
+  if (aLowcon >= 0 && bLowcon >= 0 && aLowcon !== bLowcon) {
+    return bLowcon - aLowcon;
+  }
+  const nameCmp = String(a.name || '').localeCompare(String(b.name || ''), undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+  if (nameCmp !== 0) return nameCmp;
+  return String(a.relativePath || '').localeCompare(String(b.relativePath || ''), undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+}
+
 function scanGgufFolder(rootDir, options = {}) {
   const validation = validateFolderRoot(rootDir);
   if (!validation.ok) {
@@ -870,10 +968,15 @@ function scanGgufFolder(rootDir, options = {}) {
       (parsed && parsed.quantization && parsed.quantization !== 'Unknown'
         ? parsed.quantization
         : detectQuantizationFromFilename(file.filename)) || 'Unknown';
+    const baseName = extractRepoDisplayName(
+      file.relativePath,
+      file.filename,
+      parsed ? parsed.name : fallbackName,
+    );
 
     chatCandidates.push({
       id: file.relativePath,
-      name: (parsed && parsed.name) || fallbackName,
+      name: baseName,
       filename: file.filename,
       relativePath: file.relativePath,
       modelPath: file.path,
@@ -891,8 +994,46 @@ function scanGgufFolder(rootDir, options = {}) {
     });
   }
 
+  // Disambiguate multiple chat .gguf variants sharing the same repo folder
+  const byDir = new Map();
+  for (const candidate of chatCandidates) {
+    const dir = path.dirname(candidate.modelPath);
+    if (!byDir.has(dir)) byDir.set(dir, []);
+    byDir.get(dir).push(candidate);
+  }
+  for (const group of byDir.values()) {
+    if (group.length <= 1) continue;
+    const baseNameCounts = new Map();
+    for (const item of group) {
+      const key = item.name.toLowerCase();
+      baseNameCounts.set(key, (baseNameCounts.get(key) || 0) + 1);
+    }
+    for (const item of group) {
+      if ((baseNameCounts.get(item.name.toLowerCase()) || 0) <= 1) continue;
+      const base = item.name;
+      const suffix =
+        item.quantization && item.quantization !== 'Unknown'
+          ? item.quantization
+          : cleanGgufBaseName(item.filename) || item.filename.replace(/\.gguf$/i, '');
+      item.name = suffix && suffix.toLowerCase() !== base.toLowerCase() ? `${base} · ${suffix}` : base;
+    }
+    const finalCounts = new Map();
+    for (const item of group) {
+      const key = item.name.toLowerCase();
+      finalCounts.set(key, (finalCounts.get(key) || 0) + 1);
+    }
+    for (const item of group) {
+      if ((finalCounts.get(item.name.toLowerCase()) || 0) <= 1) continue;
+      const stem = item.filename
+        .replace(/\.gguf$/i, '')
+        .replace(/[-_.]\d{5}[-_]of[-_]\d{5}$/i, '');
+      const base = item.name.split(' · ')[0];
+      item.name = `${base} · ${stem}`;
+    }
+  }
+
   const pairedModels = pairMmprojFiles(chatCandidates, mmprojEntries);
-  pairedModels.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  pairedModels.sort(compareDiscoveredModels);
 
   return {
     ok: true,
@@ -904,7 +1045,10 @@ function scanGgufFolder(rootDir, options = {}) {
 }
 
 module.exports = {
+  cleanGgufBaseName,
+  compareDiscoveredModels,
   detectQuantizationFromFilename,
+  extractRepoDisplayName,
   fileTypeToQuantization,
   inferChatTemplateFromArchitecture,
   isMmprojFilename,
@@ -913,5 +1057,6 @@ module.exports = {
   parseGgufHeaderFromBuffer,
   parseGgufHeaderFromFile,
   scanGgufFolder,
+  SKIP_DIR_NAMES,
   validateFolderRoot,
 };

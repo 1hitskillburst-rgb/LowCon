@@ -681,7 +681,7 @@ test('Agent tab renders Agent nav under Chat, dedicated directory explorer sideb
   );
   const chatIdx = navHtml.indexOf('>Chat<');
   const agentIdx = navHtml.indexOf('>Agent<');
-  const modelsIdx = navHtml.indexOf('>Models<');
+  const modelsIdx = navHtml.indexOf('>Servers<');
   assert.ok(chatIdx !== -1 && agentIdx > chatIdx && modelsIdx > agentIdx);
   assert.ok(navHtml.includes('AGENT SESSIONS'));
   assert.ok(navHtml.includes('Refactor parser'));
