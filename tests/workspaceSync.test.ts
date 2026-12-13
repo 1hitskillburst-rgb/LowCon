@@ -723,3 +723,79 @@ test('desktop/main.cjs configures loopback-only media/audioCapture permission ha
   assert.match(mainSource, /audioCapture/);
   assert.match(mainSource, /isLoopbackPermissionOrigin/);
 });
+
+test('desktop/workspaceSync.cjs refuses empty/starter overwrite of populated workspace and writes rolling backups', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-sync-guard-'));
+  try {
+    const populatedWs = createDefaultWorkspace(new DiagnosticLogger('disabled'));
+    populatedWs.sessions[0].messages = [
+      {
+        id: 'm_keep',
+        role: 'user',
+        authorName: 'You',
+        createdAt: 1000,
+        content: 'Important conversation history',
+        sources: [],
+      },
+    ];
+    const starterWs = createDefaultWorkspace(new DiagnosticLogger('disabled'));
+
+    const firstWrite = workspaceSync.writeWorkspaceSyncState(
+      {
+        version: 1,
+        mode: 'unsealed',
+        updatedAt: 5000,
+        payload: JSON.stringify(populatedWs),
+      },
+      tempDir,
+      'default',
+    );
+    assert.equal(firstWrite.ok, true);
+
+    // Simulate an old .exe build pushing an empty starter shell over the populated file
+    const guardedWrite = workspaceSync.writeWorkspaceSyncState(
+      {
+        version: 1,
+        mode: 'unsealed',
+        updatedAt: 99999,
+        payload: JSON.stringify(starterWs),
+      },
+      tempDir,
+      'default',
+    );
+    assert.equal(guardedWrite.ok, true);
+    assert.equal(guardedWrite.preservedCanonical, true);
+
+    const diskAfterStarter = workspaceSync.readWorkspaceSyncState(tempDir, 'default');
+    assert.ok(diskAfterStarter);
+    const parsedAfterStarter = JSON.parse(diskAfterStarter.payload);
+    assert.equal(parsedAfterStarter.sessions[0].messages.length, 1);
+    assert.equal(parsedAfterStarter.sessions[0].messages[0].content, 'Important conversation history');
+
+    // Legitimate update with populated content succeeds and snapshots a rolling backup first
+    populatedWs.sessions[0].messages.push({
+      id: 'm_keep_2',
+      role: 'assistant',
+      authorName: 'Assistant',
+      createdAt: 2000,
+      content: 'Reply stored safely',
+      sources: [],
+    });
+    const secondWrite = workspaceSync.writeWorkspaceSyncState(
+      {
+        version: 1,
+        mode: 'unsealed',
+        updatedAt: 10000,
+        payload: JSON.stringify(populatedWs),
+      },
+      tempDir,
+      'default',
+    );
+    assert.equal(secondWrite.ok, true);
+    const backupFiles = fs.readdirSync(path.join(tempDir, 'backups'));
+    assert.equal(backupFiles.length, 1);
+    assert.ok(backupFiles[0].startsWith('workspace-sync-default-'));
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});

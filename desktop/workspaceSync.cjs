@@ -214,6 +214,92 @@ function resetAccountSyncState(accountId, overrideDir) {
   }
 }
 
+const STARTER_NOTE_IDS = new Set([
+  'note_rule_history',
+  'note_deterministic_packing',
+  'mem_budget_invariant',
+  'mem_loopback_rule',
+  'mem_gguf_tip',
+]);
+
+function summarizeUnsealedPayload(payload) {
+  if (typeof payload !== 'string' || !payload.trim()) return null;
+  try {
+    const parsed = JSON.parse(payload);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const sessions = Array.isArray(parsed.sessions) ? parsed.sessions : [];
+    let messageCount = 0;
+    let hasTaskGoal = false;
+    for (const s of sessions) {
+      if (s && Array.isArray(s.messages)) messageCount += s.messages.length;
+      if (s && typeof s.taskGoal === 'string' && s.taskGoal.trim()) hasTaskGoal = true;
+    }
+    const notes = Array.isArray(parsed.memoryNotes) ? parsed.memoryNotes : [];
+    const nonStarterNoteCount = notes.filter((n) => n && !STARTER_NOTE_IDS.has(n.id)).length;
+    const fileCount = Array.isArray(parsed.workspaceFiles) ? parsed.workspaceFiles.length : 0;
+    const lifetimeTokens = Number(parsed.tokenUsage?.totalLifetimeTokens || 0) || 0;
+    return {
+      sessionCount: sessions.length,
+      messageCount,
+      hasTaskGoal,
+      nonStarterNoteCount,
+      fileCount,
+      lifetimeTokens,
+      isStarterOnly:
+        messageCount === 0 &&
+        !hasTaskGoal &&
+        nonStarterNoteCount === 0 &&
+        fileCount === 0 &&
+        lifetimeTokens === 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeWorkspaceBackupSnapshot(existing, overrideDir, accountId) {
+  try {
+    const backupDir = path.join(resolveSyncDirectory(overrideDir), 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const safeId = sanitizeAccountId(accountId);
+    const prefix = `workspace-sync-${safeId}-`;
+    const existingBackups = fs
+      .readdirSync(backupDir)
+      .filter((name) => name.startsWith(prefix) && name.endsWith('.bak.json'))
+      .sort();
+    const latestName = existingBackups[existingBackups.length - 1];
+    if (latestName) {
+      try {
+        const latestContent = fs.readFileSync(path.join(backupDir, latestName), 'utf8');
+        if (latestContent === JSON.stringify(existing)) {
+          return;
+        }
+      } catch {
+        // Proceed with new backup write
+      }
+    }
+    const stamp = Date.now();
+    const backupPath = path.join(backupDir, `${prefix}${stamp}.bak.json`);
+    writeJsonAtomic(backupPath, existing);
+    const updatedList = fs
+      .readdirSync(backupDir)
+      .filter((name) => name.startsWith(prefix) && name.endsWith('.bak.json'))
+      .sort();
+    while (updatedList.length > 10) {
+      const oldest = updatedList.shift();
+      if (oldest) {
+        try {
+          fs.unlinkSync(path.join(backupDir, oldest));
+        } catch {
+          // Ignore rotation cleanup errors
+        }
+      }
+    }
+  } catch {
+    // Non-fatal backup helper
+  }
+}
+
 function normalizeSyncEnvelope(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const mode = raw.mode === 'sealed' ? 'sealed' : raw.mode === 'unsealed' ? 'unsealed' : null;
@@ -248,6 +334,32 @@ function writeWorkspaceSyncState(envelope, overrideDir, accountId = DEFAULT_ACCO
     return { ok: false, error: 'Invalid workspace sync payload.' };
   }
   const existing = readWorkspaceSyncState(overrideDir, accountId);
+  if (existing && existing.payload !== normalized.payload) {
+    const existingSummary =
+      existing.mode === 'unsealed' ? summarizeUnsealedPayload(existing.payload) : null;
+    const incomingSummary =
+      normalized.mode === 'unsealed' ? summarizeUnsealedPayload(normalized.payload) : null;
+
+    // Never let an empty/starter localStorage shell (e.g. from an older .exe build) overwrite populated user data
+    if (
+      existingSummary &&
+      !existingSummary.isStarterOnly &&
+      incomingSummary &&
+      incomingSummary.isStarterOnly &&
+      envelope.allowEmptyOverwrite !== true
+    ) {
+      return {
+        ok: true,
+        state: existing,
+        filePath: getWorkspaceSyncFilePath(overrideDir, accountId),
+        preservedCanonical: true,
+      };
+    }
+
+    if (existing.mode === 'sealed' || (existingSummary && !existingSummary.isStarterOnly)) {
+      writeWorkspaceBackupSnapshot(existing, overrideDir, accountId);
+    }
+  }
   if (existing && existing.updatedAt === normalized.updatedAt && existing.payload !== normalized.payload) {
     normalized.updatedAt = existing.updatedAt + 1;
   }

@@ -706,6 +706,7 @@ export const App: React.FC = () => {
   const initialStorageWarningRef = useRef<string | null>(null);
   const lastHydratedWorkspaceRef = useRef<PersistedWorkspace | null>(null);
   const reconciledAccountOnBootRef = useRef(false);
+  const initialSyncCompletedRef = useRef(false);
 
   const [workspace, setWorkspace] = useState<PersistedWorkspace>(() => {
     const acctId = getActiveAccountId();
@@ -963,7 +964,7 @@ export const App: React.FC = () => {
         clearTimeout(persistDebounceTimerRef.current);
         persistDebounceTimerRef.current = null;
       }
-      if (!vaultLockedRef.current && !isVaultModeActive()) {
+      if (initialSyncCompletedRef.current && !vaultLockedRef.current && !isVaultModeActive()) {
         flushUnsealedWorkspaceOnExit(workspaceRef.current, activeAccountIdRef.current);
       }
       controllerRef.current?.cancelGeneration();
@@ -1101,7 +1102,7 @@ export const App: React.FC = () => {
   generatingSessionIdRef.current = generatingSessionId;
 
   useEffect(() => {
-    if (vaultLocked) return;
+    if (vaultLocked || !initialSyncCompletedRef.current) return;
     if (workspace === lastHydratedWorkspaceRef.current) return;
     let cancelled = false;
     const isStreaming = generatingSessionId !== null;
@@ -1165,6 +1166,7 @@ export const App: React.FC = () => {
               setVaultModeActive(true);
               setVaultLocked(true);
               await syncSealedVaultWhenLocked(nextId);
+              initialSyncCompletedRef.current = true;
               return;
             }
 
@@ -1185,6 +1187,7 @@ export const App: React.FC = () => {
               lastHydratedWorkspaceRef.current = synced.workspace;
               setWorkspace(synced.workspace);
             }
+            initialSyncCompletedRef.current = true;
             return;
           }
         }
@@ -1193,6 +1196,7 @@ export const App: React.FC = () => {
       const targetAcct = activeAccountIdRef.current;
       if (vaultLockedRef.current) {
         await syncSealedVaultWhenLocked(targetAcct);
+        initialSyncCompletedRef.current = true;
         return;
       }
 
@@ -1204,12 +1208,14 @@ export const App: React.FC = () => {
         setWorkspace(starter);
         setVaultLocked(true);
         setVaultModeActive(false);
+        initialSyncCompletedRef.current = true;
         return;
       }
       if ('changed' in res && res.changed) {
         lastHydratedWorkspaceRef.current = res.workspace;
         setWorkspace(res.workspace);
       }
+      initialSyncCompletedRef.current = true;
     };
     void runSync();
 
