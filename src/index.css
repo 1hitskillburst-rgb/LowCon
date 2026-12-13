@@ -194,8 +194,24 @@
   animation: lowcon-overlay-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+@keyframes lowcon-start-rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.lowcon-start-rise {
+  animation: lowcon-start-rise 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .lowcon-overlay-panel {
+  .lowcon-overlay-panel,
+  .lowcon-start-rise {
     animation: none;
   }
 }

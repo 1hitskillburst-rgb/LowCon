@@ -58,7 +58,6 @@ import {
   resolveModelDisplayName,
   resolveModelOrigin,
   sortAndPinLmModels,
-  sortAndPinModelProfiles,
   type ModelOrigin,
 } from '../../core/modelNames';
 import { parseModelParameterCountBillions } from '../../core/agentPolicy';
@@ -70,13 +69,14 @@ import { shouldIndexAttachedFile } from '../../core/tier1Tools';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import {
   cleanVoiceTranscript,
-  extractSpeechRecognitionTranscript,
+  createOfflineVoiceRecorder,
   formatVoiceDictationError,
-  getSpeechRecognitionConstructor,
   isVoiceDictationSupported,
   mergeVoiceTranscript,
+  transcribeOfflineWav,
   UNSUPPORTED_VOICE_DICTATION_MESSAGE,
-  type SpeechRecognitionLike,
+  VOICE_WAVEFORM_BAR_COUNT,
+  type OfflineVoiceRecorder,
 } from '../../core/voiceDictation';
 import {
   getEffectiveContextLimit,
@@ -603,6 +603,7 @@ interface ChatViewProps {
   projectRootDir?: string;
   onOpenFolderSidebar?: () => void;
   onOpenInferenceSettings?: () => void;
+  onOpenModelsTab?: () => void;
   session: Session;
   models: ModelProfile[];
   activeModelId: string;
@@ -681,10 +682,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   projectRootDir = '',
   onOpenFolderSidebar,
   onOpenInferenceSettings,
+  onOpenModelsTab,
   session,
   models,
   activeModelId,
-  onSelectActiveModel,
+  onSelectActiveModel: _onSelectActiveModel,
   connectedLmModels,
   selectedLmModel,
   modelDisplayAliases,
@@ -759,14 +761,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showModelEffortMenu, setShowModelEffortMenu] = useState(false);
   const [showPermissionMenu, setShowPermissionMenu] = useState(false);
   const [agentGreetingIdx, setAgentGreetingIdx] = useState(0);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const voiceBaseTextRef = useRef('');
-  const voiceStartIndexRef = useRef(0);
-  const voiceLastResultsLenRef = useRef(0);
+  const voiceRecorderRef = useRef<OfflineVoiceRecorder | null>(null);
+  const voiceTranscribeAbortRef = useRef<AbortController | null>(null);
   const composerTextRef = useRef(composerText);
   composerTextRef.current = composerText;
   const [isVoiceListening, setIsVoiceListening] = useState(false);
-  const [voiceInterimText, setVoiceInterimText] = useState('');
+  const [isVoiceTranscribing, setIsVoiceTranscribing] = useState(false);
+  const [voiceWaveformBars, setVoiceWaveformBars] = useState<number[]>(() =>
+    new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0),
+  );
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isVoiceSupported, setIsVoiceSupported] = useState(true);
   const prevEmptyAgentKeyRef = useRef<string | null>(
@@ -880,107 +883,112 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => document.removeEventListener('keydown', handleEsc);
   }, [lightboxImage]);
 
-  const stopVoiceDictation = (abort = false) => {
-    const rec = recognitionRef.current;
+  const cancelVoiceDictation = async () => {
+    const rec = voiceRecorderRef.current;
+    voiceRecorderRef.current = null;
+    if (voiceTranscribeAbortRef.current) {
+      voiceTranscribeAbortRef.current.abort();
+      voiceTranscribeAbortRef.current = null;
+    }
     if (rec) {
-      rec.onstart = null;
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
-      try {
-        if (abort) {
-          rec.abort();
-        } else {
-          rec.stop();
-        }
-      } catch {
-        // Ignore stop errors if recognition already ended
-      }
-      recognitionRef.current = null;
+      await rec.cancel().catch(() => {});
     }
     setIsVoiceListening(false);
-    setVoiceInterimText('');
+    setIsVoiceTranscribing(false);
+    setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
+  };
+
+  const stopAndTranscribeVoiceDictation = async () => {
+    const rec = voiceRecorderRef.current;
+    voiceRecorderRef.current = null;
+    setIsVoiceListening(false);
+    setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
+    if (!rec) return;
+
+    setIsVoiceTranscribing(true);
+    const controller = new AbortController();
+    voiceTranscribeAbortRef.current = controller;
+
+    try {
+      const { wav, durationMs } = await rec.stop();
+      if (wav.length <= 44 || durationMs < 150) {
+        if (durationMs >= 400) {
+          setVoiceError(formatVoiceDictationError('no-speech'));
+        }
+        return;
+      }
+
+      const language =
+        typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
+      const result = await transcribeOfflineWav(wav, {
+        language,
+        signal: controller.signal,
+      });
+      const cleaned = cleanVoiceTranscript(result.text);
+      if (cleaned) {
+        onComposerTextChange(mergeVoiceTranscript(composerTextRef.current, cleaned));
+      } else if (durationMs >= 400) {
+        setVoiceError(formatVoiceDictationError('no-speech'));
+      }
+    } catch (err) {
+      const msg = formatVoiceDictationError(err);
+      if (msg) {
+        setVoiceError(msg);
+      }
+    } finally {
+      if (voiceTranscribeAbortRef.current === controller) {
+        voiceTranscribeAbortRef.current = null;
+      }
+      setIsVoiceTranscribing(false);
+    }
   };
 
   useEffect(() => {
     setIsVoiceSupported(isVoiceDictationSupported());
     return () => {
-      stopVoiceDictation(true);
+      void cancelVoiceDictation();
     };
   }, []);
 
   useEffect(() => {
-    stopVoiceDictation(true);
+    void cancelVoiceDictation();
     setVoiceError(null);
   }, [session.id]);
 
-  const handleToggleVoiceDictation = () => {
+  const handleToggleVoiceDictation = async () => {
+    if (isVoiceTranscribing) return;
     if (isVoiceListening) {
-      stopVoiceDictation(false);
+      await stopAndTranscribeVoiceDictation();
       return;
     }
 
     setVoiceError(null);
-    const RecognitionCtor = getSpeechRecognitionConstructor();
-    if (!RecognitionCtor) {
+    if (!isVoiceDictationSupported()) {
       setIsVoiceSupported(false);
       setVoiceError(UNSUPPORTED_VOICE_DICTATION_MESSAGE);
       return;
     }
 
     try {
-      const recognition = new RecognitionCtor();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang =
-        typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
-
-      voiceBaseTextRef.current = composerTextRef.current;
-      voiceStartIndexRef.current = 0;
-      voiceLastResultsLenRef.current = 0;
-      recognitionRef.current = recognition;
-
-      recognition.onstart = () => {
-        setIsVoiceListening(true);
-      };
-
-      recognition.onresult = (event) => {
-        voiceLastResultsLenRef.current = event.results?.length ?? 0;
-        const { interimTranscript, combinedTranscript } = extractSpeechRecognitionTranscript(
-          event.results,
-          voiceStartIndexRef.current,
-        );
-        setVoiceInterimText(cleanVoiceTranscript(interimTranscript));
-        const merged = mergeVoiceTranscript(voiceBaseTextRef.current, combinedTranscript);
-        onComposerTextChange(merged);
-      };
-
-      recognition.onerror = (event) => {
-        const msg = formatVoiceDictationError(event?.error);
-        if (msg) {
-          setVoiceError(msg);
-        }
-        stopVoiceDictation(true);
-      };
-
-      recognition.onend = () => {
-        recognitionRef.current = null;
-        setIsVoiceListening(false);
-        setVoiceInterimText('');
-      };
-
+      setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
+      const recorder = await createOfflineVoiceRecorder({
+        barCount: VOICE_WAVEFORM_BAR_COUNT,
+        onLevels: (bars) => {
+          setVoiceWaveformBars(bars);
+        },
+      });
+      voiceRecorderRef.current = recorder;
       setIsVoiceListening(true);
-      recognition.start();
-    } catch {
-      recognitionRef.current = null;
+    } catch (err) {
+      voiceRecorderRef.current = null;
       setIsVoiceListening(false);
-      setVoiceError(formatVoiceDictationError());
+      setVoiceError(formatVoiceDictationError(err));
     }
   };
 
   const handleTriggerSend = () => {
     if (isVoiceListening) {
-      stopVoiceDictation(true);
+      void cancelVoiceDictation();
     }
     onSendMessage();
   };
@@ -993,12 +1001,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     ? getEffectiveContextLimit(activeModel, contextLimitOverride)
     : contextLimitOverride;
   const pinnedModelSet = new Set(pinnedModels);
-  const sortedModels = sortAndPinModelProfiles(models, {
-    pinnedModels,
-    sortOrder: modelSortOrder,
-    modelIconOverrides,
-    contextLimit: effectiveContextLimit,
-  });
   const visibleConnectedLmModels = filterVisibleLmModels(connectedLmModels, hiddenModels);
   const sortedLmModels = sortAndPinLmModels(visibleConnectedLmModels, {
     pinnedModels,
@@ -1008,16 +1010,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
     contextLimit: effectiveContextLimit,
   });
   const activeSortMeta = MODEL_SORT_OPTIONS.find((opt) => opt.id === modelSortOrder);
-  const hasActiveServerModel = !isInProcessTestProfile(activeModel) && Boolean(selectedLmModel);
+  const effectiveLmModel =
+    !isInProcessTestProfile(activeModel)
+      ? selectedLmModel &&
+        selectedLmModel.trim().toLowerCase() !== 'providers' &&
+        selectedLmModel.trim() !== activeModel?.name?.trim() &&
+        (sortedLmModels.length === 0 || sortedLmModels.includes(selectedLmModel))
+        ? selectedLmModel
+        : sortedLmModels[0] ?? ''
+      : '';
+  const hasActiveServerModel = Boolean(effectiveLmModel);
   const activeProviderMeta = getLocalProviderMeta(activeModel?.backendType);
   const activeModelDisplayName = hasActiveServerModel
-    ? resolveModelDisplayName(selectedLmModel, modelDisplayAliases)
-    : activeModel?.name ?? 'Model';
+    ? resolveModelDisplayName(effectiveLmModel, modelDisplayAliases)
+    : 'Select LLM';
   const activeModelOrigin = resolveModelOrigin(
     {
-      modelId: hasActiveServerModel ? selectedLmModel : activeModel?.id,
-      profileName: activeModel?.name,
-      architecture: activeModel?.architecture,
+      modelId: hasActiveServerModel ? effectiveLmModel : undefined,
+      architecture: hasActiveServerModel ? activeModel?.architecture : undefined,
       backendType: activeModel?.backendType,
     },
     modelIconOverrides,
@@ -1358,8 +1368,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <div className={isEmptySession ? '' : 'mt-7 space-y-6'}>
             {isEmptySession ? (
               <div
+                key={`empty-hero-${mode}-${session.id}`}
                 data-testid={mode === 'agent' ? 'agent-empty-state' : 'chat-empty-state'}
-                className="flex flex-col items-center text-center"
+                className="lowcon-start-rise flex flex-col items-center text-center"
               >
                 <div className="flex items-center justify-center gap-3.5">
                   <LowConLogoMark size={40} data-testid="empty-state-logo" />
@@ -1941,10 +1952,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Bottom / Centered Composer Card */}
       <div
+        key={isEmptySession ? `empty-composer-${mode}-${session.id}` : 'bottom-composer'}
         data-testid={isEmptySession ? 'centered-composer-slot' : 'bottom-composer-slot'}
         className={
           isEmptySession
-            ? `mb-auto shrink-0 pt-1 pb-8 ${widthLayout.outerPad}`
+            ? `lowcon-start-rise mb-auto shrink-0 pt-1 pb-8 ${widthLayout.outerPad}`
             : `shrink-0 pb-4 pt-2 ${widthLayout.outerPad}`
         }
       >
@@ -2218,31 +2230,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {isVoiceListening && (
-            <div
-              role="status"
-              aria-live="polite"
-              data-testid="voice-dictation-status"
-              className="mb-2 flex items-center justify-between gap-2 rounded-[7px] border border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 px-2.5 py-1.5 text-[12px] text-[var(--lc-surf-ink)]"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--lc-danger)]" />
-                <span className="shrink-0 font-semibold text-[var(--lc-danger)]">Listening…</span>
-                <span className="truncate text-[var(--lc-surf-ink2)]">
-                  {voiceInterimText || 'Speak naturally — filler words are cleaned automatically.'}
-                </span>
-              </div>
-              <button
-                type="button"
-                data-testid="voice-dictation-stop-banner"
-                onClick={() => stopVoiceDictation(false)}
-                className="shrink-0 rounded-[5px] px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
-              >
-                Stop
-              </button>
-            </div>
-          )}
-
           {voiceError && (
             <div
               role="alert"
@@ -2267,14 +2254,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <textarea
             id="chat-composer-input"
             value={composerText}
-            onChange={(e) => {
-              const nextValue = e.target.value;
-              if (isVoiceListening) {
-                voiceBaseTextRef.current = nextValue;
-                voiceStartIndexRef.current = voiceLastResultsLenRef.current;
-              }
-              onComposerTextChange(nextValue);
-            }}
+            onChange={(e) => onComposerTextChange(e.target.value)}
             onKeyDown={handleKeyDown}
             onPaste={handleComposerPaste}
             rows={2}
@@ -2329,10 +2309,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     data-testid="composer-model-effort-menu"
                     className="absolute bottom-full left-0 z-40 mb-2 flex flex-col gap-2 sm:flex-row sm:items-end"
                   >
-                    {/* Model list */}
+                    {/* Model list (LLMs only — server selection lives in Servers tab) */}
                     <div className="w-[295px] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
                       <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
-                        <span>Model</span>
+                        <span>{sortedLmModels.length > 0 ? `${activeProviderMeta.name} LLMs` : 'Model'}</span>
                         {(modelSortOrder !== 'default' || pinnedModels.length > 0) && (
                           <span className="truncate text-[10px] font-medium text-[var(--lc-surf-mute)]">
                             {pinnedModels.length > 0 ? `${pinnedModels.length} pinned` : ''}
@@ -2342,108 +2322,87 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         )}
                       </div>
                       <div className="max-h-64 overflow-y-auto space-y-0.5">
-                        {sortedModels.map((m) => {
-                          const isSelected = m.id === activeModelId;
-                          const isPinned = pinnedModelSet.has(m.id);
-                          const itemOrigin = resolveModelOrigin(
-                            {
-                              modelId: m.id,
-                              profileName: m.name,
-                              architecture: m.architecture,
-                              backendType: m.backendType,
-                            },
-                            modelIconOverrides,
-                          );
-                          return (
-                            <div
-                              key={m.id}
-                              className={`group flex items-center gap-1 rounded-[6px] pr-1 transition-colors ${
-                                isSelected
-                                  ? 'bg-[var(--lc-surf-hover)] font-semibold text-[var(--lc-surf-ink)]'
-                                  : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/70 hover:text-[var(--lc-surf-ink)]'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onSelectActiveModel(m.id);
-                                  setShowModelEffortMenu(false);
-                                }}
-                                className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left text-[12.5px]"
+                        {sortedLmModels.length > 0 ? (
+                          sortedLmModels.map((lmName) => {
+                            const isSelected =
+                              !isInProcessTestProfile(activeModel) &&
+                              effectiveLmModel === lmName;
+                            const isPinned = pinnedModelSet.has(lmName);
+                            const cleanLabel = resolveModelDisplayName(lmName, modelDisplayAliases);
+                            const sizeB = parseModelParameterCountBillions({ modelId: lmName });
+                            const lmOrigin = resolveModelOrigin(
+                              {
+                                modelId: lmName,
+                                backendType: activeModel?.backendType ?? 'lm_studio',
+                              },
+                              modelIconOverrides,
+                            );
+                            return (
+                              <div
+                                key={lmName}
+                                className={`group flex items-center gap-1 rounded-[6px] pr-1 transition-colors ${
+                                  isSelected
+                                    ? 'bg-[var(--lc-surf-hover)] font-semibold text-[var(--lc-surf-ink)]'
+                                    : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/70 hover:text-[var(--lc-surf-ink)]'
+                                }`}
                               >
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <ModelOriginIcon origin={itemOrigin} size={14} />
-                                  <span className="truncate">{m.name}</span>
-                                </span>
-                                {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />}
-                              </button>
-                              {renderModelPinButton(m.id, m.name, isPinned)}
-                            </div>
-                          );
-                        })}
-
-                        {sortedLmModels.length > 0 && (
-                          <>
-                            <div className="mt-1 border-t border-[var(--lc-surf-line)] px-2.5 pt-1.5 pb-0.5 text-[10.5px] font-semibold tracking-wide text-[var(--lc-surf-mute)] uppercase">
-                              {activeProviderMeta.name} Models
-                            </div>
-                            {sortedLmModels.map((lmName) => {
-                              const isSelected =
-                                !isInProcessTestProfile(activeModel) &&
-                                selectedLmModel === lmName;
-                              const isPinned = pinnedModelSet.has(lmName);
-                              const cleanLabel = resolveModelDisplayName(lmName, modelDisplayAliases);
-                              const sizeB = parseModelParameterCountBillions({ modelId: lmName });
-                              const lmOrigin = resolveModelOrigin(
-                                {
-                                  modelId: lmName,
-                                  backendType: activeModel?.backendType ?? 'lm_studio',
-                                },
-                                modelIconOverrides,
-                              );
-                              return (
-                                <div
-                                  key={lmName}
-                                  className={`group flex items-center gap-1 rounded-[6px] pr-1 transition-colors ${
-                                    isSelected
-                                      ? 'bg-[var(--lc-surf-hover)] font-semibold text-[var(--lc-surf-ink)]'
-                                      : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/70 hover:text-[var(--lc-surf-ink)]'
-                                  }`}
+                                <button
+                                  type="button"
+                                  title={lmName}
+                                  onClick={() => {
+                                    onSelectLmModel(lmName);
+                                    setShowModelEffortMenu(false);
+                                  }}
+                                  className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left text-[12.5px]"
                                 >
-                                  <button
-                                    type="button"
-                                    title={lmName}
-                                    onClick={() => {
-                                      onSelectLmModel(lmName);
-                                      setShowModelEffortMenu(false);
-                                    }}
-                                    className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left text-[12.5px]"
-                                  >
-                                    <span className="flex min-w-0 flex-1 items-center gap-2">
-                                      <ModelOriginIcon origin={lmOrigin} size={14} />
-                                      <div className="min-w-0 flex-1">
-                                        <div className="flex items-center gap-1.5">
-                                          <span className="truncate">{cleanLabel}</span>
-                                          {sizeB !== null && (
-                                            <span className="shrink-0 rounded bg-[var(--lc-bg)] px-1 py-[1px] font-mono text-[9.5px] font-medium text-[var(--lc-surf-mute)]">
-                                              {sizeB}B
-                                            </span>
-                                          )}
-                                        </div>
-                                        {cleanLabel !== lmName && (
-                                          <div className="truncate font-mono text-[10.5px] text-[var(--lc-surf-mute)]">
-                                            {lmName}
-                                          </div>
+                                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                                    <ModelOriginIcon origin={lmOrigin} size={14} />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="truncate">{cleanLabel}</span>
+                                        {sizeB !== null && (
+                                          <span className="shrink-0 rounded bg-[var(--lc-bg)] px-1 py-[1px] font-mono text-[9.5px] font-medium text-[var(--lc-surf-mute)]">
+                                            {sizeB}B
+                                          </span>
                                         )}
                                       </div>
-                                    </span>
-                                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />}
-                                  </button>
-                                  {renderModelPinButton(lmName, cleanLabel, isPinned)}
-                                </div>
-                              );
-                            })}
-                          </>
+                                      {cleanLabel !== lmName && (
+                                        <div className="truncate font-mono text-[10.5px] text-[var(--lc-surf-mute)]">
+                                          {lmName}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </span>
+                                  {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />}
+                                </button>
+                                {renderModelPinButton(lmName, cleanLabel, isPinned)}
+                              </div>
+                            );
+                          })
+                        ) : (
+                          <div
+                            data-testid="no-llms-servers-note"
+                            className="px-2.5 py-2 text-[12px] leading-relaxed text-[var(--lc-surf-mute)]"
+                          >
+                            No LLMs connected or scanned.{' '}
+                            {onOpenModelsTab ? (
+                              <button
+                                type="button"
+                                data-testid="open-servers-tab-button"
+                                onClick={() => {
+                                  setShowModelEffortMenu(false);
+                                  onOpenModelsTab();
+                                }}
+                                className="font-semibold text-[var(--lc-accent)] underline underline-offset-2 hover:opacity-85"
+                              >
+                                Open Servers tab
+                              </button>
+                            ) : (
+                              <span>
+                                Open the <strong className="text-[var(--lc-surf-ink)]">Servers</strong> tab to connect or scan models.
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -2576,38 +2535,109 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 )}
               </div>
 
-              <button
-                type="button"
-                data-testid="voice-dictation-button"
-                onClick={handleToggleVoiceDictation}
-                aria-pressed={isVoiceListening}
-                aria-label={isVoiceListening ? 'Stop voice dictation' : 'Start voice dictation'}
-                title={
-                  isVoiceListening
-                    ? 'Stop listening'
-                    : isVoiceSupported
-                      ? 'Voice-to-text dictation'
-                      : 'Voice dictation unavailable in this browser'
-                }
-                className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-[9px] border px-2.5 text-[12.5px] font-medium transition-colors ${
-                  isVoiceListening
-                    ? 'border-[var(--lc-danger)]/50 bg-[var(--lc-danger)]/12 text-[var(--lc-danger)] hover:bg-[var(--lc-danger)]/18'
-                    : isVoiceSupported
+              {isVoiceListening ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="voice-dictation-waveform-strip"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-panel)] px-2 text-[var(--lc-surf-ink)]"
+                >
+                  <button
+                    type="button"
+                    data-testid="voice-dictation-cancel"
+                    onClick={() => void cancelVoiceDictation()}
+                    aria-label="Cancel voice recording"
+                    title="Cancel recording"
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                  <div
+                    data-testid="voice-waveform"
+                    aria-label="Live microphone waveform"
+                    className="flex h-5 items-center gap-[2.5px] px-0.5"
+                  >
+                    {voiceWaveformBars.map((level, idx) => {
+                      const clamped = Math.max(0, Math.min(1, level));
+                      const isQuiet = clamped <= 0.05;
+                      const heightPx = isQuiet ? 3 : Math.round(3 + clamped * 16);
+                      return (
+                        <span
+                          key={idx}
+                          data-testid="voice-waveform-bar"
+                          style={{ height: `${heightPx}px` }}
+                          className={`w-[2.5px] rounded-full transition-[height,background-color] duration-75 ${
+                            isQuiet
+                              ? 'bg-[var(--lc-surf-mute)]/45'
+                              : clamped >= 0.45
+                                ? 'bg-[var(--lc-accent)]'
+                                : 'bg-[var(--lc-surf-ink)]/85'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="voice-dictation-button"
+                    onClick={() => void handleToggleVoiceDictation()}
+                    aria-pressed={true}
+                    aria-label="Stop and transcribe voice dictation"
+                    title="Finish & transcribe offline"
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] transition-opacity hover:opacity-90"
+                  >
+                    <Check className="h-3 w-3" strokeWidth={2.6} />
+                  </button>
+                </div>
+              ) : isVoiceTranscribing ? (
+                <button
+                  type="button"
+                  data-testid="voice-dictation-button"
+                  disabled
+                  aria-busy={true}
+                  aria-label="Transcribing voice offline"
+                  title="Transcribing offline..."
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-[9px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-accent)]"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    data-testid="voice-transcribing-spinner"
+                    aria-hidden="true"
+                    className="h-4 w-4 animate-spin"
+                    fill="none"
+                  >
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="5.75"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeDasharray="24 12"
+                    />
+                  </svg>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="voice-dictation-button"
+                  onClick={() => void handleToggleVoiceDictation()}
+                  aria-pressed={false}
+                  aria-label="Start offline voice dictation"
+                  title={
+                    isVoiceSupported
+                      ? 'Offline voice-to-text dictation'
+                      : 'Microphone access unavailable in this browser'
+                  }
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-[9px] border px-2.5 text-[12.5px] font-medium transition-colors ${
+                    isVoiceSupported
                       ? 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]'
                       : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-mute)] opacity-75 hover:opacity-100'
-                }`}
-              >
-                {isVoiceListening ? (
-                  <>
-                    <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--lc-danger)]" />
-                    <Mic className="h-3.5 w-3.5" />
-                  </>
-                ) : isVoiceSupported ? (
-                  <Mic className="h-3.5 w-3.5" />
-                ) : (
-                  <MicOff className="h-3.5 w-3.5" />
-                )}
-              </button>
+                  }`}
+                >
+                  {isVoiceSupported ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+                </button>
+              )}
 
               {isGenerating ? (
                 <>
@@ -2690,11 +2720,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </>
             ) : (
               visibleConnectedLmModels.length === 0 &&
-              onOpenInferenceSettings && (
+              (onOpenModelsTab || onOpenInferenceSettings) && (
                 <button
                   type="button"
                   data-testid="empty-connect-server-button"
-                  onClick={onOpenInferenceSettings}
+                  onClick={onOpenModelsTab ?? onOpenInferenceSettings}
                   className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
                 >
                   <Plug className="h-3.5 w-3.5 text-[var(--lc-accent)]" />

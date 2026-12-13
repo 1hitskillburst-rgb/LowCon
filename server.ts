@@ -55,6 +55,64 @@ const workspaceSync = require('./desktop/workspaceSync.cjs') as {
 const systemMetrics = require('./desktop/systemMetrics.cjs') as {
   collectSystemMetrics: () => Promise<unknown>;
 };
+const voiceTranscribe = require('./desktop/voiceTranscribe.cjs') as {
+  MAX_VOICE_WAV_BYTES: number;
+  isValidWavBuffer: (buf: Buffer) => boolean;
+  transcribeWavBuffer: (
+    wavBuffer: Buffer,
+    options?: { language?: string; timeoutMs?: number },
+  ) => Promise<{ ok: boolean; text?: string; engine?: string; error?: string }>;
+};
+
+function validateProxyRequestOrigin(
+  req: express.Request,
+  res: express.Response,
+  options?: { allowAudioWav?: boolean },
+): boolean {
+  const fetchSite = String(req.headers['sec-fetch-site'] ?? '').trim().toLowerCase();
+  if (fetchSite === 'cross-site') {
+    res.status(403).json({
+      error: 'LowCon privacy boundary: Cross-site requests to local voice transcription are blocked.',
+    });
+    return false;
+  }
+
+  const originHeader = req.headers.origin;
+  if (typeof originHeader === 'string' && originHeader.trim()) {
+    const hostHeader = String(req.headers.host ?? '').trim().toLowerCase();
+    try {
+      const parsedOrigin = new URL(originHeader);
+      if (!hostHeader || parsedOrigin.host.toLowerCase() !== hostHeader) {
+        res.status(403).json({
+          error: 'LowCon privacy boundary: Cross-origin requests to local voice transcription are blocked.',
+        });
+        return false;
+      }
+    } catch {
+      res.status(403).json({
+        error: 'LowCon privacy boundary: Invalid request Origin header rejected.',
+      });
+      return false;
+    }
+  }
+
+  const contentType = String(req.headers['content-type'] ?? '').trim().toLowerCase();
+  const isJson = contentType.startsWith('application/json');
+  const isWav =
+    Boolean(options?.allowAudioWav) &&
+    (contentType.startsWith('audio/wav') ||
+      contentType.startsWith('audio/wave') ||
+      contentType.startsWith('audio/x-wav') ||
+      contentType.startsWith('application/octet-stream'));
+  if (!isJson && !isWav) {
+    res.status(415).json({
+      error: 'Unsupported Content-Type: expected audio/wav or application/json.',
+    });
+    return false;
+  }
+
+  return true;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 3000);
@@ -145,6 +203,66 @@ export function createApiApp(): express.Express {
   app.use('/api/local-gguf', createLocalGgufRouter());
   app.use('/api/project', createProjectToolsRouter());
 
+  app.post(
+    '/api/voice/transcribe',
+    (req, res, next) => {
+      if (!validateProxyRequestOrigin(req, res, { allowAudioWav: true })) return;
+      next();
+    },
+    express.raw({
+      type: ['audio/wav', 'audio/wave', 'audio/x-wav', 'application/octet-stream'],
+      limit: '20mb',
+    }),
+    async (req, res) => {
+      try {
+        let wavBuffer: Buffer | null = null;
+        let language =
+          typeof req.query.lang === 'string'
+            ? req.query.lang
+            : typeof req.headers['x-voice-language'] === 'string'
+              ? req.headers['x-voice-language']
+              : '';
+
+        if (Buffer.isBuffer(req.body)) {
+          wavBuffer = req.body;
+        } else if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+          const payload = req.body as { wavBase64?: unknown; language?: unknown };
+          if (typeof payload.language === 'string' && !language) {
+            language = payload.language;
+          }
+          if (typeof payload.wavBase64 === 'string' && payload.wavBase64.trim()) {
+            wavBuffer = Buffer.from(payload.wavBase64.trim(), 'base64');
+          }
+        }
+
+        if (!wavBuffer || wavBuffer.length === 0) {
+          res.status(400).json({ ok: false, error: 'Missing WAV audio payload.' });
+          return;
+        }
+        if (wavBuffer.length > voiceTranscribe.MAX_VOICE_WAV_BYTES) {
+          res.status(413).json({ ok: false, error: 'Audio recording exceeds the 20MB limit.' });
+          return;
+        }
+        if (!voiceTranscribe.isValidWavBuffer(wavBuffer)) {
+          res.status(400).json({ ok: false, error: 'Invalid audio format: expected RIFF/WAVE PCM.' });
+          return;
+        }
+
+        const result = await voiceTranscribe.transcribeWavBuffer(wavBuffer, { language });
+        if (!result.ok) {
+          res.status(500).json({ ok: false, error: result.error || 'Offline transcription failed.' });
+          return;
+        }
+        res.json({ ok: true, text: result.text ?? '', engine: result.engine });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+  );
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });
   });
@@ -160,7 +278,8 @@ export function createApiApp(): express.Express {
       return;
     }
     if (bodyErr?.type === 'entity.too.large' || bodyErr?.status === 413 || bodyErr?.statusCode === 413) {
-      res.status(413).json({ error: 'Request body exceeds the 16MB limit.' });
+      const limitLabel = req.path === '/api/voice/transcribe' ? '20MB' : '16MB';
+      res.status(413).json({ error: `Request body exceeds the ${limitLabel} limit.` });
       return;
     }
     if (req.path.startsWith('/api/')) {

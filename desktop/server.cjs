@@ -10,6 +10,7 @@ const ggufScanner = require('./ggufScanner.cjs');
 const localGgufRunner = require('./localGgufRunner.cjs');
 const workspaceSync = require('./workspaceSync.cjs');
 const systemMetrics = require('./systemMetrics.cjs');
+const voiceTranscribe = require('./voiceTranscribe.cjs');
 
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const DEFAULT_DESKTOP_PORTS = [41735, 41736, 41737, 41738, 41739, 0];
@@ -361,11 +362,20 @@ function validateProxyRequestOrigin(req, res, options) {
   if (method !== 'GET' && method !== 'HEAD') {
     const contentType = String(req.headers['content-type'] || '').trim().toLowerCase();
     const allowTextPlain = Boolean(options && options.allowTextPlain);
+    const allowAudioWav = Boolean(options && options.allowAudioWav);
     const isJson = contentType.startsWith('application/json');
     const isTextPlain = allowTextPlain && contentType.startsWith('text/plain');
-    if (!isJson && !isTextPlain) {
+    const isAudioWav =
+      allowAudioWav &&
+      (contentType.startsWith('audio/wav') ||
+        contentType.startsWith('audio/wave') ||
+        contentType.startsWith('audio/x-wav') ||
+        contentType.startsWith('application/octet-stream'));
+    if (!isJson && !isTextPlain && !isAudioWav) {
       sendJson(res, 415, {
-        error: 'Unsupported Content-Type: expected application/json.',
+        error: allowAudioWav
+          ? 'Unsupported Content-Type: expected audio/wav or application/json.'
+          : 'Unsupported Content-Type: expected application/json.',
       });
       return false;
     }
@@ -424,6 +434,88 @@ function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
 
     req.on('error', (err) => fail(err));
   });
+}
+
+function readRawBody(req, maxBytes = 20 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.resume();
+        const limitMb = Math.round(maxBytes / (1024 * 1024));
+        fail(new HttpError(413, `Request body exceeds the ${limitMb}MB limit.`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+
+    req.on('error', (err) => fail(err));
+  });
+}
+
+async function handleVoiceTranscribe(req, res, parsedReqUrl) {
+  try {
+    const contentType = String(req.headers['content-type'] || '').trim().toLowerCase();
+    let wavBuffer = null;
+    let language =
+      parsedReqUrl.searchParams.get('lang') ||
+      (typeof req.headers['x-voice-language'] === 'string' ? req.headers['x-voice-language'] : '');
+
+    if (contentType.startsWith('application/json')) {
+      const body = await readJsonBody(req, Math.ceil(voiceTranscribe.MAX_VOICE_WAV_BYTES * 1.4));
+      if (typeof body.language === 'string' && !language) {
+        language = body.language;
+      }
+      if (typeof body.wavBase64 === 'string' && body.wavBase64.trim()) {
+        wavBuffer = Buffer.from(body.wavBase64.trim(), 'base64');
+      }
+    } else {
+      wavBuffer = await readRawBody(req, voiceTranscribe.MAX_VOICE_WAV_BYTES);
+    }
+
+    if (!wavBuffer || wavBuffer.length === 0) {
+      sendJson(res, 400, { ok: false, error: 'Missing WAV audio payload.' });
+      return;
+    }
+    if (wavBuffer.length > voiceTranscribe.MAX_VOICE_WAV_BYTES) {
+      sendJson(res, 413, { ok: false, error: 'Audio recording exceeds the 20MB limit.' });
+      return;
+    }
+    if (!voiceTranscribe.isValidWavBuffer(wavBuffer)) {
+      sendJson(res, 400, { ok: false, error: 'Invalid audio format: expected RIFF/WAVE PCM.' });
+      return;
+    }
+
+    const result = await voiceTranscribe.transcribeWavBuffer(wavBuffer, { language });
+    if (!result.ok) {
+      sendJson(res, 500, { ok: false, error: result.error || 'Offline transcription failed.' });
+      return;
+    }
+    sendJson(res, 200, { ok: true, text: result.text ?? '', engine: result.engine });
+  } catch (err) {
+    const status = err instanceof HttpError ? err.statusCode : 500;
+    sendJson(res, status, {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 function validateToolCalls(input) {
@@ -1486,6 +1578,12 @@ function startDesktopServer(distDir, options = {}) {
     if (urlPath.startsWith('/api/project/') && req.method === 'POST') {
       if (validateProxyRequestOrigin(req, res)) {
         void handleProjectToolsRoute(req, res, urlPath);
+      }
+      return;
+    }
+    if (urlPath === '/api/voice/transcribe' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res, { allowAudioWav: true })) {
+        void handleVoiceTranscribe(req, res, parsedReqUrl);
       }
       return;
     }

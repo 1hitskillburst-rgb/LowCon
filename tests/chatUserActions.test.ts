@@ -25,6 +25,7 @@ import {
 import { formatThinkingDuration } from '../src/core/privacy.ts';
 import { createDefaultWorkspace, resolveOrCreateEmptySession } from '../src/core/storage.ts';
 import { getMessageTotalTokens, getSessionTotalTokens } from '../src/core/tokenUsage.ts';
+import { resolveModelDisplayName } from '../src/core/modelNames.ts';
 
 test('ChatView renders Copy and Retry buttons under user messages', () => {
   const ws = createDefaultWorkspace();
@@ -1175,4 +1176,93 @@ test('ChatView renders microphone voice dictation button next to Send and Profil
   assert.ok(tokenIdx > identityIdx);
   assert.ok(promptIdx > tokenIdx);
   assert.ok(accountsIdx > promptIdx);
+});
+
+test('ChatView animates empty start screen upward in both modes and shows only LLMs (not Providers) in composer pill', () => {
+  const ws = createDefaultWorkspace();
+  const emptySession = { ...ws.sessions[0], messages: [] };
+  const nonEmptySession = {
+    ...ws.sessions[0],
+    messages: [
+      {
+        id: 'm_nonempty',
+        role: 'user' as const,
+        authorName: 'You',
+        createdAt: Date.now(),
+        content: 'Hi',
+        sources: [],
+      },
+    ],
+  };
+
+  const baseProps = {
+    hideTopHeader: true,
+    models: [
+      {
+        ...ws.models[0],
+        id: 'model_providers',
+        name: 'Providers',
+      },
+    ],
+    activeModelId: 'model_providers',
+    onSelectActiveModel: () => {},
+    onSelectLmModel: () => {},
+    effortLevel: 'medium' as const,
+    onChangeEffortLevel: () => {},
+    workerStatus: { state: 'idle' as const },
+    composerText: '',
+    onComposerTextChange: () => {},
+    memoryRetrievalEnabled: true,
+    onToggleMemoryRetrieval: () => {},
+    isGenerating: false,
+    hoveredSegment: null,
+    onHoverSegment: () => {},
+    onSendMessage: () => {},
+    onStopGeneration: () => {},
+    onSummarizeSession: () => true,
+    onReviewSummaries: () => {},
+    onOpenSources: () => {},
+    onSaveAsNote: () => {},
+    onOpenFilePreview: () => {},
+  };
+
+  // Empty Chat and Agent screens carry the upward fade-in animation class
+  const emptyChatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      ...baseProps,
+      mode: 'chat',
+      session: emptySession,
+      connectedLmModels: ['LowCon/LowCon1.3-4b'],
+      selectedLmModel: 'Providers',
+    }),
+  );
+  assert.ok(emptyChatHtml.includes('lowcon-start-rise'));
+  assert.equal(emptyChatHtml.includes('>Providers<'), false);
+  assert.ok(emptyChatHtml.includes(resolveModelDisplayName('LowCon/LowCon1.3-4b')));
+
+  const emptyAgentHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      ...baseProps,
+      mode: 'agent',
+      session: emptySession,
+      connectedLmModels: [],
+      selectedLmModel: '',
+    }),
+  );
+  assert.ok(emptyAgentHtml.includes('lowcon-start-rise'));
+  assert.equal(emptyAgentHtml.includes('>Providers<'), false);
+  assert.ok(emptyAgentHtml.includes('>Select LLM<'));
+
+  // Non-empty session does NOT replay start-screen animation
+  const activeHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      ...baseProps,
+      mode: 'chat',
+      session: nonEmptySession,
+      connectedLmModels: ['qwen3.5-9b'],
+      selectedLmModel: 'qwen3.5-9b',
+    }),
+  );
+  assert.equal(activeHtml.includes('lowcon-start-rise'), false);
+  assert.ok(activeHtml.includes(resolveModelDisplayName('qwen3.5-9b')));
 });
