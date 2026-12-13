@@ -223,6 +223,97 @@ async function transcribeWithWhisperPython(wavPath, { ptModelPath, language, tim
   throw lastErr || new Error('Local Python Whisper transcription failed.');
 }
 
+function findCachedFasterWhisperModels(homeDir = os.homedir()) {
+  const hfHome =
+    process.env.HF_HOME && process.env.HF_HOME.trim()
+      ? process.env.HF_HOME.trim()
+      : path.join(homeDir, '.cache', 'huggingface');
+  const hubDir = path.join(hfHome, 'hub');
+  const results = [];
+  try {
+    if (!fs.existsSync(hubDir)) return results;
+    const entries = fs.readdirSync(hubDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (!/^models--.*faster-whisper-/i.test(entry.name)) continue;
+      const snapshotsDir = path.join(hubDir, entry.name, 'snapshots');
+      if (!fs.existsSync(snapshotsDir)) continue;
+      const snaps = fs.readdirSync(snapshotsDir, { withFileTypes: true }).filter((s) => s.isDirectory());
+      for (const snap of snaps) {
+        const snapPath = path.join(snapshotsDir, snap.name);
+        if (fs.existsSync(path.join(snapPath, 'model.bin'))) {
+          results.push(snapPath);
+        }
+      }
+    }
+  } catch {
+    return [];
+  }
+  return results;
+}
+
+async function transcribeWithFasterWhisperPython(wavPath, { modelDir, language, timeoutMs }) {
+  const candidates = [];
+  if (fs.existsSync(UNSLOTH_PYTHON_EXE)) {
+    candidates.push(UNSLOTH_PYTHON_EXE);
+  }
+  const pathPython = findExecutableInPath(
+    process.platform === 'win32' ? ['python.exe', 'python3.exe'] : ['python3', 'python'],
+  );
+  if (pathPython && !candidates.includes(pathPython)) {
+    candidates.push(pathPython);
+  }
+  if (candidates.length === 0) {
+    throw new Error('No local Python executable found for cached faster-whisper model.');
+  }
+
+  const pyScript = [
+    'import os, sys',
+    'os.environ["HF_HUB_OFFLINE"] = "1"',
+    'os.environ["TRANSFORMERS_OFFLINE"] = "1"',
+    'from faster_whisper import WhisperModel',
+    'model_dir = sys.argv[1]',
+    'wav_path = sys.argv[2]',
+    'lang = sys.argv[3].strip() or None',
+    'model = WhisperModel(model_dir, device="cpu", compute_type="int8", local_files_only=True)',
+    'kwargs = {"vad_filter": True}',
+    'if lang:',
+    '    kwargs["language"] = lang',
+    'segments, _ = model.transcribe(wav_path, **kwargs)',
+    'text = " ".join((seg.text or "").strip() for seg in segments if (seg.text or "").strip())',
+    'print(text.strip())',
+  ].join('\n');
+
+  const shortLang = language ? language.split('-')[0].toLowerCase() : '';
+  let lastErr = null;
+  for (const pyBin of candidates) {
+    try {
+      const { stdout } = await execFileAsync(
+        pyBin,
+        ['-c', pyScript, modelDir, wavPath, shortLang],
+        {
+          timeout: timeoutMs,
+          windowsHide: true,
+          maxBuffer: 4 * 1024 * 1024,
+          env: {
+            ...process.env,
+            PYTHONIOENCODING: 'utf-8',
+            HF_HUB_OFFLINE: '1',
+            TRANSFORMERS_OFFLINE: '1',
+          },
+        },
+      );
+      return {
+        text: stdout.replace(/\s+/g, ' ').trim(),
+        engine: 'faster-whisper',
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Local faster-whisper transcription failed.');
+}
+
 function buildWindowsSpeechPsScript() {
   return [
     "$ErrorActionPreference = 'Stop'",
@@ -243,18 +334,42 @@ function buildWindowsSpeechPsScript() {
     '}',
     'if (-not $chosen) { $chosen = $installed | Select-Object -First 1 }',
     '$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($chosen.Culture)',
+    '$recId = "LowConSpeechRec_" + [guid]::NewGuid().ToString("N")',
+    '$doneId = "LowConSpeechDone_" + [guid]::NewGuid().ToString("N")',
     'try {',
     '  $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))',
+    '  $engine.InitialSilenceTimeout = [TimeSpan]::Zero',
+    '  $engine.BabbleTimeout = [TimeSpan]::Zero',
+    '  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450)',
+    '  $engine.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(600)',
     '  $engine.SetInputToWaveFile($wavPath)',
     '  $parts = New-Object System.Collections.Generic.List[string]',
-    '  while ($true) {',
-    '    $res = $engine.Recognize()',
-    '    if ($null -eq $res) { break }',
-    '    if ($res.Text) { [void]$parts.Add($res.Text) }',
+    '  $null = Register-ObjectEvent -InputObject $engine -EventName SpeechRecognized -SourceIdentifier $recId',
+    '  $null = Register-ObjectEvent -InputObject $engine -EventName RecognizeCompleted -SourceIdentifier $doneId',
+    '  $engine.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)',
+    '  $deadline = (Get-Date).AddSeconds(60)',
+    '  while ((Get-Date) -lt $deadline) {',
+    '    $ev = Wait-Event -Timeout 1',
+    '    if ($null -eq $ev) { continue }',
+    '    try {',
+    '      if ($ev.SourceIdentifier -eq $recId) {',
+    '        $res = $ev.SourceEventArgs.Result',
+    '        if ($null -ne $res -and $res.Text) { [void]$parts.Add($res.Text) }',
+    '      } elseif ($ev.SourceIdentifier -eq $doneId) {',
+    '        break',
+    '      }',
+    '    } finally {',
+    '      Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue',
+    '    }',
     '  }',
     '  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
     "  Write-Output ($parts -join ' ')",
     '} finally {',
+    '  try { $engine.RecognizeAsyncCancel() } catch {}',
+    '  Unregister-Event -SourceIdentifier $recId -ErrorAction SilentlyContinue',
+    '  Unregister-Event -SourceIdentifier $doneId -ErrorAction SilentlyContinue',
+    '  Get-Event -SourceIdentifier $recId -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue',
+    '  Get-Event -SourceIdentifier $doneId -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue',
     '  try { $engine.SetInputToNull() } catch {}',
     '  $engine.Dispose()',
     '}',
@@ -286,11 +401,29 @@ async function transcribeWithWindowsSpeech(wavPath, { language, timeoutMs }) {
   };
 }
 
+function getVoiceEngineStatus(homeDir = os.homedir()) {
+  const { ptModels, binModels } = findCachedWhisperModels(homeDir);
+  const fasterWhisperModels = findCachedFasterWhisperModels(homeDir);
+  const cliPath = findWhisperCliBinary(homeDir);
+  const engines = [];
+  if (cliPath && binModels.length > 0) engines.push('whisper-cli');
+  if (fasterWhisperModels.length > 0) engines.push('faster-whisper');
+  if (ptModels.length > 0) engines.push('whisper-python');
+  if (process.platform === 'win32') engines.push('windows-speech');
+  return {
+    available: engines.length > 0,
+    engines,
+    preferredEngine: engines[0] || null,
+    platform: process.platform,
+  };
+}
+
 /**
  * Transcribes a PCM WAV Buffer 100% offline:
  * 1. Cached local whisper-cli.exe / whisper.exe + local .bin model (never downloads)
- * 2. Local Python whisper ONLY when a cached ~/.cache/whisper/*.pt model already exists
- * 3. Zero-install Windows offline System.Speech.Recognition.SpeechRecognitionEngine
+ * 2. Cached local faster-whisper snapshot in ~/.cache/huggingface/hub (strictly offline)
+ * 3. Local Python whisper ONLY when a cached ~/.cache/whisper/*.pt model already exists
+ * 4. Zero-install Windows offline System.Speech.Recognition.SpeechRecognitionEngine
  */
 async function transcribeWavBuffer(wavBuffer, options = {}) {
   if (!Buffer.isBuffer(wavBuffer) || wavBuffer.length === 0) {
@@ -319,6 +452,7 @@ async function transcribeWavBuffer(wavBuffer, options = {}) {
     fs.writeFileSync(tempWavPath, wavBuffer);
 
     const { ptModels, binModels } = findCachedWhisperModels(homeDir);
+    const fasterWhisperModels = findCachedFasterWhisperModels(homeDir);
     const cliPath = findWhisperCliBinary(homeDir);
     const errors = [];
 
@@ -333,6 +467,19 @@ async function transcribeWavBuffer(wavBuffer, options = {}) {
         return { ok: true, text: res.text, engine: res.engine };
       } catch (err) {
         errors.push(`whisper-cli: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (fasterWhisperModels.length > 0) {
+      try {
+        const res = await transcribeWithFasterWhisperPython(tempWavPath, {
+          modelDir: fasterWhisperModels[0],
+          language,
+          timeoutMs,
+        });
+        return { ok: true, text: res.text, engine: res.engine };
+      } catch (err) {
+        errors.push(`faster-whisper: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
 
@@ -383,6 +530,9 @@ module.exports = {
   isValidWavBuffer,
   normalizeLanguageCode,
   findCachedWhisperModels,
+  findCachedFasterWhisperModels,
   findWhisperCliBinary,
+  buildWindowsSpeechPsScript,
+  getVoiceEngineStatus,
   transcribeWavBuffer,
 };

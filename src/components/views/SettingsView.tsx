@@ -26,10 +26,13 @@ import type { LocalGgufRuntimeStatus } from '../../core/inference';
 import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
 import { discoverMcpToolsApi, validateProjectDirectory } from '../../core/localTools';
 import {
+  getCanonicalModelKey,
+  getDefaultModelDisplayName,
+  LOWCON_GGUF_PROFILE_PREFIX,
+} from '../../core/ggufModelSync';
+import {
   detectModelOrigin,
   filterVisibleLmModels,
-  formatCleanModelName,
-  MODEL_ICON_OPTIONS,
   MODEL_SORT_OPTIONS,
   resolveModelDisplayName,
   resolveModelOrigin,
@@ -39,6 +42,7 @@ import {
 } from '../../core/modelNames';
 import { formatNumber, isLocalEndpoint } from '../../core/privacy';
 import { loadFontFamilyStylesheets, preloadAllFontFamilyStylesheets } from '../../core/fontLoader';
+import { ModelIconPicker } from '../chat/ModelIconPicker';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
 import {
   CHAT_RETENTION_OPTIONS,
@@ -297,6 +301,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   sessions = [],
   generatingSessionId = null,
+  models = [],
   activeModel,
   diagnosticEntries,
   isTestingConnection,
@@ -329,16 +334,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [vaultConfirm, setVaultConfirm] = useState('');
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [isSealing, setIsSealing] = useState(false);
-  const [showIconMenu, setShowIconMenu] = useState(false);
-  const iconMenuRef = useRef<HTMLDivElement | null>(null);
   const [showThemeMenu, setShowThemeMenu] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const selectedLmId = settings.selectedLmModel;
+  const matchingSelectedProfile = selectedLmId
+    ? models.find(
+        (m) =>
+          m.id === selectedLmId ||
+          m.id === `${LOWCON_GGUF_PROFILE_PREFIX}${selectedLmId}` ||
+          getCanonicalModelKey(m) === selectedLmId,
+      )
+    : undefined;
   const defaultSelectedDisplayName = selectedLmId
-    ? formatCleanModelName(selectedLmId) || selectedLmId
+    ? getDefaultModelDisplayName(selectedLmId, matchingSelectedProfile)
     : '';
   const savedSelectedAlias = selectedLmId
-    ? settings.modelDisplayAliases?.[selectedLmId] ?? ''
+    ? settings.modelDisplayAliases?.[selectedLmId] ??
+      settings.modelDisplayAliases?.[`${LOWCON_GGUF_PROFILE_PREFIX}${selectedLmId}`] ??
+      ''
     : '';
   const [aliasDraft, setAliasDraft] = useState<string>(
     () => savedSelectedAlias || defaultSelectedDisplayName,
@@ -385,7 +398,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSelectCategory = (categoryId: SettingsCategoryId) => {
     setActiveCategory(categoryId);
-    setShowIconMenu(false);
     contentScrollRef.current?.scrollTo({ top: 0 });
   };
 
@@ -522,27 +534,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         : { kind: 'err', text: `Failed to refresh "${server.name}": ${res.error ?? 'error'}` },
     );
   };
-
-  useEffect(() => {
-    if (!showIconMenu) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (iconMenuRef.current && !iconMenuRef.current.contains(e.target as Node)) {
-        setShowIconMenu(false);
-      }
-    };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setShowIconMenu(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleKey);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleKey);
-    };
-  }, [showIconMenu]);
 
   useEffect(() => {
     if (!showThemeMenu) return;
@@ -1701,43 +1692,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               {settings.selectedLmModel &&
                                 (() => {
                                   const selectedId = settings.selectedLmModel;
-                                  const defaultDisplayName =
-                                    formatCleanModelName(selectedId) || selectedId;
+                                  const legacyGgufKey = `${LOWCON_GGUF_PROFILE_PREFIX}${selectedId}`;
+                                  const defaultDisplayName = getDefaultModelDisplayName(
+                                    selectedId,
+                                    matchingSelectedProfile,
+                                  );
                                   const autoOrigin = detectModelOrigin({
                                     modelId: selectedId,
+                                    architecture: matchingSelectedProfile?.architecture,
                                     backendType: settings.activeBackendType,
                                   });
                                   const activeOrigin = resolveModelOrigin(
-                                    { modelId: selectedId, backendType: settings.activeBackendType },
+                                    {
+                                      modelId: selectedId,
+                                      architecture: matchingSelectedProfile?.architecture,
+                                      backendType: settings.activeBackendType,
+                                    },
                                     settings.modelIconOverrides,
                                   );
                                   const hasCustomIcon = Boolean(
-                                    settings.modelIconOverrides?.[selectedId],
+                                    settings.modelIconOverrides?.[selectedId] ??
+                                      settings.modelIconOverrides?.[legacyGgufKey],
                                   );
+                                  const activeAliasValue =
+                                    settings.modelDisplayAliases?.[selectedId]?.trim() ||
+                                    settings.modelDisplayAliases?.[legacyGgufKey]?.trim() ||
+                                    '';
                                   const hasCustomAlias = Boolean(
-                                    settings.modelDisplayAliases?.[selectedId]?.trim() &&
-                                      settings.modelDisplayAliases[selectedId].trim() !==
-                                        defaultDisplayName,
-                                  );
-                                  const activeOptionLabel =
-                                    MODEL_ICON_OPTIONS.find((o) => o.id === activeOrigin)?.label ??
-                                    'Auto';
-                                  const genericOptions = MODEL_ICON_OPTIONS.filter(
-                                    (o) => o.group === 'generic',
-                                  );
-                                  const providerOptions = MODEL_ICON_OPTIONS.filter(
-                                    (o) => o.group === 'provider',
+                                    activeAliasValue && activeAliasValue !== defaultDisplayName,
                                   );
 
                                   const setIconOverride = (nextOrigin: ModelOrigin | null) => {
                                     const nextOverrides = { ...(settings.modelIconOverrides ?? {}) };
+                                    delete nextOverrides[legacyGgufKey];
                                     if (nextOrigin) {
                                       nextOverrides[selectedId] = nextOrigin;
                                     } else {
                                       delete nextOverrides[selectedId];
                                     }
                                     onUpdateSettings({ modelIconOverrides: nextOverrides });
-                                    setShowIconMenu(false);
                                   };
 
                                   return (
@@ -1752,102 +1745,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       }
                                     >
                                       <div className="flex flex-wrap items-center gap-2">
-                                        <div ref={iconMenuRef} className="relative">
-                                          <button
-                                            type="button"
-                                            data-testid="lm-model-icon-trigger"
-                                            aria-label="Choose model icon"
-                                            aria-expanded={showIconMenu}
-                                            onClick={() => setShowIconMenu((prev) => !prev)}
-                                            title={`Icon: ${hasCustomIcon ? activeOptionLabel : `Auto (${activeOptionLabel})`}`}
-                                            className={SECONDARY_BTN_CLASS}
-                                          >
-                                            <ModelOriginIcon origin={activeOrigin} size={15} />
-                                            <span className="text-[var(--lc-surf-ink2)]">
-                                              {hasCustomIcon ? activeOptionLabel : 'Auto'}
-                                            </span>
-                                            <ChevronDown className="h-3 w-3 text-[var(--lc-surf-mute)]" />
-                                          </button>
-
-                                          {showIconMenu && (
-                                            <div
-                                              role="menu"
-                                              data-testid="lm-model-icon-menu"
-                                              className="absolute top-full left-0 z-40 mt-1.5 w-[376px] max-w-[calc(100vw-3rem)] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-2 text-[var(--lc-surf-ink)] shadow-xl"
-                                            >
-                                              <button
-                                                type="button"
-                                                data-testid="lm-model-icon-option-auto"
-                                                onClick={() => setIconOverride(null)}
-                                                className={`flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-[12px] transition-colors ${
-                                                  !hasCustomIcon
-                                                    ? 'bg-[var(--lc-accent)]/12 font-semibold text-[var(--lc-accent)]'
-                                                    : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]'
-                                                }`}
-                                              >
-                                                <span className="flex items-center gap-2">
-                                                  <ModelOriginIcon origin={autoOrigin} size={14} />
-                                                  <span>Auto (from base model)</span>
-                                                </span>
-                                                {!hasCustomIcon && (
-                                                  <span className="text-[10.5px]">Active</span>
-                                                )}
-                                              </button>
-
-                                              <div className="mt-2 px-1.5 pb-1 text-[10.5px] font-semibold tracking-wide text-[var(--lc-surf-mute)] uppercase">
-                                                Generic AI
-                                              </div>
-                                              <div className="grid grid-cols-3 gap-1">
-                                                {genericOptions.map((opt) => {
-                                                  const selected =
-                                                    hasCustomIcon && activeOrigin === opt.id;
-                                                  return (
-                                                    <button
-                                                      key={opt.id}
-                                                      type="button"
-                                                      data-testid={`lm-model-icon-option-${opt.id}`}
-                                                      onClick={() => setIconOverride(opt.id)}
-                                                      className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-[11.5px] transition-colors ${
-                                                        selected
-                                                          ? 'bg-[var(--lc-accent)]/12 font-semibold text-[var(--lc-surf-ink)]'
-                                                          : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]'
-                                                      }`}
-                                                    >
-                                                      <ModelOriginIcon origin={opt.id} size={14} />
-                                                      <span className="truncate">{opt.label}</span>
-                                                    </button>
-                                                  );
-                                                })}
-                                              </div>
-
-                                              <div className="mt-2 px-1.5 pb-1 text-[10.5px] font-semibold tracking-wide text-[var(--lc-surf-mute)] uppercase">
-                                                Models &amp; Providers
-                                              </div>
-                                              <div className="grid max-h-[340px] grid-cols-3 gap-1 overflow-y-auto pr-0.5">
-                                                {providerOptions.map((opt) => {
-                                                  const selected =
-                                                    hasCustomIcon && activeOrigin === opt.id;
-                                                  return (
-                                                    <button
-                                                      key={opt.id}
-                                                      type="button"
-                                                      data-testid={`lm-model-icon-option-${opt.id}`}
-                                                      onClick={() => setIconOverride(opt.id)}
-                                                      className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-[11.5px] transition-colors ${
-                                                        selected
-                                                          ? 'bg-[var(--lc-accent)]/12 font-semibold text-[var(--lc-surf-ink)]'
-                                                          : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]'
-                                                      }`}
-                                                    >
-                                                      <ModelOriginIcon origin={opt.id} size={14} />
-                                                      <span className="truncate">{opt.label}</span>
-                                                    </button>
-                                                  );
-                                                })}
-                                              </div>
-                                            </div>
-                                          )}
-                                        </div>
+                                        <ModelIconPicker
+                                          activeOrigin={activeOrigin}
+                                          autoOrigin={autoOrigin}
+                                          hasCustomIcon={hasCustomIcon}
+                                          onSelect={setIconOverride}
+                                          variant="labeled"
+                                          ariaLabel="Choose model icon"
+                                          triggerTestId="lm-model-icon-trigger"
+                                          menuTestId="lm-model-icon-menu"
+                                          optionTestIdPrefix="lm-model-icon-option"
+                                          triggerClassName={SECONDARY_BTN_CLASS}
+                                        />
 
                                         <input
                                           id="lm-model-alias-input"
@@ -1860,6 +1769,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                             const nextAliases = {
                                               ...(settings.modelDisplayAliases ?? {}),
                                             };
+                                            delete nextAliases[legacyGgufKey];
                                             const trimmed = val.trim();
                                             if (trimmed && trimmed !== defaultDisplayName) {
                                               nextAliases[selectedId] = val;
@@ -1899,7 +1809,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                                 ...(settings.modelIconOverrides ?? {}),
                                               };
                                               delete nextAliases[selectedId];
+                                              delete nextAliases[legacyGgufKey];
                                               delete nextIcons[selectedId];
+                                              delete nextIcons[legacyGgufKey];
                                               prevAliasSyncRef.current = {
                                                 id: selectedId,
                                                 saved: '',

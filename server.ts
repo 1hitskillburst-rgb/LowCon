@@ -58,6 +58,12 @@ const systemMetrics = require('./desktop/systemMetrics.cjs') as {
 const voiceTranscribe = require('./desktop/voiceTranscribe.cjs') as {
   MAX_VOICE_WAV_BYTES: number;
   isValidWavBuffer: (buf: Buffer) => boolean;
+  getVoiceEngineStatus: (homeDir?: string) => {
+    available: boolean;
+    engines: string[];
+    preferredEngine: string | null;
+    platform: string;
+  };
   transcribeWavBuffer: (
     wavBuffer: Buffer,
     options?: { language?: string; timeoutMs?: number },
@@ -202,6 +208,10 @@ export function createApiApp(): express.Express {
   app.use('/api/local-llm', createLocalLlmProxyRouter());
   app.use('/api/local-gguf', createLocalGgufRouter());
   app.use('/api/project', createProjectToolsRouter());
+
+  app.get('/api/voice/status', (_req, res) => {
+    res.json({ ok: true, ...voiceTranscribe.getVoiceEngineStatus() });
+  });
 
   app.post(
     '/api/voice/transcribe',

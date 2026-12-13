@@ -1581,6 +1581,10 @@ function startDesktopServer(distDir, options = {}) {
       }
       return;
     }
+    if (urlPath === '/api/voice/status' && req.method === 'GET') {
+      sendJson(res, 200, { ok: true, ...voiceTranscribe.getVoiceEngineStatus() });
+      return;
+    }
     if (urlPath === '/api/voice/transcribe' && req.method === 'POST') {
       if (validateProxyRequestOrigin(req, res, { allowAudioWav: true })) {
         void handleVoiceTranscribe(req, res, parsedReqUrl);

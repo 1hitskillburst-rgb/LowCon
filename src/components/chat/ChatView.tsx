@@ -68,15 +68,12 @@ import { getTpsColorVar } from '../../core/theme';
 import { shouldIndexAttachedFile } from '../../core/tier1Tools';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import {
-  cleanVoiceTranscript,
-  createOfflineVoiceRecorder,
+  createLiveVoiceSession,
   formatVoiceDictationError,
   isVoiceDictationSupported,
-  mergeVoiceTranscript,
-  transcribeOfflineWav,
   UNSUPPORTED_VOICE_DICTATION_MESSAGE,
   VOICE_WAVEFORM_BAR_COUNT,
-  type OfflineVoiceRecorder,
+  type LiveVoiceSession,
 } from '../../core/voiceDictation';
 import {
   getEffectiveContextLimit,
@@ -761,8 +758,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showModelEffortMenu, setShowModelEffortMenu] = useState(false);
   const [showPermissionMenu, setShowPermissionMenu] = useState(false);
   const [agentGreetingIdx, setAgentGreetingIdx] = useState(0);
-  const voiceRecorderRef = useRef<OfflineVoiceRecorder | null>(null);
-  const voiceTranscribeAbortRef = useRef<AbortController | null>(null);
+  const voiceSessionRef = useRef<LiveVoiceSession | null>(null);
+  const voiceBaseTextRef = useRef<string>('');
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const composerTextRef = useRef(composerText);
   composerTextRef.current = composerText;
   const [isVoiceListening, setIsVoiceListening] = useState(false);
@@ -883,15 +881,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => document.removeEventListener('keydown', handleEsc);
   }, [lightboxImage]);
 
-  const cancelVoiceDictation = async () => {
-    const rec = voiceRecorderRef.current;
-    voiceRecorderRef.current = null;
-    if (voiceTranscribeAbortRef.current) {
-      voiceTranscribeAbortRef.current.abort();
-      voiceTranscribeAbortRef.current = null;
+  const scrollComposerToEnd = () => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  };
+
+  const cancelVoiceDictation = async (restoreBaseText = false) => {
+    const session = voiceSessionRef.current;
+    voiceSessionRef.current = null;
+    if (session) {
+      await session.cancel().catch(() => {});
     }
-    if (rec) {
-      await rec.cancel().catch(() => {});
+    if (restoreBaseText) {
+      onComposerTextChange(voiceBaseTextRef.current);
     }
     setIsVoiceListening(false);
     setIsVoiceTranscribing(false);
@@ -899,46 +902,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const stopAndTranscribeVoiceDictation = async () => {
-    const rec = voiceRecorderRef.current;
-    voiceRecorderRef.current = null;
+    const session = voiceSessionRef.current;
+    voiceSessionRef.current = null;
     setIsVoiceListening(false);
     setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
-    if (!rec) return;
-
-    setIsVoiceTranscribing(true);
-    const controller = new AbortController();
-    voiceTranscribeAbortRef.current = controller;
+    if (!session) return;
 
     try {
-      const { wav, durationMs } = await rec.stop();
-      if (wav.length <= 44 || durationMs < 150) {
-        if (durationMs >= 400) {
-          setVoiceError(formatVoiceDictationError('no-speech'));
-        }
-        return;
+      const result = await session.stop();
+      if (!result.spokenText) {
+        onComposerTextChange(voiceBaseTextRef.current);
+      } else {
+        scrollComposerToEnd();
       }
-
-      const language =
-        typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
-      const result = await transcribeOfflineWav(wav, {
-        language,
-        signal: controller.signal,
-      });
-      const cleaned = cleanVoiceTranscript(result.text);
-      if (cleaned) {
-        onComposerTextChange(mergeVoiceTranscript(composerTextRef.current, cleaned));
-      } else if (durationMs >= 400) {
-        setVoiceError(formatVoiceDictationError('no-speech'));
-      }
+      composerInputRef.current?.focus();
     } catch (err) {
       const msg = formatVoiceDictationError(err);
       if (msg) {
         setVoiceError(msg);
       }
     } finally {
-      if (voiceTranscribeAbortRef.current === controller) {
-        voiceTranscribeAbortRef.current = null;
-      }
       setIsVoiceTranscribing(false);
     }
   };
@@ -946,12 +929,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     setIsVoiceSupported(isVoiceDictationSupported());
     return () => {
-      void cancelVoiceDictation();
+      void cancelVoiceDictation(false);
     };
   }, []);
 
   useEffect(() => {
-    void cancelVoiceDictation();
+    void cancelVoiceDictation(false);
     setVoiceError(null);
   }, [session.id]);
 
@@ -970,25 +953,59 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
 
     try {
+      const baseText = composerTextRef.current;
+      voiceBaseTextRef.current = baseText;
       setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
-      const recorder = await createOfflineVoiceRecorder({
+      const language =
+        typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
+      const voiceSession = await createLiveVoiceSession({
+        baseText,
+        language,
         barCount: VOICE_WAVEFORM_BAR_COUNT,
+        onTranscriptChange: (fullText) => {
+          onComposerTextChange(fullText);
+          scrollComposerToEnd();
+        },
         onLevels: (bars) => {
           setVoiceWaveformBars(bars);
         },
+        onStateChange: (state) => {
+          if (state === 'listening') {
+            setIsVoiceListening(true);
+            setIsVoiceTranscribing(false);
+          } else if (state === 'transcribing') {
+            setIsVoiceListening(false);
+            setIsVoiceTranscribing(true);
+          } else {
+            setIsVoiceListening(false);
+            setIsVoiceTranscribing(false);
+            setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
+          }
+        },
+        onError: (msg) => {
+          voiceSessionRef.current = null;
+          setIsVoiceListening(false);
+          setIsVoiceTranscribing(false);
+          setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
+          if (msg) {
+            setVoiceError(msg);
+          }
+        },
       });
-      voiceRecorderRef.current = recorder;
+      voiceSessionRef.current = voiceSession;
       setIsVoiceListening(true);
     } catch (err) {
-      voiceRecorderRef.current = null;
+      voiceSessionRef.current = null;
       setIsVoiceListening(false);
+      setIsVoiceTranscribing(false);
       setVoiceError(formatVoiceDictationError(err));
     }
   };
 
   const handleTriggerSend = () => {
     if (isVoiceListening) {
-      void cancelVoiceDictation();
+      // Preserve live dictated text already shown in the type bar when sending
+      void cancelVoiceDictation(false);
     }
     onSendMessage();
   };
@@ -2251,6 +2268,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             Message local model
           </label>
           <textarea
+            ref={composerInputRef}
             id="chat-composer-input"
             value={composerText}
             onChange={(e) => onComposerTextChange(e.target.value)}
@@ -2258,9 +2276,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onPaste={handleComposerPaste}
             rows={2}
             placeholder={
-              mode === 'agent'
-                ? 'Describe a coding task, refactor, bug investigation, or paste an image...'
-                : 'Message local model (or paste/upload images). Nothing leaves this device.'
+              isVoiceListening
+                ? 'Listening... speak and your words will appear here'
+                : mode === 'agent'
+                  ? 'Describe a coding task, refactor, bug investigation, or paste an image...'
+                  : 'Message local model (or paste/upload images). Nothing leaves this device.'
             }
             className="w-full resize-none border-0 bg-transparent text-[length:calc(14.5px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none"
           />
@@ -2539,33 +2559,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   role="status"
                   aria-live="polite"
                   data-testid="voice-dictation-waveform-strip"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-panel)] px-2 text-[var(--lc-surf-ink)]"
+                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[10px] border border-[var(--lc-accent)]/45 bg-[var(--lc-panel)] px-1.5 text-[var(--lc-surf-ink)]"
                 >
                   <button
                     type="button"
                     data-testid="voice-dictation-cancel"
-                    onClick={() => void cancelVoiceDictation()}
+                    onClick={() => void cancelVoiceDictation(true)}
                     aria-label="Cancel voice recording"
-                    title="Cancel recording"
+                    title="Cancel dictation and restore previous text"
                     className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
                   >
                     <X className="h-3 w-3" />
                   </button>
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lc-accent)] animate-pulse"
+                  />
                   <div
                     data-testid="voice-waveform"
                     aria-label="Live microphone waveform"
-                    className="flex h-5 items-center gap-[2.5px] px-0.5"
+                    className="flex h-5 items-center gap-[2px] px-0.5"
                   >
                     {voiceWaveformBars.map((level, idx) => {
                       const clamped = Math.max(0, Math.min(1, level));
                       const isQuiet = clamped <= 0.05;
-                      const heightPx = isQuiet ? 3 : Math.round(3 + clamped * 16);
+                      const heightPx = isQuiet ? 3 : Math.round(3 + clamped * 15);
                       return (
                         <span
                           key={idx}
                           data-testid="voice-waveform-bar"
                           style={{ height: `${heightPx}px` }}
-                          className={`w-[2.5px] rounded-full transition-[height,background-color] duration-75 ${
+                          className={`w-[2px] rounded-full transition-[height,background-color] duration-75 ${
                             isQuiet
                               ? 'bg-[var(--lc-surf-mute)]/45'
                               : clamped >= 0.45
@@ -2581,8 +2605,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     data-testid="voice-dictation-button"
                     onClick={() => void handleToggleVoiceDictation()}
                     aria-pressed={true}
-                    aria-label="Stop and transcribe voice dictation"
-                    title="Finish & transcribe offline"
+                    aria-label="Finish voice dictation"
+                    title="Finish dictation"
                     className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] transition-opacity hover:opacity-90"
                   >
                     <Check className="h-3 w-3" strokeWidth={2.6} />
@@ -2594,8 +2618,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   data-testid="voice-dictation-button"
                   disabled
                   aria-busy={true}
-                  aria-label="Transcribing voice offline"
-                  title="Transcribing offline..."
+                  aria-label="Transcribing voice"
+                  title="Finalizing transcription..."
                   className="inline-flex h-8 w-8 items-center justify-center rounded-[9px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-accent)]"
                 >
                   <svg
@@ -2622,10 +2646,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   data-testid="voice-dictation-button"
                   onClick={() => void handleToggleVoiceDictation()}
                   aria-pressed={false}
-                  aria-label="Start offline voice dictation"
+                  aria-label="Start live voice dictation"
                   title={
                     isVoiceSupported
-                      ? 'Offline voice-to-text dictation'
+                      ? 'Live voice-to-text dictation'
                       : 'Microphone access unavailable in this browser'
                   }
                   className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-[9px] border px-2.5 text-[12.5px] font-medium transition-colors ${

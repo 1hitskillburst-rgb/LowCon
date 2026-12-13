@@ -760,3 +760,133 @@ test('ggufScanner derives clean repo names, disambiguates multi-quant repos, ski
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ggufModelSync unifies Native GGUF display names, symbols, legacy key cleanup, and ModelsView tab rendering', async () => {
+  const {
+    filterGgufModels,
+    getCanonicalModelKey,
+    getDefaultModelDisplayName,
+    resolveProfileDisplayName,
+    resolveProfileIconOrigin,
+    syncModelIdentityUpdate,
+    syncWorkspaceModelsWithSettingsIdentity,
+  } = await import('../src/core/ggufModelSync.ts');
+
+  const relId = 'lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf';
+  const ggufProfile = {
+    id: `lowcon_gguf_${relId}`,
+    name: 'Qwen3.5-9B',
+    filePath: 'http://127.0.0.1:41740/v1',
+    localFilePath: `C:\\Models\\${relId}`,
+    mmprojPath: 'C:\\Models\\mmproj-Qwen3.5.gguf',
+    backendType: 'lowcon_local' as const,
+    architecture: 'qwen2',
+    quantization: 'Q4_K_M',
+    contextLimit: 32768,
+    chatTemplate: 'ChatML' as const,
+    fileSizeBytes: 5_400_000_000,
+  };
+  const llamaProfile = {
+    id: 'lowcon_gguf_meta/Llama-3.1-8B-GGUF/Llama-3.1-8B-Q8_0.gguf',
+    name: 'Llama-3.1-8B',
+    filePath: 'http://127.0.0.1:41740/v1',
+    localFilePath: 'C:\\Models\\meta\\Llama-3.1-8B-Q8_0.gguf',
+    backendType: 'lowcon_local' as const,
+    architecture: 'llama',
+    quantization: 'Q8_0',
+    contextLimit: 16384,
+    chatTemplate: 'Llama3' as const,
+    fileSizeBytes: 8_200_000_000,
+  };
+
+  assert.equal(getCanonicalModelKey(ggufProfile), relId);
+  assert.equal(getDefaultModelDisplayName(relId, ggufProfile), 'Qwen3.5-9B');
+
+  // Updating name & symbol from Servers updates aliases, icons, and ModelProfile.name while pruning legacy lowcon_gguf_ keys
+  const updated = syncModelIdentityUpdate(
+    {
+      models: [ggufProfile, llamaProfile],
+      modelDisplayAliases: { [`lowcon_gguf_${relId}`]: 'Old Legacy Name' },
+      modelIconOverrides: { [`lowcon_gguf_${relId}`]: 'default' },
+    },
+    {
+      targetKeyOrProfileId: ggufProfile.id,
+      alias: 'My Custom Qwen',
+      iconOrigin: 'lowcon',
+    },
+  );
+  assert.equal(updated.modelDisplayAliases[relId], 'My Custom Qwen');
+  assert.equal(updated.modelDisplayAliases[`lowcon_gguf_${relId}`], undefined);
+  assert.equal(updated.modelIconOverrides[relId], 'lowcon');
+  assert.equal(updated.modelIconOverrides[`lowcon_gguf_${relId}`], undefined);
+  assert.equal(updated.models[0].name, 'My Custom Qwen');
+  assert.equal(resolveProfileDisplayName(updated.models[0], updated.modelDisplayAliases), 'My Custom Qwen');
+  assert.deepEqual(resolveProfileIconOrigin(updated.models[0], updated.modelIconOverrides), {
+    activeOrigin: 'lowcon',
+    autoOrigin: 'qwen',
+    hasCustomIcon: true,
+  });
+
+  // Bidirectional sync: editing/resetting in Settings syncs back to ModelProfile.name immediately
+  const resetFromSettings = syncWorkspaceModelsWithSettingsIdentity(
+    updated.models,
+    {},
+    {},
+  );
+  assert.equal(resetFromSettings.models[0].name, 'Qwen3.5-9B');
+  assert.deepEqual(resetFromSettings.modelDisplayAliases, {});
+  assert.deepEqual(resetFromSettings.modelIconOverrides, {});
+
+  // Filtering & pinning order
+  const pinnedOrdered = filterGgufModels(updated.models, {
+    pinnedModels: [getCanonicalModelKey(llamaProfile)],
+    aliases: updated.modelDisplayAliases,
+  });
+  assert.equal(pinnedOrdered[0].id, llamaProfile.id);
+
+  const visionOnly = filterGgufModels(updated.models, {
+    filter: 'vision',
+    aliases: updated.modelDisplayAliases,
+  });
+  assert.equal(visionOnly.length, 1);
+  assert.equal(visionOnly[0].id, ggufProfile.id);
+
+  const queryMatch = filterGgufModels(updated.models, {
+    query: 'custom qwen',
+    aliases: updated.modelDisplayAliases,
+  });
+  assert.equal(queryMatch.length, 1);
+  assert.equal(queryMatch[0].id, ggufProfile.id);
+
+  // SSR render verifies clean tabbed ModelsView with synced display name & symbol button
+  const html = renderToStaticMarkup(
+    React.createElement(ModelsView, {
+      models: updated.models,
+      activeModelId: ggufProfile.id,
+      workerStatus: { state: 'unloaded' },
+      globalContextOverride: 32768,
+      lmStudioEndpoint: 'http://127.0.0.1:41740/v1',
+      activeBackendType: 'lowcon_local',
+      localGgufSettings: { modelsDir: 'C:\\Models' },
+      onUpdateLocalGgufSettings: () => {},
+      onScanLocalGgufFolder: async () => {},
+      modelDisplayAliases: updated.modelDisplayAliases,
+      modelIconOverrides: updated.modelIconOverrides,
+      pinnedModels: [relId],
+      onUpdateModelIdentity: () => {},
+      onTogglePinModel: () => {},
+      onSelectActiveModel: () => {},
+      onLoadModel: () => {},
+      onUnloadModel: () => {},
+      onAddModel: () => {},
+      onUpdateModel: () => {},
+      onRemoveModel: () => {},
+    }),
+  );
+  assert.ok(html.includes('data-testid="servers-section-tabs"'));
+  assert.ok(html.includes('data-testid="servers-tab-gguf"'));
+  assert.ok(html.includes('data-testid="servers-tab-endpoints"'));
+  assert.ok(html.includes('My Custom Qwen'));
+  assert.ok(html.includes(`data-testid="gguf-row-icon-${ggufProfile.id}"`));
+  assert.ok(html.includes(`data-testid="gguf-customize-btn-${ggufProfile.id}"`));
+});

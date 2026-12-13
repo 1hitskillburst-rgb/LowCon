@@ -8,6 +8,8 @@ import path from 'node:path';
 import { createApiApp } from '../server.ts';
 import {
   cleanVoiceTranscript,
+  composeLiveVoiceText,
+  createLiveVoiceSession,
   downsampleMonoPcm,
   encodeWavFromChunks,
   encodeWavPcm16,
@@ -16,10 +18,12 @@ import {
   isVoiceDictationSupported,
   mergeFloat32Chunks,
   mergeVoiceTranscript,
+  normalizePcmForSpeech,
   transcribeOfflineWav,
   UNSUPPORTED_VOICE_DICTATION_MESSAGE,
   VOICE_TARGET_SAMPLE_RATE,
   VOICE_WAVEFORM_BAR_COUNT,
+  type BrowserSpeechRecognitionInstance,
 } from '../src/core/voiceDictation.ts';
 
 const require = createRequire(import.meta.url);
@@ -31,6 +35,13 @@ const voiceTranscribe = require('../desktop/voiceTranscribe.cjs') as {
     cacheDir: string;
     ptModels: string[];
     binModels: string[];
+  };
+  buildWindowsSpeechPsScript: () => string;
+  getVoiceEngineStatus: (homeDir?: string) => {
+    available: boolean;
+    engines: string[];
+    preferredEngine: string | null;
+    platform: string;
   };
   transcribeWavBuffer: (
     wavBuffer: Buffer,
@@ -324,7 +335,176 @@ test('desktop/voiceTranscribe.cjs validates WAV, checks local Whisper cache only
         .filter((name) => name.startsWith('lowcon-voice-')).length;
       assert.equal(afterTmpCount, beforeTmpCount);
     }
+
+    // GET /api/voice/status returns local engine capability info cleanly
+    const statusResp = await fetch(`${baseUrl}/api/voice/status`);
+    assert.equal(statusResp.status, 200);
+    const statusJson = (await statusResp.json()) as {
+      ok: boolean;
+      available: boolean;
+      engines: string[];
+      platform: string;
+    };
+    assert.equal(statusJson.ok, true);
+    assert.equal(typeof statusJson.available, 'boolean');
+    assert.ok(Array.isArray(statusJson.engines));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('normalizePcmForSpeech boosts quiet speech safely and leaves silence untouched', () => {
+  // Pure room noise / silence stays unchanged
+  const quietNoise = new Float32Array([0.001, -0.002, 0.0005, 0]);
+  const normNoise = normalizePcmForSpeech(quietNoise);
+  assert.ok(Math.abs(normNoise[1] - -0.002) < 1e-6);
+
+  // Quiet microphone speech (0.08 peak) gets boosted toward 0.75 peak
+  const quietSpeech = new Float32Array([0, 0.08, -0.04, 0.02]);
+  const normSpeech = normalizePcmForSpeech(quietSpeech);
+  assert.ok(Math.abs(normSpeech[1] - 0.75) < 1e-3);
+  assert.ok(Math.abs(normSpeech[2] - -0.375) < 1e-3);
+
+  // Already loud speech stays clamped inside [-1, 1]
+  const loudSpeech = new Float32Array([0.9, -0.85]);
+  const normLoud = normalizePcmForSpeech(loudSpeech);
+  assert.ok(Math.abs(normLoud[0] - 0.9) < 1e-6);
+});
+
+test('composeLiveVoiceText and createLiveVoiceSession stream words live via Web Speech and fall back seamlessly offline', async () => {
+  assert.equal(composeLiveVoiceText('', 'Hello', 'world'), 'Hello world');
+  assert.equal(composeLiveVoiceText('Draft:', 'write tests', 'now'), 'Draft: write tests now');
+  assert.equal(composeLiveVoiceText('Line 1\n', '', 'hello'), 'Line 1\nhello');
+  assert.equal(composeLiveVoiceText('Keep me', '', ''), 'Keep me');
+
+  // 1. Live Web Speech streaming into type bar
+  const instances: FakeSpeechRecognition[] = [];
+  class FakeSpeechRecognition implements BrowserSpeechRecognitionInstance {
+    continuous = false;
+    interimResults = false;
+    lang = '';
+    maxAlternatives = 1;
+    onstart: (() => void) | null = null;
+    onresult: ((event: { results: ArrayLike<{ isFinal: boolean; length: number; [i: number]: { transcript: string } }> }) => void) | null = null;
+    onerror: ((event: { error?: string; message?: string }) => void) | null = null;
+    onend: (() => void) | null = null;
+    started = false;
+    stopped = false;
+    aborted = false;
+    constructor() {
+      instances.push(this);
+    }
+    start() {
+      this.started = true;
+      this.onstart?.();
+    }
+    stop() {
+      this.stopped = true;
+    }
+    abort() {
+      this.aborted = true;
+    }
+  }
+
+  assert.equal(isVoiceDictationSupported({ SpeechRecognition: FakeSpeechRecognition }), true);
+
+  const updates: string[] = [];
+  const session = await createLiveVoiceSession({
+    baseText: 'Please explain',
+    language: 'en-US',
+    win: { SpeechRecognition: FakeSpeechRecognition },
+    onTranscriptChange: (fullText) => updates.push(fullText),
+  });
+
+  assert.equal(session.getEngine(), 'web-speech');
+  assert.equal(instances.length, 1);
+  assert.equal(instances[0].continuous, true);
+  assert.equal(instances[0].interimResults, true);
+
+  // Live interim word arrives immediately
+  instances[0].onresult?.({
+    results: [{ isFinal: false, length: 1, 0: { transcript: 'how gravity' } }],
+  });
+  assert.equal(updates[updates.length - 1], 'Please explain how gravity');
+
+  // Segment finalizes and next interim words arrive
+  instances[0].onresult?.({
+    results: [
+      { isFinal: true, length: 1, 0: { transcript: 'um how gravity works' } },
+      { isFinal: false, length: 1, 0: { transcript: 'in space' } },
+    ],
+  });
+  assert.equal(updates[updates.length - 1], 'Please explain how gravity works in space');
+
+  // Stop cleans fillers and finalizes
+  const finalResult = await session.stop();
+  assert.equal(finalResult.text, 'Please explain how gravity works in space');
+  assert.equal(finalResult.spokenText, 'how gravity works in space');
+  assert.equal(instances[0].stopped, true);
+
+  // 2. Seamless automatic fallback to local live offline STT when Web Speech hits 'network' (Electron sandbox)
+  const fallbackUpdates: string[] = [];
+  const sampleWav = encodeWavPcm16(new Float32Array(1600), 16000);
+  let snapshotHasSpeech = true;
+  let partialCalled = false;
+  let finalCalled = false;
+
+  const fallbackSession = await createLiveVoiceSession({
+    baseText: 'Note:',
+    language: 'en-US',
+    livePollIntervalMs: 25,
+    win: { SpeechRecognition: FakeSpeechRecognition },
+    createRecorder: async () => ({
+      snapshotWav: () => {
+        const res = {
+          wav: sampleWav,
+          hasNewSpeech: snapshotHasSpeech,
+          hasAnyAudio: true,
+          durationMs: 1200,
+          sampleRate: 16000,
+        };
+        snapshotHasSpeech = false;
+        return res;
+      },
+      stop: async () => ({ wav: sampleWav, durationMs: 1400, sampleRate: 16000 }),
+      cancel: async () => {},
+    }),
+    fetchImpl: (async (url: RequestInfo | URL) => {
+      const urlStr = String(url);
+      if (urlStr.includes('partial=1')) {
+        partialCalled = true;
+        return new Response(JSON.stringify({ ok: true, text: 'testing live', engine: 'whisper-cli' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      finalCalled = true;
+      return new Response(
+        JSON.stringify({ ok: true, text: 'uh testing live offline fallback', engine: 'whisper-cli' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch,
+    onTranscriptChange: (fullText) => fallbackUpdates.push(fullText),
+  });
+
+  // Simulate Electron blocking Google Web Speech with a 'network' error
+  const activeRec = instances[instances.length - 1];
+  activeRec.onerror?.({ error: 'network' });
+  await new Promise((r) => setTimeout(r, 70));
+
+  assert.equal(fallbackSession.getEngine(), 'local-live');
+  assert.equal(partialCalled, true);
+  assert.ok(fallbackUpdates.includes('Note: testing live'));
+
+  const stoppedFallback = await fallbackSession.stop();
+  assert.equal(finalCalled, true);
+  assert.equal(stoppedFallback.text, 'Note: testing live offline fallback');
+});
+
+test('Windows System.Speech script uses event-driven RecognizeAsync(Multiple) instead of synchronous Recognize()', () => {
+  const ps = voiceTranscribe.buildWindowsSpeechPsScript();
+  assert.match(ps, /RecognizeAsync\(\[System\.Speech\.Recognition\.RecognizeMode\]::Multiple\)/);
+  assert.match(ps, /SpeechRecognized/);
+  assert.match(ps, /RecognizeCompleted/);
+  assert.equal(ps.includes('$engine.Recognize()'), false);
 });

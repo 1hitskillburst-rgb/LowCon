@@ -1,6 +1,5 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Check,
   ChevronDown,
   ChevronRight,
   Cpu,
@@ -8,16 +7,34 @@ import {
   Eye,
   FileUp,
   FolderOpen,
+  Pin,
   Plus,
   Power,
   RefreshCw,
+  RotateCcw,
+  Search,
+  Server,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
 import { parseGgufHeader } from '../../core/gguf';
+import {
+  filterGgufModels,
+  getCanonicalModelKey,
+  getDefaultModelDisplayName,
+  hasCustomProfileAlias,
+  resolveProfileDisplayName,
+  resolveProfileIconOrigin,
+  type GgufLibraryFilter,
+} from '../../core/ggufModelSync';
 import type { LocalGgufRuntimeStatus } from '../../core/inference';
 import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
-import { extractGgufRepoDisplayName } from '../../core/modelNames';
+import {
+  extractGgufRepoDisplayName,
+  sanitizePinnedModels,
+  type ModelOrigin,
+} from '../../core/modelNames';
 import { formatNumber, isLocalEndpoint } from '../../core/privacy';
 import { createUuid } from '../../core/storage';
 import type {
@@ -27,6 +44,8 @@ import type {
   ModelProfile,
   WorkerStatus,
 } from '../../core/types';
+import { ModelIconPicker } from '../chat/ModelIconPicker';
+import { ModelOriginIcon } from '../chat/ModelOriginIcon';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
 
 interface ModelsViewProps {
@@ -43,6 +62,14 @@ interface ModelsViewProps {
   isScanningGguf?: boolean;
   ggufScanNotice?: { kind: 'ok' | 'err'; text: string } | null;
   availableMmprojFiles?: Array<{ path: string; relativePath: string; filename: string }>;
+  modelDisplayAliases?: Record<string, string>;
+  modelIconOverrides?: Record<string, ModelOrigin>;
+  pinnedModels?: string[];
+  onUpdateModelIdentity?: (
+    targetKeyOrProfileId: string,
+    patch: { alias?: string | null; iconOrigin?: ModelOrigin | null },
+  ) => void;
+  onTogglePinModel?: (canonicalModelKey: string) => void;
   leftSidebarOpen?: boolean;
   onToggleLeftSidebar?: () => void;
   hideTopHeader?: boolean;
@@ -60,10 +87,10 @@ const INPUT_CLASS =
   'h-[34px] rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 text-[12.5px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none';
 
 const SECONDARY_BTN_CLASS =
-  'inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 text-[12.5px] font-medium text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] disabled:opacity-50';
+  'inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 text-[12.5px] font-medium text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] disabled:opacity-50';
 
 const COMPACT_BTN_CLASS =
-  'inline-flex h-7 items-center gap-1 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2.5 text-[12px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:opacity-50';
+  'inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2.5 text-[12px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:opacity-50';
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return 'Server-managed';
@@ -72,12 +99,230 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+interface GgufCustomizeDrawerProps {
+  model: ModelProfile;
+  canonicalKey: string;
+  displayName: string;
+  defaultDisplayName: string;
+  hasCustomAlias: boolean;
+  activeOrigin: ModelOrigin;
+  autoOrigin: ModelOrigin;
+  hasCustomIcon: boolean;
+  availableMmprojFiles: Array<{ path: string; relativePath: string; filename: string }>;
+  onUpdateIdentity: (patch: { alias?: string | null; iconOrigin?: ModelOrigin | null }) => void;
+  onUpdateModel: (modelId: string, patch: Partial<ModelProfile>) => void;
+}
+
+const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
+  model,
+  canonicalKey,
+  displayName,
+  defaultDisplayName,
+  hasCustomAlias,
+  activeOrigin,
+  autoOrigin,
+  hasCustomIcon,
+  availableMmprojFiles,
+  onUpdateIdentity,
+  onUpdateModel,
+}) => {
+  const [nameDraft, setNameDraft] = useState(displayName);
+  const lastCommittedRef = useRef(displayName);
+
+  useEffect(() => {
+    if (displayName !== lastCommittedRef.current) {
+      lastCommittedRef.current = displayName;
+      setNameDraft(displayName);
+    }
+  }, [displayName]);
+
+  const handleNameChange = (val: string) => {
+    setNameDraft(val);
+    const trimmed = val.trim();
+    if (trimmed && trimmed !== defaultDisplayName) {
+      lastCommittedRef.current = trimmed;
+      onUpdateIdentity({ alias: trimmed });
+    } else if (!trimmed) {
+      lastCommittedRef.current = defaultDisplayName;
+      onUpdateIdentity({ alias: null });
+    } else {
+      lastCommittedRef.current = defaultDisplayName;
+      onUpdateIdentity({ alias: null });
+    }
+  };
+
+  const handleNameBlur = () => {
+    if (!nameDraft.trim()) {
+      setNameDraft(defaultDisplayName);
+      lastCommittedRef.current = defaultDisplayName;
+    }
+  };
+
+  const handleResetIdentity = () => {
+    setNameDraft(defaultDisplayName);
+    lastCommittedRef.current = defaultDisplayName;
+    onUpdateIdentity({ alias: null, iconOrigin: null });
+  };
+
+  return (
+    <div
+      data-testid={`gguf-customize-drawer-${model.id}`}
+      className="mt-3 rounded-[10px] border border-[var(--lc-line)] bg-[var(--lc-panel)]/45 p-4"
+    >
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+        {/* Column 1: Name & Symbol (synced with Settings -> Display Alias & Icon) */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-semibold tracking-wide text-[var(--lc-mute)] uppercase">
+              Name &amp; Symbol
+            </span>
+            {(hasCustomAlias || hasCustomIcon) && (
+              <button
+                type="button"
+                data-testid={`gguf-reset-identity-${model.id}`}
+                onClick={handleResetIdentity}
+                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--lc-mute)] transition-colors hover:text-[var(--lc-ink)]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <ModelIconPicker
+              activeOrigin={activeOrigin}
+              autoOrigin={autoOrigin}
+              hasCustomIcon={hasCustomIcon}
+              onSelect={(next) => onUpdateIdentity({ iconOrigin: next })}
+              variant="labeled"
+              ariaLabel={`Choose symbol for ${displayName}`}
+              triggerTestId={`gguf-icon-trigger-${model.id}`}
+              menuTestId={`gguf-icon-menu-${model.id}`}
+              optionTestIdPrefix={`gguf-icon-option-${model.id}`}
+            />
+            <input
+              type="text"
+              data-testid={`gguf-alias-input-${model.id}`}
+              value={nameDraft}
+              onChange={(e) => handleNameChange(e.target.value)}
+              onBlur={handleNameBlur}
+              placeholder={defaultDisplayName}
+              aria-label={`Display name for ${defaultDisplayName}`}
+              className={`${INPUT_CLASS} min-w-[160px] flex-1`}
+            />
+          </div>
+
+          <p className="text-[11.5px] leading-relaxed text-[var(--lc-mute)]">
+            Synced with <span className="text-[var(--lc-ink2)]">Settings → Display Alias &amp; Icon</span> and the chat model selector.
+          </p>
+        </div>
+
+        {/* Column 2: Runtime & Framing */}
+        <div className="space-y-3">
+          <span className="block text-[11.5px] font-semibold tracking-wide text-[var(--lc-mute)] uppercase">
+            Runtime &amp; Framing
+          </span>
+
+          <div className="flex items-center gap-2.5 text-[12px]">
+            <label
+              htmlFor={`ctx-override-${model.id}`}
+              className="w-[62px] shrink-0 font-medium text-[var(--lc-mute)]"
+            >
+              Context
+            </label>
+            <input
+              id={`ctx-override-${model.id}`}
+              type="range"
+              min={256}
+              max={Math.max(256, model.contextLimit)}
+              step={256}
+              value={model.contextOverride ?? model.contextLimit}
+              onChange={(e) =>
+                onUpdateModel(model.id, { contextOverride: Number(e.target.value) })
+              }
+              className="min-w-[80px] flex-1 accent-[var(--lc-accent)]"
+            />
+            <span className="shrink-0 font-medium text-[var(--lc-ink2)] tabular-nums">
+              {formatNumber(model.contextOverride ?? model.contextLimit)} /{' '}
+              {formatNumber(model.contextLimit)}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-[12px]">
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor={`tpl-select-${model.id}`}
+                className="w-[62px] shrink-0 font-medium text-[var(--lc-mute)]"
+              >
+                Template
+              </label>
+              <select
+                id={`tpl-select-${model.id}`}
+                value={model.chatTemplate}
+                onChange={(e) =>
+                  onUpdateModel(model.id, {
+                    chatTemplate: e.target.value as ChatTemplateType,
+                  })
+                }
+                className="h-7 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 text-[12px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+              >
+                {CHAT_TEMPLATES.map((tpl) => (
+                  <option key={tpl} value={tpl}>
+                    {tpl}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {availableMmprojFiles.length > 0 && (
+              <div className="flex min-w-[180px] flex-1 items-center gap-2">
+                <label
+                  htmlFor={`mmproj-select-${model.id}`}
+                  className="shrink-0 font-medium text-[var(--lc-mute)]"
+                >
+                  Vision
+                </label>
+                <select
+                  id={`mmproj-select-${model.id}`}
+                  value={model.mmprojPath ?? ''}
+                  onChange={(e) =>
+                    onUpdateModel(model.id, {
+                      mmprojPath: e.target.value || undefined,
+                    })
+                  }
+                  className="h-7 min-w-[140px] flex-1 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] pr-6 pl-2 font-mono text-[11.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                >
+                  <option value="">None (Text-only)</option>
+                  {availableMmprojFiles.map((mm) => (
+                    <option key={mm.path} value={mm.path} title={mm.relativePath || mm.filename}>
+                      {mm.filename || mm.relativePath}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          <div
+            title={model.localFilePath || canonicalKey}
+            className="truncate font-mono text-[11px] text-[var(--lc-mute)]"
+          >
+            {canonicalKey}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const ModelsView: React.FC<ModelsViewProps> = ({
   models,
   activeModelId,
   workerStatus,
   globalContextOverride,
   lmStudioEndpoint,
+  activeBackendType,
   localGgufSettings,
   onUpdateLocalGgufSettings,
   onScanLocalGgufFolder,
@@ -85,6 +330,11 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   isScanningGguf = false,
   ggufScanNotice = null,
   availableMmprojFiles = [],
+  modelDisplayAliases,
+  modelIconOverrides,
+  pinnedModels = [],
+  onUpdateModelIdentity,
+  onTogglePinModel,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
   hideTopHeader = false,
@@ -136,11 +386,82 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [expandedGgufIds, setExpandedGgufIds] = useState<Record<string, boolean>>({});
+  const [ggufSearchQuery, setGgufSearchQuery] = useState('');
+  const [ggufFilter, setGgufFilter] = useState<GgufLibraryFilter>('all');
+
+  const showNativeGgufSection = Boolean(onScanLocalGgufFolder || onUpdateLocalGgufSettings);
+  const discoveredGgufModels = useMemo(
+    () =>
+      showNativeGgufSection
+        ? models.filter((m) => m.backendType === 'lowcon_local' && Boolean(m.localFilePath))
+        : [],
+    [models, showNativeGgufSection],
+  );
+  const configuredServerModels = useMemo(
+    () =>
+      showNativeGgufSection
+        ? models.filter((m) => !(m.backendType === 'lowcon_local' && Boolean(m.localFilePath)))
+        : models,
+    [models, showNativeGgufSection],
+  );
+
+  const [activeSectionTab, setActiveSectionTab] = useState<'gguf' | 'servers'>(() => {
+    if (!showNativeGgufSection) return 'servers';
+    if (
+      activeBackendType === 'lowcon_local' ||
+      discoveredGgufModels.length > 0 ||
+      Boolean(localGgufSettings?.modelsDir?.trim())
+    ) {
+      return 'gguf';
+    }
+    return 'gguf';
+  });
+
+  const effectiveTab: 'gguf' | 'servers' = showNativeGgufSection ? activeSectionTab : 'servers';
+
+  const pinnedSet = useMemo(() => new Set(sanitizePinnedModels(pinnedModels)), [pinnedModels]);
+  const visionCount = useMemo(
+    () => discoveredGgufModels.filter((m) => Boolean(m.mmprojPath)).length,
+    [discoveredGgufModels],
+  );
+  const pinnedGgufCount = useMemo(
+    () =>
+      discoveredGgufModels.filter(
+        (m) => pinnedSet.has(getCanonicalModelKey(m)) || pinnedSet.has(m.id),
+      ).length,
+    [discoveredGgufModels, pinnedSet],
+  );
+
+  const filteredGgufModels = useMemo(
+    () =>
+      filterGgufModels(discoveredGgufModels, {
+        query: ggufSearchQuery,
+        filter: ggufFilter,
+        aliases: modelDisplayAliases,
+        pinnedModels,
+      }),
+    [discoveredGgufModels, ggufSearchQuery, ggufFilter, modelDisplayAliases, pinnedModels],
+  );
 
   const loadedModelId =
     workerStatus.state === 'loaded' || workerStatus.state === 'generating'
       ? workerStatus.modelId
       : null;
+
+  const workerResolvedModelName = useMemo(() => {
+    if (
+      workerStatus.state === 'loaded' ||
+      workerStatus.state === 'generating' ||
+      workerStatus.state === 'loading'
+    ) {
+      const matched = models.find((m) => m.id === workerStatus.modelId);
+      if (matched) {
+        return resolveProfileDisplayName(matched, modelDisplayAliases);
+      }
+      return workerStatus.modelName;
+    }
+    return '';
+  }, [workerStatus, models, modelDisplayAliases]);
 
   const inspectGgufFile = async (file: File) => {
     setParseMessage(null);
@@ -219,19 +540,29 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     setExpandedGgufIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const showNativeGgufSection = Boolean(onScanLocalGgufFolder || onUpdateLocalGgufSettings);
-  const discoveredGgufModels = showNativeGgufSection
-    ? models.filter((m) => m.backendType === 'lowcon_local' && Boolean(m.localFilePath))
-    : [];
-  const configuredServerModels = showNativeGgufSection
-    ? models.filter((m) => !(m.backendType === 'lowcon_local' && Boolean(m.localFilePath)))
-    : models;
+  const handleIdentityUpdate = (
+    model: ModelProfile,
+    patch: { alias?: string | null; iconOrigin?: ModelOrigin | null },
+  ) => {
+    const canonicalKey = getCanonicalModelKey(model);
+    if (onUpdateModelIdentity) {
+      onUpdateModelIdentity(canonicalKey, patch);
+    } else if (patch.alias !== undefined) {
+      const nextName =
+        (typeof patch.alias === 'string' && patch.alias.trim()) ||
+        getDefaultModelDisplayName(canonicalKey, model);
+      onUpdateModel(model.id, { name: nextName });
+    }
+  };
 
   const addServerButton = (
     <button
       type="button"
       data-testid="add-server-toggle-btn"
-      onClick={() =>
+      onClick={() => {
+        if (showNativeGgufSection) {
+          setActiveSectionTab('servers');
+        }
         setShowAddForm((prev) => {
           const next = !prev;
           if (next) {
@@ -239,9 +570,9 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
             setEndpointError(null);
           }
           return next;
-        })
-      }
-      className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--lc-accent)] px-3 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
+        });
+      }}
+      className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--lc-accent)] px-3 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
     >
       <Plus className="h-3.5 w-3.5" />
       <span>Add Server</span>
@@ -269,22 +600,22 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
       />
       <button
         type="submit"
-        className="h-7 rounded-[6px] bg-[var(--lc-accent)] px-2.5 text-[11.5px] font-semibold text-[var(--lc-accent-contrast)]"
+        className="h-7 shrink-0 whitespace-nowrap rounded-[6px] bg-[var(--lc-accent)] px-2.5 text-[11.5px] font-semibold text-[var(--lc-accent-contrast)]"
       >
         Save
       </button>
       <button
         type="button"
         onClick={() => setRenamingId(null)}
-        className="h-7 rounded-[6px] border border-[var(--lc-line)] px-2 text-[11.5px] text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
+        className="h-7 shrink-0 whitespace-nowrap rounded-[6px] border border-[var(--lc-line)] px-2 text-[11.5px] text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
       >
         Cancel
       </button>
     </form>
   );
 
-  const renderInlineControls = (model: ModelProfile) => (
-    <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-2.5 pt-1 text-[12px]">
+  const renderServerInlineControls = (model: ModelProfile) => (
+    <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[12px]">
       <div className="flex min-w-[200px] flex-1 items-center gap-2.5">
         <label
           htmlFor={`ctx-override-${model.id}`}
@@ -334,34 +665,6 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
           ))}
         </select>
       </div>
-
-      {model.backendType === 'lowcon_local' && availableMmprojFiles.length > 0 && (
-        <div className="flex min-w-[210px] items-center gap-2">
-          <label
-            htmlFor={`mmproj-select-${model.id}`}
-            className="shrink-0 text-[12px] font-medium text-[var(--lc-mute)]"
-          >
-            Vision
-          </label>
-          <select
-            id={`mmproj-select-${model.id}`}
-            value={model.mmprojPath ?? ''}
-            onChange={(e) =>
-              onUpdateModel(model.id, {
-                mmprojPath: e.target.value || undefined,
-              })
-            }
-            className="h-7 min-w-[150px] flex-1 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 font-mono text-[11.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-          >
-            <option value="">None (Text-only)</option>
-            {availableMmprojFiles.map((mm) => (
-              <option key={mm.path} value={mm.path}>
-                {mm.relativePath || mm.filename}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
     </div>
   );
 
@@ -393,7 +696,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
 
       {/* Body — Clean flat divider-separated layout matching SettingsView & ProfileView */}
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-10">
-        <div className="mx-auto max-w-[780px] pb-12">
+        <div className="mx-auto max-w-[920px] pb-12">
           {/* Page Heading */}
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--lc-line)] pb-5">
             <div className="min-w-0 flex-1">
@@ -404,7 +707,18 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                 Inference Servers &amp; Local GGUF Runtime
               </p>
             </div>
-            {hideTopHeader && <div className="shrink-0">{addServerButton}</div>}
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                data-testid="inspect-gguf-header-btn"
+                onClick={() => fileInputRef.current?.click()}
+                className={SECONDARY_BTN_CLASS}
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                <span>Inspect .gguf header...</span>
+              </button>
+              {hideTopHeader && addServerButton}
+            </div>
           </div>
 
           {/* Streamlined Live Worker Status Strip */}
@@ -425,22 +739,22 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
               <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)]" />
               <span className="font-medium text-[var(--lc-ink2)]">Worker:</span>
               {workerStatus.state === 'loaded' && (
-                <span className="truncate font-medium text-[var(--lc-success)]">
-                  Loaded — {workerStatus.modelName} ({formatNumber(workerStatus.contextLimit)} ctx)
+                <span className="truncate font-medium text-[var(--lc-success)] tabular-nums">
+                  Loaded — {workerResolvedModelName} ({formatNumber(workerStatus.contextLimit)} ctx)
                 </span>
               )}
               {workerStatus.state === 'generating' && (
                 <span className="truncate font-medium text-[var(--lc-accent)]">
-                  Generating — {workerStatus.modelName}
+                  Generating — {workerResolvedModelName}
                 </span>
               )}
               {workerStatus.state === 'loading' && (
                 <span className="truncate text-[var(--lc-ink2)]">
-                  Loading {workerStatus.modelName}...
+                  Loading {workerResolvedModelName}...
                 </span>
               )}
               {workerStatus.state === 'unloaded' && (
-                <span className="text-[var(--lc-mute)]">Unloaded</span>
+                <span className="text-[var(--lc-mute)]">Idle — ready to load a model</span>
               )}
               {workerStatus.state === 'error' && (
                 <span className="truncate font-medium text-[var(--lc-danger)]">
@@ -449,27 +763,16 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-3">
+            {loadedModelId && (
               <button
                 type="button"
-                data-testid="inspect-gguf-header-btn"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--lc-mute)] transition-colors hover:text-[var(--lc-ink)]"
+                onClick={onUnloadModel}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] font-medium text-[var(--lc-mute)] transition-colors hover:text-[var(--lc-danger)]"
               >
-                <FileUp className="h-3.5 w-3.5" />
-                <span>Inspect .gguf header...</span>
+                <Power className="h-3.5 w-3.5" />
+                <span>Unload</span>
               </button>
-              {loadedModelId && (
-                <button
-                  type="button"
-                  onClick={onUnloadModel}
-                  className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--lc-mute)] transition-colors hover:text-[var(--lc-danger)]"
-                >
-                  <Power className="h-3.5 w-3.5" />
-                  <span>Unload</span>
-                </button>
-              )}
-            </div>
+            )}
           </div>
 
           {/* Inline Parse / Action Feedback */}
@@ -494,256 +797,640 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
             </div>
           )}
 
-          {/* Add Local Server Form */}
-          {showAddForm && (
-            <form
-              onSubmit={handleCreateCustomProfile}
-              className="space-y-3 border-b border-[var(--lc-line)] py-5"
+          {/* Clean Section Tabs (Native GGUF Library vs Local Servers) */}
+          {showNativeGgufSection && (
+            <div
+              role="tablist"
+              aria-label="Server views"
+              data-testid="servers-section-tabs"
+              className="mt-4 flex items-center gap-6 border-b border-[var(--lc-line)]"
             >
-              <div className="flex items-center justify-between">
-                <h2 className="text-[14px] font-semibold text-[var(--lc-ink)]">Add Local Server</h2>
-                <button
-                  type="button"
-                  onClick={() => setShowAddForm(false)}
-                  aria-label="Close add server form"
-                  className="text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="new-model-name"
-                    className="block text-[12px] font-medium text-[var(--lc-ink2)]"
-                  >
-                    Server Name
-                  </label>
-                  <input
-                    id="new-model-name"
-                    type="text"
-                    required
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder="e.g. Local LM Studio"
-                    className={`${INPUT_CLASS} mt-1 w-full`}
+              <button
+                type="button"
+                role="tab"
+                data-testid="servers-tab-gguf"
+                aria-selected={effectiveTab === 'gguf'}
+                onClick={() => setActiveSectionTab('gguf')}
+                className={`relative inline-flex items-center gap-2 whitespace-nowrap pb-2.5 text-[13px] font-medium transition-colors ${
+                  effectiveTab === 'gguf'
+                    ? 'text-[var(--lc-ink)]'
+                    : 'text-[var(--lc-mute)] hover:text-[var(--lc-ink2)]'
+                }`}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>Native GGUF Library</span>
+                <span className="text-[11.5px] text-[var(--lc-mute)] tabular-nums">
+                  {discoveredGgufModels.length}
+                </span>
+                {effectiveTab === 'gguf' && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-0 bottom-[-1px] left-0 h-[2px] rounded-full bg-[var(--lc-accent)]"
                   />
-                </div>
-                <div>
-                  <label
-                    htmlFor="new-model-backend"
-                    className="block text-[12px] font-medium text-[var(--lc-ink2)]"
-                  >
-                    Backend Type
-                  </label>
-                  <select
-                    id="new-model-backend"
-                    value={newBackend}
-                    onChange={(e) => {
-                      const nextBackend = e.target.value as BackendType;
-                      setNewBackend(nextBackend);
-                      setNewEndpoint(getLocalProviderMeta(nextBackend).defaultEndpoint);
-                    }}
-                    className={`${INPUT_CLASS} mt-1 w-full`}
-                  >
-                    {LOCAL_PROVIDER_PRESETS.map((provider) => (
-                      <option key={provider.id} value={provider.id}>
-                        {provider.name} ({provider.defaultEndpoint})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="new-model-endpoint"
-                    className="block text-[12px] font-medium text-[var(--lc-ink2)]"
-                  >
-                    Loopback Endpoint
-                  </label>
-                  <input
-                    id="new-model-endpoint"
-                    type="text"
-                    value={newEndpoint}
-                    onChange={(e) => {
-                      setNewEndpoint(e.target.value);
-                      if (endpointError) setEndpointError(null);
-                    }}
-                    className={`${INPUT_CLASS} mt-1 w-full font-mono`}
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                data-testid="servers-tab-endpoints"
+                aria-selected={effectiveTab === 'servers'}
+                onClick={() => setActiveSectionTab('servers')}
+                className={`relative inline-flex items-center gap-2 whitespace-nowrap pb-2.5 text-[13px] font-medium transition-colors ${
+                  effectiveTab === 'servers'
+                    ? 'text-[var(--lc-ink)]'
+                    : 'text-[var(--lc-mute)] hover:text-[var(--lc-ink2)]'
+                }`}
+              >
+                <Server className="h-3.5 w-3.5" />
+                <span>Local Servers</span>
+                <span className="text-[11.5px] text-[var(--lc-mute)] tabular-nums">
+                  {configuredServerModels.length}
+                </span>
+                {effectiveTab === 'servers' && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-0 bottom-[-1px] left-0 h-[2px] rounded-full bg-[var(--lc-accent)]"
                   />
-                  {endpointError && (
-                    <p role="alert" className="mt-1 text-[11.5px] font-medium text-[var(--lc-danger)]">
-                      {endpointError}
-                    </p>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label
-                      htmlFor="new-model-ctx"
-                      className="block text-[12px] font-medium text-[var(--lc-ink2)]"
-                    >
-                      Context Limit
-                    </label>
-                    <input
-                      id="new-model-ctx"
-                      type="number"
-                      min={256}
-                      max={131072}
-                      step={256}
-                      value={newContextLimit}
-                      onChange={(e) => setNewContextLimit(Number(e.target.value))}
-                      className={`${INPUT_CLASS} mt-1 w-full tabular-nums`}
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="new-model-template"
-                      className="block text-[12px] font-medium text-[var(--lc-ink2)]"
-                    >
-                      Template
-                    </label>
-                    <select
-                      id="new-model-template"
-                      value={newTemplate}
-                      onChange={(e) => setNewTemplate(e.target.value as ChatTemplateType)}
-                      className={`${INPUT_CLASS} mt-1 w-full`}
-                    >
-                      {CHAT_TEMPLATES.map((tpl) => (
-                        <option key={tpl} value={tpl}>
-                          {tpl}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowAddForm(false)}
-                  className={SECONDARY_BTN_CLASS}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="h-[34px] rounded-[8px] bg-[var(--lc-accent)] px-3.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-                >
-                  Save Server
-                </button>
-              </div>
-            </form>
+                )}
+              </button>
+            </div>
           )}
 
-          {/* Section 1: Native GGUF Folder */}
-          {showNativeGgufSection && (
-            <section
-              data-testid="lowcon-gguf-folder-panel"
-              className="border-b border-[var(--lc-line)] py-6"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h2 className="text-[14.5px] font-semibold tracking-tight text-[var(--lc-ink)]">
-                    Native GGUF Folder
-                  </h2>
-                  <p className="mt-0.5 text-[12.5px] text-[var(--lc-mute)]">
-                    Scan local <code className="font-mono text-[11.5px]">.gguf</code> weights and{' '}
-                    <code className="font-mono text-[11.5px]">mmproj</code> vision files for native{' '}
-                    <code className="font-mono text-[11.5px]">llama-server</code> inference.
-                  </p>
-                </div>
-                <span
-                  data-testid="gguf-runtime-badge"
-                  className={`inline-flex items-center rounded-[5px] px-2 py-0.5 text-[11.5px] font-semibold ${
-                    ggufRuntimeStatus?.runtimeFound
-                      ? 'bg-[var(--lc-success)]/12 text-[var(--lc-success)]'
-                      : 'bg-[var(--lc-warn)]/12 text-[var(--lc-warn)]'
-                  }`}
-                >
-                  {ggufRuntimeStatus?.runtimeFound
-                    ? `Runtime: ${ggufRuntimeStatus.selectedRuntime?.backendVariant ?? 'Native'}${
-                        ggufRuntimeStatus.status === 'ready' && ggufRuntimeStatus.port
-                          ? ` · :${ggufRuntimeStatus.port}`
-                          : ''
-                      }`
-                    : 'Runtime not found — configure in Settings'}
-                </span>
-              </div>
+          {/* Tab 1: Native GGUF Library */}
+          {showNativeGgufSection && effectiveTab === 'gguf' && (
+            <section data-testid="lowcon-gguf-folder-panel" className="pt-5">
+              {/* Folder & Runtime Bar */}
+              <div className="rounded-[10px] border border-[var(--lc-line)] bg-[var(--lc-panel)]/40 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-[14px] font-semibold tracking-tight text-[var(--lc-ink)]">
+                      Native GGUF Folder
+                    </h2>
+                    <p className="mt-0.5 text-[12px] text-[var(--lc-mute)]">
+                      Scan local <code className="font-mono text-[11.5px]">.gguf</code> models and{' '}
+                      <code className="font-mono text-[11.5px]">mmproj</code> vision files for native{' '}
+                      <code className="font-mono text-[11.5px]">llama-server</code> inference.
+                    </p>
+                  </div>
 
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  data-testid="gguf-models-dir-input"
-                  value={effectiveModelsDir}
-                  onChange={(e) => setEffectiveModelsDir(e.target.value)}
-                  placeholder="C:\Users\<name>\.lmstudio\models or /path/to/models"
-                  aria-label="GGUF Models Folder"
-                  className={`${INPUT_CLASS} min-w-[240px] flex-1 font-mono`}
-                />
-                {hasDesktopPicker && (
+                  <span
+                    data-testid="gguf-runtime-badge"
+                    className={`inline-flex items-center gap-1.5 text-[12px] font-medium ${
+                      ggufRuntimeStatus?.runtimeFound
+                        ? 'text-[var(--lc-success)]'
+                        : 'text-[var(--lc-warn)]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        ggufRuntimeStatus?.runtimeFound
+                          ? 'bg-[var(--lc-success)]'
+                          : 'bg-[var(--lc-warn)]'
+                      }`}
+                    />
+                    {ggufRuntimeStatus?.runtimeFound
+                      ? `Runtime: ${ggufRuntimeStatus.selectedRuntime?.backendVariant ?? 'Native'}${
+                          ggufRuntimeStatus.status === 'ready' && ggufRuntimeStatus.port
+                            ? ` · :${ggufRuntimeStatus.port}`
+                            : ''
+                        }`
+                      : 'Runtime not found — configure in Settings'}
+                  </span>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    data-testid="gguf-models-dir-input"
+                    value={effectiveModelsDir}
+                    onChange={(e) => setEffectiveModelsDir(e.target.value)}
+                    placeholder="C:\Users\<name>\.lmstudio\models or /path/to/models"
+                    aria-label="GGUF Models Folder"
+                    className={`${INPUT_CLASS} min-w-[240px] flex-1 font-mono`}
+                  />
+                  {hasDesktopPicker && (
+                    <button
+                      type="button"
+                      data-testid="gguf-pick-folder-btn"
+                      onClick={() => void handlePickGgufFolder()}
+                      className={SECONDARY_BTN_CLASS}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>Browse...</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    data-testid="gguf-pick-folder-btn"
-                    onClick={() => void handlePickGgufFolder()}
-                    className={SECONDARY_BTN_CLASS}
+                    data-testid="gguf-scan-folder-btn"
+                    disabled={isScanningGguf || !effectiveModelsDir.trim()}
+                    onClick={() => void onScanLocalGgufFolder?.(effectiveModelsDir)}
+                    className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--lc-accent)] px-3.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:opacity-50"
                   >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    <span>Browse...</span>
+                    <RefreshCw className={`h-3.5 w-3.5 ${isScanningGguf ? 'animate-spin' : ''}`} />
+                    <span>{isScanningGguf ? 'Scanning...' : 'Scan'}</span>
                   </button>
+                </div>
+
+                {ggufScanNotice && (
+                  <div
+                    role={ggufScanNotice.kind === 'err' ? 'alert' : 'status'}
+                    className={`mt-2.5 text-[12px] ${
+                      ggufScanNotice.kind === 'ok'
+                        ? 'text-[var(--lc-success)]'
+                        : 'text-[var(--lc-danger)]'
+                    }`}
+                  >
+                    {ggufScanNotice.text}
+                  </div>
                 )}
-                <button
-                  type="button"
-                  data-testid="gguf-scan-folder-btn"
-                  disabled={isScanningGguf || !effectiveModelsDir.trim()}
-                  onClick={() => void onScanLocalGgufFolder?.(effectiveModelsDir)}
-                  className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--lc-accent)] px-3 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isScanningGguf ? 'animate-spin' : ''}`} />
-                  <span>{isScanningGguf ? 'Scanning...' : 'Scan'}</span>
-                </button>
               </div>
 
-              {ggufScanNotice && (
+              {/* Discovered Models Toolbar & List */}
+              {discoveredGgufModels.length > 0 ? (
+                <div className="mt-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+                    <div className="relative min-w-[200px] flex-1 max-w-[360px]">
+                      <Search
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lc-mute)]"
+                      />
+                      <input
+                        type="text"
+                        data-testid="gguf-search-input"
+                        value={ggufSearchQuery}
+                        onChange={(e) => setGgufSearchQuery(e.target.value)}
+                        placeholder="Filter models by name, quant, or path..."
+                        aria-label="Filter discovered GGUF models"
+                        className={`${INPUT_CLASS} w-full pr-7 pl-8`}
+                      />
+                      {ggufSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setGgufSearchQuery('')}
+                          aria-label="Clear search"
+                          className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] p-0.5 text-[12px]">
+                      {(
+                        [
+                          { id: 'all', label: 'All', count: discoveredGgufModels.length },
+                          { id: 'vision', label: 'Vision', count: visionCount },
+                          { id: 'pinned', label: 'Pinned', count: pinnedGgufCount },
+                        ] as Array<{ id: GgufLibraryFilter; label: string; count: number }>
+                      ).map((tab) => {
+                        const selected = ggufFilter === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            data-testid={`gguf-filter-${tab.id}`}
+                            onClick={() => setGgufFilter(tab.id)}
+                            className={`inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 font-medium transition-colors ${
+                              selected
+                                ? 'bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink)]'
+                                : 'text-[var(--lc-surf-mute)] hover:text-[var(--lc-surf-ink)]'
+                            }`}
+                          >
+                            <span>{tab.label}</span>
+                            <span className="text-[11px] opacity-70 tabular-nums">{tab.count}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {filteredGgufModels.length > 0 ? (
+                    <div className="divide-y divide-[var(--lc-line)]/75 border-t border-[var(--lc-line)]">
+                      {filteredGgufModels.map((model) => {
+                        const canonicalKey = getCanonicalModelKey(model);
+                        const displayName = resolveProfileDisplayName(model, modelDisplayAliases);
+                        const defaultDisplayName = getDefaultModelDisplayName(canonicalKey, model);
+                        const hasCustomAlias = hasCustomProfileAlias(model, modelDisplayAliases);
+                        const { activeOrigin, autoOrigin, hasCustomIcon } =
+                          resolveProfileIconOrigin(model, modelIconOverrides);
+                        const isPinned = pinnedSet.has(canonicalKey) || pinnedSet.has(model.id);
+                        const isLoadedInWorker = loadedModelId === model.id;
+                        const isSelectedActive = activeModelId === model.id;
+                        const isExpanded = Boolean(expandedGgufIds[model.id]);
+                        const effectiveLimit = Math.min(
+                          model.contextOverride ?? model.contextLimit,
+                          globalContextOverride,
+                        );
+
+                        const metadataParts: string[] = [];
+                        if (model.quantization && model.quantization !== 'Unknown') {
+                          metadataParts.push(model.quantization);
+                        }
+                        metadataParts.push(`${formatNumber(effectiveLimit)} ctx`);
+                        if (model.fileSizeBytes > 0) {
+                          metadataParts.push(formatBytes(model.fileSizeBytes));
+                        }
+
+                        return (
+                          <div
+                            key={model.id}
+                            data-testid={`model-card-${model.id}`}
+                            className="py-3.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex min-w-0 flex-1 items-center gap-3">
+                                <ModelIconPicker
+                                  activeOrigin={activeOrigin}
+                                  autoOrigin={autoOrigin}
+                                  hasCustomIcon={hasCustomIcon}
+                                  onSelect={(nextOrigin) =>
+                                    handleIdentityUpdate(model, { iconOrigin: nextOrigin })
+                                  }
+                                  variant="compact"
+                                  ariaLabel={`Change symbol for ${displayName}`}
+                                  triggerTestId={`gguf-row-icon-${model.id}`}
+                                  menuTestId={`gguf-row-icon-menu-${model.id}`}
+                                  optionTestIdPrefix={`gguf-row-icon-option-${model.id}`}
+                                />
+
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <span
+                                      data-testid={`gguf-display-name-${model.id}`}
+                                      className="truncate text-[14px] font-semibold text-[var(--lc-ink)]"
+                                    >
+                                      {displayName}
+                                    </span>
+
+                                    {isLoadedInWorker && (
+                                      <span
+                                        data-testid="worker-loaded-badge"
+                                        className="text-[11.5px] font-semibold text-[var(--lc-success)]"
+                                      >
+                                        · Loaded
+                                      </span>
+                                    )}
+                                    {isSelectedActive && !isLoadedInWorker && (
+                                      <span className="text-[11.5px] font-medium text-[var(--lc-accent)]">
+                                        · Active
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--lc-mute)] tabular-nums">
+                                    <span>{metadataParts.join(' · ')}</span>
+                                    {model.mmprojPath && (
+                                      <span
+                                        data-testid="mmproj-paired-badge"
+                                        title={`Vision projector: ${model.mmprojPath}`}
+                                        className="inline-flex items-center gap-1 font-medium text-[var(--lc-accent)]"
+                                      >
+                                        <span className="text-[var(--lc-mute)]">·</span>
+                                        <Eye className="h-3 w-3" />
+                                        <span>Vision</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {onTogglePinModel && (
+                                  <button
+                                    type="button"
+                                    data-testid={`gguf-pin-btn-${model.id}`}
+                                    onClick={() => onTogglePinModel(canonicalKey)}
+                                    aria-pressed={isPinned}
+                                    aria-label={isPinned ? `Unpin ${displayName}` : `Pin ${displayName}`}
+                                    title={isPinned ? 'Unpin model' : 'Pin model to top'}
+                                    className={`inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors ${
+                                      isPinned
+                                        ? 'bg-[var(--lc-accent)]/12 text-[var(--lc-accent)]'
+                                        : 'text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]'
+                                    }`}
+                                  >
+                                    <Pin className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+
+                                {!isSelectedActive && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectActiveModel(model.id)}
+                                    className={COMPACT_BTN_CLASS}
+                                  >
+                                    Set Active
+                                  </button>
+                                )}
+
+                                {isLoadedInWorker ? (
+                                  <button
+                                    type="button"
+                                    onClick={onUnloadModel}
+                                    aria-label={`Unload ${displayName}`}
+                                    className={COMPACT_BTN_CLASS}
+                                  >
+                                    Unload
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onSelectActiveModel(model.id);
+                                      onLoadModel(model.id);
+                                    }}
+                                    aria-label={`Load ${displayName}`}
+                                    className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[6px] bg-[var(--lc-accent)] px-2.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
+                                  >
+                                    Load
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  data-testid={`gguf-customize-btn-${model.id}`}
+                                  onClick={() => toggleGgufExpanded(model.id)}
+                                  aria-label={`Customize ${displayName}`}
+                                  aria-expanded={isExpanded}
+                                  title="Edit name, symbol, context, template, or vision projector"
+                                  className={`${COMPACT_BTN_CLASS} ${
+                                    isExpanded
+                                      ? 'border-[var(--lc-accent)]/50 text-[var(--lc-ink)]'
+                                      : ''
+                                  }`}
+                                >
+                                  <SlidersHorizontal className="h-3 w-3" />
+                                  <span>Customize</span>
+                                  {isExpanded ? (
+                                    <ChevronDown className="h-3 w-3" />
+                                  ) : (
+                                    <ChevronRight className="h-3 w-3" />
+                                  )}
+                                </button>
+
+                                {models.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onRemoveModel(model.id)}
+                                    aria-label={`Remove ${displayName}`}
+                                    title="Remove from list"
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {isExpanded && (
+                              <GgufCustomizeDrawer
+                                model={model}
+                                canonicalKey={canonicalKey}
+                                displayName={displayName}
+                                defaultDisplayName={defaultDisplayName}
+                                hasCustomAlias={hasCustomAlias}
+                                activeOrigin={activeOrigin}
+                                autoOrigin={autoOrigin}
+                                hasCustomIcon={hasCustomIcon}
+                                availableMmprojFiles={availableMmprojFiles}
+                                onUpdateIdentity={(patch) => handleIdentityUpdate(model, patch)}
+                                onUpdateModel={onUpdateModel}
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="border-t border-[var(--lc-line)] py-10 text-center">
+                      <p className="text-[13px] font-medium text-[var(--lc-ink2)]">
+                        No matching GGUF models
+                      </p>
+                      <p className="mt-1 text-[12px] text-[var(--lc-mute)]">
+                        Try clearing your search query or switching the filter tab.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGgufSearchQuery('');
+                          setGgufFilter('all');
+                        }}
+                        className={`${COMPACT_BTN_CLASS} mt-3`}
+                      >
+                        Clear filters
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
                 <div
-                  role={ggufScanNotice.kind === 'err' ? 'alert' : 'status'}
-                  className={`mt-2.5 text-[12px] ${
-                    ggufScanNotice.kind === 'ok'
-                      ? 'text-[var(--lc-success)]'
-                      : 'text-[var(--lc-danger)]'
-                  }`}
+                  data-testid="gguf-empty-state"
+                  className="mt-5 rounded-[10px] border border-dashed border-[var(--lc-line)] px-6 py-10 text-center"
                 >
-                  {ggufScanNotice.text}
+                  <FolderOpen className="mx-auto h-6 w-6 text-[var(--lc-mute)]" />
+                  <p className="mt-2.5 text-[13.5px] font-semibold text-[var(--lc-ink)]">
+                    No local GGUF models scanned yet
+                  </p>
+                  <p className="mx-auto mt-1 max-w-[460px] text-[12.5px] leading-relaxed text-[var(--lc-mute)]">
+                    Point to a folder containing <code className="font-mono text-[11.5px]">.gguf</code>{' '}
+                    files above and click <strong className="font-medium text-[var(--lc-ink2)]">Scan</strong>.
+                    Discovered models automatically pair with <code className="font-mono text-[11.5px]">mmproj</code>{' '}
+                    vision files and sync custom names &amp; symbols with Settings.
+                  </p>
                 </div>
               )}
+            </section>
+          )}
 
-              {/* Discovered GGUF Rows */}
-              {discoveredGgufModels.length > 0 && (
-                <div className="mt-4 divide-y divide-[var(--lc-line)]/70 border-t border-[var(--lc-line)]/70">
-                  {discoveredGgufModels.map((model) => {
-                    const isLoadedInWorker = loadedModelId === model.id;
-                    const isSelectedActive = activeModelId === model.id;
-                    const isExpanded = Boolean(expandedGgufIds[model.id]);
-                    const effectiveLimit = Math.min(
-                      model.contextOverride ?? model.contextLimit,
-                      globalContextOverride,
-                    );
-
-                    return (
-                      <div
-                        key={model.id}
-                        data-testid={`model-card-${model.id}`}
-                        className="py-2.5"
+          {/* Tab 2: Local Servers */}
+          {effectiveTab === 'servers' && (
+            <section data-testid="local-servers-panel" className="pt-5">
+              {/* Add Local Server Form */}
+              {showAddForm && (
+                <form
+                  onSubmit={handleCreateCustomProfile}
+                  className="mb-5 space-y-3 rounded-[10px] border border-[var(--lc-line)] bg-[var(--lc-panel)]/40 p-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-[14px] font-semibold text-[var(--lc-ink)]">
+                      Add Local Server
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddForm(false)}
+                      aria-label="Close add server form"
+                      className="text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="new-model-name"
+                        className="block text-[12px] font-medium text-[var(--lc-ink2)]"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                        Server Name
+                      </label>
+                      <input
+                        id="new-model-name"
+                        type="text"
+                        required
+                        value={newName}
+                        onChange={(e) => setNewName(e.target.value)}
+                        placeholder="e.g. Local LM Studio"
+                        className={`${INPUT_CLASS} mt-1 w-full`}
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="new-model-backend"
+                        className="block text-[12px] font-medium text-[var(--lc-ink2)]"
+                      >
+                        Backend Type
+                      </label>
+                      <select
+                        id="new-model-backend"
+                        value={newBackend}
+                        onChange={(e) => {
+                          const nextBackend = e.target.value as BackendType;
+                          setNewBackend(nextBackend);
+                          setNewEndpoint(getLocalProviderMeta(nextBackend).defaultEndpoint);
+                        }}
+                        className={`${INPUT_CLASS} mt-1 w-full`}
+                      >
+                        {LOCAL_PROVIDER_PRESETS.map((provider) => (
+                          <option key={provider.id} value={provider.id}>
+                            {provider.name} ({provider.defaultEndpoint})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="new-model-endpoint"
+                        className="block text-[12px] font-medium text-[var(--lc-ink2)]"
+                      >
+                        Loopback Endpoint
+                      </label>
+                      <input
+                        id="new-model-endpoint"
+                        type="text"
+                        value={newEndpoint}
+                        onChange={(e) => {
+                          setNewEndpoint(e.target.value);
+                          if (endpointError) setEndpointError(null);
+                        }}
+                        className={`${INPUT_CLASS} mt-1 w-full font-mono`}
+                      />
+                      {endpointError && (
+                        <p
+                          role="alert"
+                          className="mt-1 text-[11.5px] font-medium text-[var(--lc-danger)]"
+                        >
+                          {endpointError}
+                        </p>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label
+                          htmlFor="new-model-ctx"
+                          className="block text-[12px] font-medium text-[var(--lc-ink2)]"
+                        >
+                          Context Limit
+                        </label>
+                        <input
+                          id="new-model-ctx"
+                          type="number"
+                          min={256}
+                          max={131072}
+                          step={256}
+                          value={newContextLimit}
+                          onChange={(e) => setNewContextLimit(Number(e.target.value))}
+                          className={`${INPUT_CLASS} mt-1 w-full tabular-nums`}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="new-model-template"
+                          className="block text-[12px] font-medium text-[var(--lc-ink2)]"
+                        >
+                          Template
+                        </label>
+                        <select
+                          id="new-model-template"
+                          value={newTemplate}
+                          onChange={(e) => setNewTemplate(e.target.value as ChatTemplateType)}
+                          className={`${INPUT_CLASS} mt-1 w-full`}
+                        >
+                          {CHAT_TEMPLATES.map((tpl) => (
+                            <option key={tpl} value={tpl}>
+                              {tpl}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddForm(false)}
+                      className={SECONDARY_BTN_CLASS}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="h-[34px] shrink-0 whitespace-nowrap rounded-[8px] bg-[var(--lc-accent)] px-3.5 text-[12.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+                    >
+                      Save Server
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="mb-3">
+                <h2 className="text-[14.5px] font-semibold tracking-tight text-[var(--lc-ink)]">
+                  Configured Servers
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[var(--lc-mute)]">
+                  Local loopback endpoints (LM Studio, Ollama, llama.cpp, KoboldCpp, Jan), context
+                  caps, and chat template framing.
+                </p>
+              </div>
+
+              <div className="divide-y divide-[var(--lc-line)] border-t border-[var(--lc-line)]">
+                {configuredServerModels.map((model) => {
+                  const isLoadedInWorker = loadedModelId === model.id;
+                  const isSelectedActive = activeModelId === model.id;
+                  const effectiveLimit = Math.min(
+                    model.contextOverride ?? model.contextLimit,
+                    globalContextOverride,
+                  );
+                  const providerMeta = getLocalProviderMeta(model.backendType);
+                  const { activeOrigin } = resolveProfileIconOrigin(model, modelIconOverrides);
+
+                  return (
+                    <div key={model.id} data-testid={`model-card-${model.id}`} className="py-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink)]">
+                            <ModelOriginIcon origin={activeOrigin} size={16} />
+                          </div>
+
                           <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               {renamingId === model.id ? (
                                 renderInlineRenameForm(model)
                               ) : (
                                 <>
-                                  <span className="truncate text-[13.5px] font-semibold text-[var(--lc-ink)]">
+                                  <h3 className="text-[14px] font-semibold text-[var(--lc-ink)]">
                                     {model.name}
-                                  </span>
+                                  </h3>
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -751,7 +1438,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                                       setRenameDraft(model.name);
                                     }}
                                     aria-label={`Rename ${model.name}`}
-                                    title="Rename model"
+                                    title="Rename server"
                                     className="rounded p-0.5 text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
                                   >
                                     <Edit3 className="h-3 w-3" />
@@ -759,254 +1446,103 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                                 </>
                               )}
 
-                              {model.quantization && model.quantization !== 'Unknown' && (
-                                <span className="rounded bg-[var(--lc-surface)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--lc-mute)]">
-                                  {model.quantization}
+                              {isLoadedInWorker && (
+                                <span
+                                  data-testid="worker-loaded-badge"
+                                  className="text-[11.5px] font-semibold text-[var(--lc-success)]"
+                                >
+                                  · Loaded
                                 </span>
                               )}
+                              {isSelectedActive && !isLoadedInWorker && (
+                                <span className="text-[11.5px] font-medium text-[var(--lc-accent)]">
+                                  · Active
+                                </span>
+                              )}
+                            </div>
 
-                              <span className="text-[11.5px] text-[var(--lc-mute)] tabular-nums">
-                                {formatNumber(effectiveLimit)} ctx · {formatBytes(model.fileSizeBytes)}
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--lc-mute)] tabular-nums">
+                              <span>{providerMeta.name}</span>
+                              <span>·</span>
+                              <span className="font-mono text-[11.5px]">
+                                {model.localFilePath || model.filePath}
                               </span>
-
+                              <span>·</span>
+                              <span>{formatNumber(effectiveLimit)} ctx</span>
+                              {model.quantization && model.quantization !== 'Server-managed' && (
+                                <>
+                                  <span>·</span>
+                                  <span>{model.quantization}</span>
+                                </>
+                              )}
                               {model.mmprojPath && (
                                 <span
                                   data-testid="mmproj-paired-badge"
                                   title={`Vision projector: ${model.mmprojPath}`}
-                                  className="inline-flex items-center gap-1 rounded bg-[var(--lc-accent)]/12 px-1.5 py-0.5 text-[11px] font-medium text-[var(--lc-accent)]"
+                                  className="inline-flex items-center gap-1 font-medium text-[var(--lc-accent)]"
                                 >
+                                  <span className="text-[var(--lc-mute)]">·</span>
                                   <Eye className="h-3 w-3" />
-                                  <span>mmproj</span>
-                                </span>
-                              )}
-
-                              {isLoadedInWorker && (
-                                <span
-                                  data-testid="worker-loaded-badge"
-                                  className="rounded bg-[var(--lc-success)]/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--lc-success)] uppercase"
-                                >
-                                  Loaded
-                                </span>
-                              )}
-                              {isSelectedActive && !isLoadedInWorker && (
-                                <span className="rounded bg-[var(--lc-surface)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--lc-ink2)] uppercase">
-                                  Active
+                                  <span>Vision</span>
                                 </span>
                               )}
                             </div>
                           </div>
+                        </div>
 
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {!isSelectedActive && (
-                              <button
-                                type="button"
-                                onClick={() => onSelectActiveModel(model.id)}
-                                className={COMPACT_BTN_CLASS}
-                              >
-                                <span>Set Active</span>
-                              </button>
-                            )}
-                            {isLoadedInWorker ? (
-                              <button
-                                type="button"
-                                onClick={onUnloadModel}
-                                aria-label={`Unload ${model.name}`}
-                                className={COMPACT_BTN_CLASS}
-                              >
-                                Unload
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onSelectActiveModel(model.id);
-                                  onLoadModel(model.id);
-                                }}
-                                aria-label={`Load ${model.name}`}
-                                className="inline-flex h-7 items-center rounded-[6px] bg-[var(--lc-accent)] px-2.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-                              >
-                                Load
-                              </button>
-                            )}
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {!isSelectedActive && (
                             <button
                               type="button"
-                              onClick={() => toggleGgufExpanded(model.id)}
-                              aria-label={`Configure ${model.name}`}
-                              aria-expanded={isExpanded}
-                              title="Configure context, template, or mmproj"
+                              onClick={() => onSelectActiveModel(model.id)}
                               className={COMPACT_BTN_CLASS}
                             >
-                              {isExpanded ? (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5" />
-                              )}
+                              Set Active
                             </button>
-                            {models.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => onRemoveModel(model.id)}
-                                aria-label={`Remove ${model.name}`}
-                                title="Remove"
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)]"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </div>
+                          )}
+                          {isLoadedInWorker ? (
+                            <button
+                              type="button"
+                              onClick={onUnloadModel}
+                              aria-label={`Unload ${model.name}`}
+                              className={COMPACT_BTN_CLASS}
+                            >
+                              Unload
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectActiveModel(model.id);
+                                onLoadModel(model.id);
+                              }}
+                              aria-label={`Load ${model.name}`}
+                              className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[6px] bg-[var(--lc-accent)] px-2.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+                            >
+                              Load
+                            </button>
+                          )}
+                          {models.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveModel(model.id)}
+                              aria-label={`Remove ${model.name}`}
+                              title="Remove server"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
-
-                        {isExpanded && renderInlineControls(model)}
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+
+                      {renderServerInlineControls(model)}
+                    </div>
+                  );
+                })}
+              </div>
             </section>
           )}
-
-          {/* Section 2: Configured Servers */}
-          <section className="pt-6">
-            <div className="mb-2">
-              <h2 className="text-[14.5px] font-semibold tracking-tight text-[var(--lc-ink)]">
-                Configured Servers
-              </h2>
-              <p className="mt-0.5 text-[12.5px] text-[var(--lc-mute)]">
-                Local loopback endpoints, context caps, and chat template framing.
-              </p>
-            </div>
-
-            <div className="divide-y divide-[var(--lc-line)] border-t border-[var(--lc-line)]">
-              {configuredServerModels.map((model) => {
-                const isLoadedInWorker = loadedModelId === model.id;
-                const isSelectedActive = activeModelId === model.id;
-                const effectiveLimit = Math.min(
-                  model.contextOverride ?? model.contextLimit,
-                  globalContextOverride,
-                );
-                const providerMeta = getLocalProviderMeta(model.backendType);
-
-                return (
-                  <div
-                    key={model.id}
-                    data-testid={`model-card-${model.id}`}
-                    className="py-4"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {renamingId === model.id ? (
-                            renderInlineRenameForm(model)
-                          ) : (
-                            <>
-                              <h3 className="text-[14px] font-semibold text-[var(--lc-ink)]">
-                                {model.name}
-                              </h3>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRenamingId(model.id);
-                                  setRenameDraft(model.name);
-                                }}
-                                aria-label={`Rename ${model.name}`}
-                                title="Rename server"
-                                className="rounded p-0.5 text-[var(--lc-mute)] hover:text-[var(--lc-ink)]"
-                              >
-                                <Edit3 className="h-3 w-3" />
-                              </button>
-                            </>
-                          )}
-
-                          {isLoadedInWorker && (
-                            <span
-                              data-testid="worker-loaded-badge"
-                              className="inline-flex items-center gap-1 rounded bg-[var(--lc-success)]/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--lc-success)] uppercase"
-                            >
-                              <Check className="h-3 w-3" />
-                              <span>Loaded</span>
-                            </span>
-                          )}
-                          {isSelectedActive && !isLoadedInWorker && (
-                            <span className="rounded bg-[var(--lc-surface)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--lc-ink2)] uppercase">
-                              Active
-                            </span>
-                          )}
-                          {model.mmprojPath && (
-                            <span
-                              data-testid="mmproj-paired-badge"
-                              title={`Vision projector: ${model.mmprojPath}`}
-                              className="inline-flex items-center gap-1 rounded bg-[var(--lc-accent)]/12 px-1.5 py-0.5 text-[11px] font-medium text-[var(--lc-accent)]"
-                            >
-                              <Eye className="h-3 w-3" />
-                              <span>mmproj</span>
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-[var(--lc-mute)]">
-                          <span>{providerMeta.name}</span>
-                          <span className="font-mono text-[11.5px]">
-                            {model.localFilePath || model.filePath}
-                          </span>
-                          <span>{formatNumber(effectiveLimit)} ctx</span>
-                          {model.quantization && model.quantization !== 'Server-managed' && (
-                            <span>{model.quantization}</span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {!isSelectedActive && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectActiveModel(model.id)}
-                            className={COMPACT_BTN_CLASS}
-                          >
-                            Set Active
-                          </button>
-                        )}
-                        {isLoadedInWorker ? (
-                          <button
-                            type="button"
-                            onClick={onUnloadModel}
-                            aria-label={`Unload ${model.name}`}
-                            className={COMPACT_BTN_CLASS}
-                          >
-                            Unload
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectActiveModel(model.id);
-                              onLoadModel(model.id);
-                            }}
-                            aria-label={`Load ${model.name}`}
-                            className="inline-flex h-7 items-center rounded-[6px] bg-[var(--lc-accent)] px-2.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-                          >
-                            Load
-                          </button>
-                        )}
-                        {models.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => onRemoveModel(model.id)}
-                            aria-label={`Remove ${model.name}`}
-                            title="Remove server"
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {renderInlineControls(model)}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
         </div>
       </div>
     </div>

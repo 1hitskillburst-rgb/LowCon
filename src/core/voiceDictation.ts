@@ -2,7 +2,7 @@ export const VOICE_TARGET_SAMPLE_RATE = 16000;
 export const VOICE_WAVEFORM_BAR_COUNT = 16;
 
 export const UNSUPPORTED_VOICE_DICTATION_MESSAGE =
-  'Offline voice dictation requires microphone access (navigator.mediaDevices.getUserMedia) and Web Audio API support.';
+  'Voice dictation requires microphone access (navigator.mediaDevices.getUserMedia) and Web Audio API or browser SpeechRecognition support.';
 
 /**
  * Matches a single standalone spoken filler/hesitation token along with any
@@ -115,10 +115,121 @@ export function mergeVoiceTranscript(existingText: string, dictatedText: string)
 }
 
 /**
- * Checks whether local microphone capture + Web Audio API are available without
- * relying on cloud SpeechRecognition services.
+ * Composes live in-progress composer text from the pre-dictation base text,
+ * finalized speech segments, and live interim words currently being spoken.
+ */
+export function composeLiveVoiceText(
+  baseText: string,
+  finalizedSpeech: string,
+  interimSpeech: string,
+): string {
+  const finalPart = finalizedSpeech.trim();
+  const interimPart = interimSpeech.trim();
+  const spoken = [finalPart, interimPart].filter(Boolean).join(' ');
+  if (!spoken) return baseText;
+  if (!baseText || !baseText.trim()) return spoken;
+  if (/\s$/.test(baseText)) {
+    return `${baseText}${spoken}`;
+  }
+  return `${baseText} ${spoken}`;
+}
+
+export interface BrowserSpeechRecognitionAlternative {
+  transcript: string;
+  confidence?: number;
+}
+
+export interface BrowserSpeechRecognitionResult {
+  isFinal: boolean;
+  length: number;
+  [index: number]: BrowserSpeechRecognitionAlternative;
+}
+
+export interface BrowserSpeechRecognitionEvent {
+  resultIndex?: number;
+  results: ArrayLike<BrowserSpeechRecognitionResult>;
+}
+
+export interface BrowserSpeechRecognitionErrorEvent {
+  error?: string;
+  message?: string;
+}
+
+export interface BrowserSpeechRecognitionInstance {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  maxAlternatives?: number;
+  onstart: (() => void) | null;
+  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: ((event: BrowserSpeechRecognitionErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+export type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognitionInstance;
+
+export function getSpeechRecognitionConstructor(
+  win?: unknown,
+): BrowserSpeechRecognitionConstructor | null {
+  const target =
+    win !== undefined ? win : typeof window !== 'undefined' ? window : undefined;
+  if (!target || typeof target !== 'object') return null;
+
+  const record = target as {
+    SpeechRecognition?: unknown;
+    webkitSpeechRecognition?: unknown;
+  };
+  if (typeof record.SpeechRecognition === 'function') {
+    return record.SpeechRecognition as BrowserSpeechRecognitionConstructor;
+  }
+  if (typeof record.webkitSpeechRecognition === 'function') {
+    return record.webkitSpeechRecognition as BrowserSpeechRecognitionConstructor;
+  }
+  return null;
+}
+
+/**
+ * Checks whether local microphone capture + Web Audio API or browser SpeechRecognition
+ * is available for live voice dictation.
  */
 export function isVoiceDictationSupported(win?: unknown): boolean {
+  const target =
+    win !== undefined ? win : typeof window !== 'undefined' ? window : undefined;
+  if (!target || typeof target !== 'object') return false;
+
+  if (getSpeechRecognitionConstructor(target)) {
+    return true;
+  }
+
+  const record = target as {
+    navigator?: {
+      mediaDevices?: {
+        getUserMedia?: unknown;
+      };
+    };
+    AudioContext?: unknown;
+    webkitAudioContext?: unknown;
+  };
+  const nav =
+    record.navigator !== undefined
+      ? record.navigator
+      : win === undefined && typeof navigator !== 'undefined'
+        ? navigator
+        : undefined;
+  const hasGetUserMedia = typeof nav?.mediaDevices?.getUserMedia === 'function';
+  const hasAudioCtx =
+    typeof record.AudioContext === 'function' || typeof record.webkitAudioContext === 'function';
+  return hasGetUserMedia && hasAudioCtx;
+}
+
+/**
+ * Checks whether local Web Audio PCM capture is available (used for live audio
+ * waveform visualization and offline Whisper / Windows Speech fallback).
+ */
+export function isLocalAudioCaptureSupported(win?: unknown): boolean {
   const target =
     win !== undefined ? win : typeof window !== 'undefined' ? window : undefined;
   if (!target || typeof target !== 'object') return false;
@@ -159,6 +270,46 @@ export function mergeFloat32Chunks(chunks: readonly Float32Array[]): Float32Arra
     offset += chunk.length;
   }
   return merged;
+}
+
+/**
+ * Gently peak-normalizes quiet microphone recordings toward 0.75 peak amplitude
+ * (capped at 12x gain) while leaving pure silence / quiet room noise untouched.
+ * Improves recognition accuracy on quiet headset/laptop mics for Whisper and Windows Speech.
+ */
+export function normalizePcmForSpeech(
+  samples: Float32Array,
+  options?: { noiseFloor?: number; targetPeak?: number; maxGain?: number },
+): Float32Array {
+  const result = new Float32Array(samples.length);
+  if (samples.length === 0) return result;
+
+  const noiseFloor = options?.noiseFloor ?? 0.004;
+  const targetPeak = options?.targetPeak ?? 0.75;
+  const maxGain = options?.maxGain ?? 12;
+
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const val = samples[i];
+    if (!Number.isFinite(val)) continue;
+    const abs = Math.abs(val);
+    if (abs > peak) peak = abs;
+  }
+
+  if (peak <= noiseFloor || peak >= targetPeak) {
+    for (let i = 0; i < samples.length; i++) {
+      const val = samples[i];
+      result[i] = Number.isFinite(val) ? Math.max(-1, Math.min(1, val)) : 0;
+    }
+    return result;
+  }
+
+  const gain = Math.min(maxGain, targetPeak / peak);
+  for (let i = 0; i < samples.length; i++) {
+    const val = samples[i];
+    result[i] = Number.isFinite(val) ? Math.max(-1, Math.min(1, val * gain)) : 0;
+  }
+  return result;
 }
 
 /**
@@ -267,7 +418,7 @@ export function encodeWavPcm16(
 }
 
 /**
- * Downsamples recorded mono PCM chunks and encodes them directly as a 16 kHz 16-bit PCM WAV.
+ * Downsamples, speech-normalizes, and encodes recorded mono PCM chunks as a 16 kHz 16-bit PCM WAV.
  */
 export function encodeWavFromChunks(
   chunks: readonly Float32Array[],
@@ -276,7 +427,8 @@ export function encodeWavFromChunks(
 ): Uint8Array {
   const merged = mergeFloat32Chunks(chunks);
   const resampled = downsampleMonoPcm(merged, inputSampleRate, targetSampleRate);
-  return encodeWavPcm16(resampled, targetSampleRate);
+  const normalized = normalizePcmForSpeech(resampled);
+  return encodeWavPcm16(normalized, targetSampleRate);
 }
 
 /**
@@ -356,7 +508,7 @@ export function getAudioLevelBars(
 }
 
 /**
- * Maps microphone/offline transcription error names or codes into clear user-facing messages.
+ * Maps microphone/transcription error names or codes into clear user-facing messages.
  * Returns empty string for benign user-cancelled stops.
  */
 export function formatVoiceDictationError(errorOrCode?: unknown): string {
@@ -394,19 +546,27 @@ export function formatVoiceDictationError(errorOrCode?: unknown): string {
       if (rawMessage.trim()) {
         return rawMessage.trim();
       }
-      return 'Offline voice dictation could not start. Check your microphone permissions and audio device.';
+      return 'Voice dictation could not start. Check your microphone permissions and audio device.';
   }
 }
 
 export interface OfflineVoiceRecorder {
   stop: () => Promise<{ wav: Uint8Array; durationMs: number; sampleRate: number }>;
   cancel: () => Promise<void>;
+  snapshotWav: () => {
+    wav: Uint8Array;
+    hasNewSpeech: boolean;
+    hasAnyAudio: boolean;
+    durationMs: number;
+    sampleRate: number;
+  };
 }
 
 /**
  * Starts pure offline microphone capture using `navigator.mediaDevices.getUserMedia`
- * and `AudioContext` (`AnalyserNode`), streaming normalized bar levels for the UI
- * and encoding a 16 kHz 16-bit mono PCM WAV on `stop()`.
+ * and `AudioContext` (`AnalyserNode`), streaming normalized bar levels for the UI,
+ * exposing incremental WAV snapshots for live preview, and encoding a 16 kHz 16-bit
+ * mono PCM WAV on `stop()`.
  */
 export async function createOfflineVoiceRecorder(options: {
   barCount?: number;
@@ -416,7 +576,7 @@ export async function createOfflineVoiceRecorder(options: {
   const barCount = options.barCount ?? VOICE_WAVEFORM_BAR_COUNT;
   const targetSampleRate = options.targetSampleRate ?? VOICE_TARGET_SAMPLE_RATE;
 
-  if (!isVoiceDictationSupported()) {
+  if (!isLocalAudioCaptureSupported()) {
     throw new Error(UNSUPPORTED_VOICE_DICTATION_MESSAGE);
   }
 
@@ -455,12 +615,24 @@ export async function createOfflineVoiceRecorder(options: {
   const chunks: Float32Array[] = [];
   const startedAt = Date.now();
   let stopped = false;
+  let hasNewSpeech = false;
+  let lastSnapshotChunkCount = 0;
 
   processor.onaudioprocess = (event: AudioProcessingEvent) => {
     if (stopped) return;
     const channelData = event.inputBuffer.getChannelData(0);
     if (channelData && channelData.length > 0) {
-      chunks.push(new Float32Array(channelData));
+      const copy = new Float32Array(channelData);
+      chunks.push(copy);
+      // Detect speech energy so live polling only sends audio when someone actually spoke
+      let sumSq = 0;
+      for (let i = 0; i < copy.length; i += 4) {
+        sumSq += copy[i] * copy[i];
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, Math.ceil(copy.length / 4)));
+      if (rms > 0.008) {
+        hasNewSpeech = true;
+      }
     }
   };
 
@@ -510,6 +682,23 @@ export async function createOfflineVoiceRecorder(options: {
   };
 
   return {
+    snapshotWav: () => {
+      const inputRate = audioCtx.sampleRate || 48000;
+      const chunkCount = chunks.length;
+      const speechDetected = hasNewSpeech && chunkCount > lastSnapshotChunkCount;
+      const wav = encodeWavFromChunks(chunks, inputRate, targetSampleRate);
+      if (speechDetected) {
+        hasNewSpeech = false;
+        lastSnapshotChunkCount = chunkCount;
+      }
+      return {
+        wav,
+        hasNewSpeech: speechDetected,
+        hasAnyAudio: chunkCount > 0,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        sampleRate: targetSampleRate,
+      };
+    },
     stop: async () => {
       const inputRate = audioCtx.sampleRate || 48000;
       await teardown();
@@ -535,17 +724,23 @@ export async function transcribeOfflineWav(
   wav: Uint8Array,
   options?: {
     language?: string;
+    partial?: boolean;
     fetchImpl?: typeof fetch;
     signal?: AbortSignal;
   },
 ): Promise<{ text: string; engine?: string }> {
   const fetchFn = options?.fetchImpl ?? fetch;
-  const langQuery = options?.language?.trim()
-    ? `?lang=${encodeURIComponent(options.language.trim())}`
-    : '';
+  const params: string[] = [];
+  if (options?.language?.trim()) {
+    params.push(`lang=${encodeURIComponent(options.language.trim())}`);
+  }
+  if (options?.partial) {
+    params.push('partial=1');
+  }
+  const query = params.length > 0 ? `?${params.join('&')}` : '';
   const bodyBuffer = wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength) as ArrayBuffer;
 
-  const response = await fetchFn(`/api/voice/transcribe${langQuery}`, {
+  const response = await fetchFn(`/api/voice/transcribe${query}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'audio/wav',
@@ -568,5 +763,449 @@ export async function transcribeOfflineWav(
   return {
     text: cleanVoiceTranscript(payload.text ?? ''),
     engine: payload.engine,
+  };
+}
+
+export type LiveVoiceEngine = 'web-speech' | 'local-live';
+
+export interface LiveVoiceTranscriptMeta {
+  finalized: string;
+  interim: string;
+  engine: LiveVoiceEngine;
+}
+
+export interface LiveVoiceSession {
+  stop: () => Promise<{ text: string; spokenText: string; engine: LiveVoiceEngine }>;
+  cancel: () => Promise<void>;
+  getEngine: () => LiveVoiceEngine;
+}
+
+export interface CreateLiveVoiceSessionOptions {
+  baseText: string;
+  language?: string;
+  barCount?: number;
+  livePollIntervalMs?: number;
+  onTranscriptChange: (fullText: string, meta: LiveVoiceTranscriptMeta) => void;
+  onLevels?: (bars: number[]) => void;
+  onStateChange?: (state: 'listening' | 'transcribing' | 'stopped') => void;
+  onError?: (message: string) => void;
+  /** Optional overrides for deterministic unit testing */
+  win?: unknown;
+  fetchImpl?: typeof fetch;
+  createRecorder?: typeof createOfflineVoiceRecorder;
+}
+
+function buildSyntheticSpeechLevels(barCount: number, seed: number): number[] {
+  const bars = new Array<number>(barCount).fill(0);
+  for (let i = 0; i < barCount; i++) {
+    const centerBias = 1 - Math.abs(i - (barCount - 1) / 2) / (barCount / 2);
+    const wave = 0.5 + 0.5 * Math.sin(seed * 0.7 + i * 0.9);
+    bars[i] = Math.min(1, Math.max(0.14, centerBias * 0.55 + wave * 0.4));
+  }
+  return bars;
+}
+
+/**
+ * Unified live voice dictation session that streams words directly into the composer
+ * as the user speaks:
+ * - Uses browser `SpeechRecognition` / `webkitSpeechRecognition` (`interimResults: true`)
+ *   for instant word-by-word live typing when available.
+ * - Automatically and seamlessly falls back to local offline incremental WAV snapshots
+ *   against `/api/voice/transcribe` (Whisper / Windows Speech) if Web Speech is unavailable
+ *   or blocked (e.g., Electron's offline loopback-only desktop environment).
+ */
+export async function createLiveVoiceSession(
+  options: CreateLiveVoiceSessionOptions,
+): Promise<LiveVoiceSession> {
+  const targetWin =
+    options.win !== undefined ? options.win : typeof window !== 'undefined' ? window : undefined;
+  const barCount = options.barCount ?? VOICE_WAVEFORM_BAR_COUNT;
+  const pollIntervalMs = options.livePollIntervalMs ?? 1500;
+  const createRecorderFn = options.createRecorder ?? createOfflineVoiceRecorder;
+  const language =
+    options.language?.trim() ||
+    (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US');
+
+  const SpeechRecognitionCtor = getSpeechRecognitionConstructor(targetWin);
+  const canCaptureLocal = Boolean(options.createRecorder) || isLocalAudioCaptureSupported(targetWin);
+
+  if (!SpeechRecognitionCtor && !canCaptureLocal) {
+    throw new Error(UNSUPPORTED_VOICE_DICTATION_MESSAGE);
+  }
+
+  let mode: LiveVoiceEngine = SpeechRecognitionCtor ? 'web-speech' : 'local-live';
+  let active = true;
+  let closed = false;
+  let stopping = false;
+
+  let recognition: BrowserSpeechRecognitionInstance | null = null;
+  let recorder: OfflineVoiceRecorder | null = null;
+  let hasRealLevels = false;
+
+  // Web Speech accumulated state across continuous segments & auto-restarts
+  let committedSpeech = '';
+  let currentRunFinal = '';
+  let currentRunInterim = '';
+  let syntheticTick = 0;
+  let syntheticDecayTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Local live polling state
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let partialAbortController: AbortController | null = null;
+  let partialInFlight = false;
+  let localBackendFailedError: string | null = null;
+  let latestLocalLiveText = '';
+
+  const emitLiveWebSpeech = () => {
+    const combinedFinal = [committedSpeech, currentRunFinal].filter(Boolean).join(' ').trim();
+    const cleanedFinal = cleanVoiceTranscript(combinedFinal);
+    const interimText = currentRunInterim.trim();
+    const composed = composeLiveVoiceText(options.baseText, cleanedFinal, interimText);
+    options.onTranscriptChange(composed, {
+      finalized: cleanedFinal,
+      interim: interimText,
+      engine: 'web-speech',
+    });
+  };
+
+  const pulseSyntheticLevels = () => {
+    if (hasRealLevels || closed || !options.onLevels) return;
+    syntheticTick += 1;
+    options.onLevels(buildSyntheticSpeechLevels(barCount, syntheticTick));
+    if (syntheticDecayTimer) clearTimeout(syntheticDecayTimer);
+    syntheticDecayTimer = setTimeout(() => {
+      if (!hasRealLevels && !closed) {
+        options.onLevels?.(new Array<number>(barCount).fill(0));
+      }
+    }, 360);
+  };
+
+  const stopPolling = () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (partialAbortController) {
+      partialAbortController.abort();
+      partialAbortController = null;
+    }
+    partialInFlight = false;
+  };
+
+  const startLocalLivePolling = () => {
+    stopPolling();
+    pollTimer = setInterval(() => {
+      if (!active || stopping || closed || !recorder || partialInFlight || localBackendFailedError) {
+        return;
+      }
+      const snap = recorder.snapshotWav();
+      if (!snap.hasNewSpeech || snap.durationMs < 650 || snap.wav.length <= 44) {
+        return;
+      }
+      partialInFlight = true;
+      const controller = new AbortController();
+      partialAbortController = controller;
+      void transcribeOfflineWav(snap.wav, {
+        language,
+        partial: true,
+        fetchImpl: options.fetchImpl,
+        signal: controller.signal,
+      })
+        .then((res) => {
+          if (!active || stopping || closed) return;
+          if (res.text) {
+            latestLocalLiveText = res.text;
+            const composed = composeLiveVoiceText(options.baseText, '', res.text);
+            options.onTranscriptChange(composed, {
+              finalized: '',
+              interim: res.text,
+              engine: 'local-live',
+            });
+          }
+        })
+        .catch((err) => {
+          if (controller.signal.aborted || !active || stopping || closed) return;
+          localBackendFailedError =
+            err instanceof Error ? err.message : formatVoiceDictationError(err);
+        })
+        .finally(() => {
+          if (partialAbortController === controller) {
+            partialAbortController = null;
+          }
+          partialInFlight = false;
+        });
+    }, pollIntervalMs);
+  };
+
+  const ensureRecorderStarted = async (optional: boolean): Promise<boolean> => {
+    if (recorder) return true;
+    if (!canCaptureLocal) return false;
+    try {
+      recorder = await createRecorderFn({
+        barCount,
+        onLevels: (bars) => {
+          hasRealLevels = true;
+          options.onLevels?.(bars);
+        },
+      });
+      return true;
+    } catch (err) {
+      if (!optional) {
+        throw err;
+      }
+      return false;
+    }
+  };
+
+  const switchToLocalLiveFallback = async () => {
+    if (!active || stopping || closed || mode === 'local-live') return;
+    mode = 'local-live';
+    if (recognition) {
+      try {
+        recognition.onresult = null;
+        recognition.onerror = null;
+        recognition.onend = null;
+        recognition.abort();
+      } catch {
+        // Ignore recognition abort errors during fallback
+      }
+      recognition = null;
+    }
+    const ok = await ensureRecorderStarted(true);
+    if (!ok) {
+      closed = true;
+      active = false;
+      options.onError?.(
+        'Live browser speech service is unavailable offline and local microphone capture could not start.',
+      );
+      options.onStateChange?.('stopped');
+      return;
+    }
+    startLocalLivePolling();
+  };
+
+  if (mode === 'web-speech' && SpeechRecognitionCtor) {
+    // Best-effort parallel mic waveform + offline fallback buffer (does not block Web Speech if unavailable)
+    void ensureRecorderStarted(true);
+
+    const startRecognitionInstance = () => {
+      if (!active || stopping || closed || mode !== 'web-speech') return;
+      const rec = new SpeechRecognitionCtor();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = language;
+      if ('maxAlternatives' in rec) {
+        rec.maxAlternatives = 1;
+      }
+
+      rec.onresult = (event) => {
+        if (!active || closed || mode !== 'web-speech') return;
+        let runFinal = '';
+        let runInterim = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const result = event.results[i];
+          const alt = result?.[0];
+          const transcript = typeof alt?.transcript === 'string' ? alt.transcript : '';
+          if (!transcript) continue;
+          if (result.isFinal) {
+            runFinal += `${runFinal ? ' ' : ''}${transcript.trim()}`;
+          } else {
+            runInterim += `${runInterim ? ' ' : ''}${transcript.trim()}`;
+          }
+        }
+        currentRunFinal = runFinal.trim();
+        currentRunInterim = runInterim.trim();
+        pulseSyntheticLevels();
+        emitLiveWebSpeech();
+      };
+
+      rec.onerror = (event) => {
+        if (!active || closed || mode !== 'web-speech') return;
+        const code = String(event?.error || '').trim().toLowerCase();
+        if (code === 'aborted' || code === 'no-speech') {
+          return;
+        }
+        if (code === 'network' || code === 'service-not-allowed') {
+          if (canCaptureLocal) {
+            void switchToLocalLiveFallback();
+            return;
+          }
+        }
+        active = false;
+        closed = true;
+        if (recorder) {
+          void recorder.cancel().catch(() => {});
+          recorder = null;
+        }
+        options.onError?.(formatVoiceDictationError(code || event?.message));
+        options.onStateChange?.('stopped');
+      };
+
+      rec.onend = () => {
+        if (!active || stopping || closed || mode !== 'web-speech') return;
+        // Browser SpeechRecognition can auto-stop on silence; preserve text and resume seamlessly.
+        const flushed = [currentRunFinal, currentRunInterim].filter(Boolean).join(' ').trim();
+        if (flushed) {
+          committedSpeech = [committedSpeech, flushed].filter(Boolean).join(' ').trim();
+          currentRunFinal = '';
+          currentRunInterim = '';
+          emitLiveWebSpeech();
+        }
+        try {
+          startRecognitionInstance();
+        } catch {
+          if (canCaptureLocal) {
+            void switchToLocalLiveFallback();
+          }
+        }
+      };
+
+      recognition = rec;
+      rec.start();
+    };
+
+    try {
+      startRecognitionInstance();
+      options.onStateChange?.('listening');
+    } catch (err) {
+      if (canCaptureLocal) {
+        mode = 'local-live';
+        await ensureRecorderStarted(false);
+        startLocalLivePolling();
+        options.onStateChange?.('listening');
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    mode = 'local-live';
+    await ensureRecorderStarted(false);
+    startLocalLivePolling();
+    options.onStateChange?.('listening');
+  }
+
+  return {
+    getEngine: () => mode,
+    stop: async () => {
+      if (closed) {
+        return { text: options.baseText, spokenText: '', engine: mode };
+      }
+      stopping = true;
+      active = false;
+      stopPolling();
+      if (syntheticDecayTimer) {
+        clearTimeout(syntheticDecayTimer);
+        syntheticDecayTimer = null;
+      }
+
+      if (mode === 'web-speech') {
+        const rec = recognition;
+        recognition = null;
+        if (rec) {
+          try {
+            rec.onresult = null;
+            rec.onerror = null;
+            rec.onend = null;
+            rec.stop();
+          } catch {
+            // Ignore stop errors
+          }
+        }
+        if (recorder) {
+          const activeRec = recorder;
+          recorder = null;
+          await activeRec.cancel().catch(() => {});
+        }
+        closed = true;
+        const rawCombined = [committedSpeech, currentRunFinal, currentRunInterim]
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+        const cleanedSpoken = cleanVoiceTranscript(rawCombined);
+        const finalText = mergeVoiceTranscript(options.baseText, rawCombined);
+        options.onTranscriptChange(finalText, {
+          finalized: cleanedSpoken,
+          interim: '',
+          engine: 'web-speech',
+        });
+        options.onStateChange?.('stopped');
+        return { text: finalText, spokenText: cleanedSpoken, engine: 'web-speech' };
+      }
+
+      // Local offline live engine finalization
+      const activeRec = recorder;
+      recorder = null;
+      let finalSpoken = latestLocalLiveText;
+      if (activeRec) {
+        const captured = await activeRec.stop();
+        if (captured.durationMs >= 200 && captured.wav.length > 44) {
+          options.onStateChange?.('transcribing');
+          try {
+            const transcribed = await transcribeOfflineWav(captured.wav, {
+              language,
+              fetchImpl: options.fetchImpl,
+            });
+            finalSpoken = transcribed.text;
+          } catch (err) {
+            closed = true;
+            options.onStateChange?.('stopped');
+            if (latestLocalLiveText) {
+              const fallbackText = mergeVoiceTranscript(options.baseText, latestLocalLiveText);
+              options.onTranscriptChange(fallbackText, {
+                finalized: cleanVoiceTranscript(latestLocalLiveText),
+                interim: '',
+                engine: 'local-live',
+              });
+              return {
+                text: fallbackText,
+                spokenText: cleanVoiceTranscript(latestLocalLiveText),
+                engine: 'local-live',
+              };
+            }
+            throw err;
+          }
+        }
+      }
+
+      closed = true;
+      const cleanedSpoken = cleanVoiceTranscript(finalSpoken);
+      const finalText = mergeVoiceTranscript(options.baseText, finalSpoken);
+      options.onTranscriptChange(finalText, {
+        finalized: cleanedSpoken,
+        interim: '',
+        engine: 'local-live',
+      });
+      options.onStateChange?.('stopped');
+      return { text: finalText, spokenText: cleanedSpoken, engine: 'local-live' };
+    },
+    cancel: async () => {
+      if (closed) return;
+      stopping = true;
+      active = false;
+      closed = true;
+      stopPolling();
+      if (syntheticDecayTimer) {
+        clearTimeout(syntheticDecayTimer);
+        syntheticDecayTimer = null;
+      }
+      if (recognition) {
+        const rec = recognition;
+        recognition = null;
+        try {
+          rec.onresult = null;
+          rec.onerror = null;
+          rec.onend = null;
+          rec.abort();
+        } catch {
+          // Ignore abort errors
+        }
+      }
+      if (recorder) {
+        const activeRec = recorder;
+        recorder = null;
+        await activeRec.cancel().catch(() => {});
+      }
+      options.onStateChange?.('stopped');
+    },
   };
 }
