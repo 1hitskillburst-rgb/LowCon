@@ -1,4 +1,4 @@
-import { unzipSync } from 'fflate';
+import { gunzipSync, unzipSync } from 'fflate';
 import { IMAGE_FILE_UPLOAD_ACCEPT } from './imageAttachments';
 
 export const MAX_BINARY_DOCUMENT_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -25,60 +25,121 @@ export type ExtractUploadedFileResult =
     };
 
 export const DOCUMENT_AND_CODE_EXTENSIONS = [
-  // Rich documents, ebooks, notebooks, email, archives
+  // Rich documents, Office suites, ebooks, notebooks, email, web archives, PIM
   'pdf',
   'docx',
+  'docm',
+  'dotx',
+  'dotm',
   'xlsx',
   'xlsm',
+  'xltx',
+  'xltm',
   'pptx',
+  'pptm',
+  'potx',
+  'ppsx',
   'odt',
   'ods',
   'odp',
+  'fodt',
+  'fods',
+  'fodp',
   'epub',
   'rtf',
   'ipynb',
   'eml',
+  'mht',
+  'mhtml',
+  'ics',
+  'vcf',
+  'opml',
+  'rss',
+  'atom',
+  'plist',
+  'har',
+  // Archives & package bundles
   'zip',
-  // Prose, documentation, subtitles, logs
+  'tar',
+  'gz',
+  'tgz',
+  'jar',
+  'war',
+  'whl',
+  'vsix',
+  'crx',
+  'cbz',
+  'xpi',
+  'kmz',
+  // Prose, documentation, subtitles, patches, logs
   'txt',
   'md',
   'markdown',
   'mdx',
+  'qmd',
   'rst',
   'adoc',
   'org',
+  'typ',
   'tex',
   'bib',
+  'cls',
+  'sty',
   'srt',
   'vtt',
+  'ass',
+  'ssa',
+  'lrc',
+  'diff',
+  'patch',
   'log',
+  'nfo',
   // Structured data & config
   'json',
   'jsonl',
   'ndjson',
   'jsonc',
+  'json5',
+  'hjson',
   'csv',
   'tsv',
   'xml',
+  'xhtml',
   'svg',
   'html',
   'htm',
   'yaml',
   'yml',
   'toml',
+  'kdl',
+  'ron',
+  'cue',
+  'dhall',
+  'pkl',
+  'nix',
   'ini',
   'conf',
+  'cnf',
   'cfg',
+  'inf',
+  'reg',
   'env',
   'properties',
   'editorconfig',
   'gitignore',
   'gitattributes',
+  'dockerignore',
+  'npmrc',
+  'nvmrc',
+  'htaccess',
+  'service',
+  'desktop',
   'prisma',
   'graphql',
   'gql',
   'proto',
-  // Code & scripts
+  'lock',
+  // Code, shaders, hardware, templates & scripts
   'rs',
   'ts',
   'mts',
@@ -91,6 +152,7 @@ export const DOCUMENT_AND_CODE_EXTENSIONS = [
   'py',
   'pyw',
   'pyi',
+  'mojo',
   'go',
   'mod',
   'sum',
@@ -101,34 +163,116 @@ export const DOCUMENT_AND_CODE_EXTENSIONS = [
   'cxx',
   'hpp',
   'hh',
+  'inl',
+  'm',
+  'mm',
   'java',
   'kt',
   'kts',
+  'groovy',
+  'gradle',
   'swift',
   'rb',
   'php',
   'lua',
   'r',
   'rmd',
+  'jl',
   'scala',
   'dart',
   'ex',
   'exs',
+  'erl',
+  'hrl',
+  'hs',
+  'lhs',
+  'ml',
+  'mli',
+  'elm',
+  'clj',
+  'cljs',
+  'cljc',
+  'edn',
+  'lisp',
+  'scm',
+  'rkt',
   'zig',
   'nim',
+  'odin',
+  'gleam',
+  'cr',
+  'd',
+  'pas',
+  'f90',
+  'f95',
+  'for',
   'cs',
   'fs',
   'vb',
+  'csproj',
+  'fsproj',
+  'vbproj',
+  'sln',
+  'props',
+  'targets',
   'css',
   'scss',
   'sass',
   'less',
+  'styl',
+  'pcss',
+  'postcss',
   'sql',
   'tf',
+  'tfvars',
   'hcl',
+  'nomad',
+  'cmake',
+  'mk',
+  'mak',
+  'ninja',
+  'bazel',
+  'bzl',
+  'star',
   'vue',
   'svelte',
   'astro',
+  'pug',
+  'ejs',
+  'hbs',
+  'mustache',
+  'twig',
+  'liquid',
+  'njk',
+  'jinja',
+  'jinja2',
+  'j2',
+  'wgsl',
+  'glsl',
+  'vert',
+  'frag',
+  'hlsl',
+  'metal',
+  'cu',
+  'cuh',
+  'cl',
+  'wat',
+  'wast',
+  'v',
+  'sv',
+  'vhd',
+  'vhdl',
+  'asm',
+  's',
+  'sol',
+  'move',
+  'cairo',
+  'vy',
+  'pl',
+  'pm',
+  'awk',
+  'sed',
+  'tcl',
   'sh',
   'bash',
   'zsh',
@@ -141,20 +285,38 @@ export const DOCUMENT_AND_CODE_EXTENSIONS = [
 ] as const;
 
 const BINARY_MIME_ACCEPT = [
+  'text/*',
+  'application/json',
+  'application/xml',
+  'application/javascript',
+  'application/typescript',
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-word.document.macroEnabled.12',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'application/vnd.ms-excel.sheet.macroEnabled.12',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.template',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
+  'application/vnd.openxmlformats-officedocument.presentationml.slideshow',
   'application/vnd.oasis.opendocument.text',
   'application/vnd.oasis.opendocument.spreadsheet',
   'application/vnd.oasis.opendocument.presentation',
   'application/epub+zip',
   'application/rtf',
   'text/rtf',
+  'text/calendar',
+  'text/vcard',
   'application/x-ipynb+json',
   'message/rfc822',
+  'multipart/related',
   'application/zip',
+  'application/x-zip-compressed',
+  'application/x-tar',
+  'application/gzip',
+  'application/x-gzip',
+  'application/java-archive',
 ];
 
 export const FILES_PANEL_UPLOAD_ACCEPT = [
@@ -173,11 +335,38 @@ function decodeUtf8(bytes: Uint8Array): string {
   return utf8Decoder.decode(bytes);
 }
 
+/**
+ * Decodes text files with explicit UTF-8 / UTF-16LE / UTF-16BE byte-order marks (common in
+ * Windows PowerShell, Excel CSV, and .reg exports) before binary-null heuristics run.
+ */
+function decodeTextWithBom(bytes: Uint8Array): string | null {
+  if (bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return decodeUtf8(bytes.subarray(3));
+  }
+  if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    try {
+      return new TextDecoder('utf-16le', { fatal: false }).decode(bytes.subarray(2));
+    } catch {
+      return null;
+    }
+  }
+  if (bytes.byteLength >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    try {
+      return new TextDecoder('utf-16be', { fatal: false }).decode(bytes.subarray(2));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function getExtension(filename: string): string {
   const base = filename.trim().split(/[\\/]/).pop()?.toLowerCase() ?? '';
   if (base === 'dockerfile' || base.endsWith('.dockerfile')) return 'dockerfile';
+  if (base.endsWith('.tar.gz')) return 'tar.gz';
   const dotIdx = base.lastIndexOf('.');
-  if (dotIdx <= 0 || dotIdx >= base.length - 1) return '';
+  if (dotIdx === 0 && base.length > 1) return base.slice(1);
+  if (dotIdx < 0 || dotIdx >= base.length - 1) return '';
   return base.slice(dotIdx + 1);
 }
 
@@ -734,23 +923,152 @@ async function extractPdfText(bytes: Uint8Array): Promise<{ text: string; pageCo
   };
 }
 
+function isTarBuffer(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 512) return false;
+  const magic = decodeUtf8(bytes.subarray(257, 262));
+  return magic === 'ustar';
+}
+
+function readNullTerminatedAscii(bytes: Uint8Array, start: number, length: number): string {
+  let end = start;
+  const limit = Math.min(bytes.byteLength, start + length);
+  while (end < limit && bytes[end] !== 0) {
+    end += 1;
+  }
+  return decodeUtf8(bytes.subarray(start, end)).trim();
+}
+
+function extractTarBuffer(bytes: Uint8Array, label = 'TAR Archive'): string {
+  const entries: Array<{ name: string; data: Uint8Array }> = [];
+  let offset = 0;
+
+  while (offset + 512 <= bytes.byteLength) {
+    const header = bytes.subarray(offset, offset + 512);
+    let allZero = true;
+    for (let i = 0; i < 512; i++) {
+      if (header[i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+
+    const rawName = readNullTerminatedAscii(header, 0, 100);
+    const prefix = readNullTerminatedAscii(header, 345, 155);
+    const fullName = prefix ? `${prefix}/${rawName}` : rawName;
+    const sizeOctal = readNullTerminatedAscii(header, 124, 12).replace(/[^0-7]/g, '');
+    const fileSize = sizeOctal ? Number.parseInt(sizeOctal, 8) : 0;
+    const typeFlag = header[156];
+
+    const dataStart = offset + 512;
+    const dataEnd = Math.min(bytes.byteLength, dataStart + fileSize);
+    const isRegularFile = typeFlag === 0 || typeFlag === 48; // '\0' or '0'
+
+    if (fullName && !fullName.endsWith('/') && isRegularFile && fileSize >= 0) {
+      entries.push({ name: fullName, data: bytes.subarray(dataStart, dataEnd) });
+    }
+
+    const paddedSize = Math.ceil(Math.max(0, fileSize) / 512) * 512;
+    offset = dataStart + paddedSize;
+    if (entries.length >= 256) break;
+  }
+
+  if (entries.length === 0) {
+    throw new Error('No file entries found inside TAR archive.');
+  }
+
+  const manifest = entries.map((e) => `- ${e.name} (${formatKb(e.data.byteLength)})`).join('\n');
+  const excerpts: string[] = [`[${label} · ${entries.length} ${entries.length === 1 ? 'file' : 'files'}]\n${manifest}`];
+
+  for (const entry of entries) {
+    if (entry.data.byteLength === 0 || entry.data.byteLength > 64 * 1024) continue;
+    const bomText = decodeTextWithBom(entry.data);
+    if (bomText === null && hasBinaryNullBytes(entry.data)) continue;
+    const text = (bomText ?? decodeUtf8(entry.data)).trim();
+    if (text) {
+      excerpts.push(`--- ${entry.name} ---\n${text}`);
+    }
+    if (excerpts.join('\n\n').length > 180 * 1024) break;
+  }
+
+  return excerpts.join('\n\n');
+}
+
+function extractGzipContent(bytes: Uint8Array, ext: string): { text: string; extractedFrom: string } {
+  const inflated = gunzipSync(bytes);
+  if (ext === 'tar.gz' || ext === 'tgz' || isTarBuffer(inflated)) {
+    return {
+      text: extractTarBuffer(inflated, 'TAR.GZ Archive'),
+      extractedFrom: ext === 'gz' ? 'tar.gz' : ext,
+    };
+  }
+  const bomText = decodeTextWithBom(inflated);
+  if (bomText === null && hasBinaryNullBytes(inflated)) {
+    throw new Error('Decompressed GZIP payload is binary and cannot be read as text.');
+  }
+  const text = (bomText ?? decodeUtf8(inflated)).trim();
+  if (!text) {
+    throw new Error('GZIP archive contains no readable text.');
+  }
+  return { text, extractedFrom: 'gz' };
+}
+
+function extractMhtmlText(rawMhtml: string): string {
+  const normalized = rawMhtml.replace(/\r\n?/g, '\n');
+  const splitIdx = normalized.indexOf('\n\n');
+  const headers = splitIdx >= 0 ? normalized.slice(0, splitIdx) : normalized;
+  const body = splitIdx >= 0 ? normalized.slice(splitIdx + 2) : normalized;
+  const boundaryMatch = /boundary="?([^";\s]+)"?/i.exec(headers);
+
+  let htmlContent = body;
+  if (boundaryMatch) {
+    const parts = body.split(`--${boundaryMatch[1]}`);
+    const htmlPart = parts.find((p) => /Content-Type:\s*text\/html/i.test(p));
+    const plainPart = parts.find((p) => /Content-Type:\s*text\/plain/i.test(p));
+    const chosen = htmlPart ?? plainPart;
+    if (chosen) {
+      const partSplit = chosen.indexOf('\n\n');
+      htmlContent = partSplit >= 0 ? chosen.slice(partSplit + 2) : chosen;
+      if (plainPart && !htmlPart) {
+        return normalizeWhitespaceLines(htmlContent);
+      }
+    }
+  }
+
+  const decodedQp = htmlContent.replace(/=\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    return Number.isFinite(code) ? String.fromCharCode(code) : '';
+  });
+  const stripped = decodedQp.replace(/<(?:script|style|head)\b[\s\S]*?<\/(?:script|style|head)>/gi, ' ');
+  return stripXmlTagsPreserveBreaks(stripped);
+}
+
+const DOCX_LIKE_EXTENSIONS = new Set(['docx', 'docm', 'dotx', 'dotm']);
+const XLSX_LIKE_EXTENSIONS = new Set(['xlsx', 'xlsm', 'xltx', 'xltm']);
+const PPTX_LIKE_EXTENSIONS = new Set(['pptx', 'pptm', 'potx', 'ppsx']);
+const ODF_ZIP_EXTENSIONS = new Set(['odt', 'ods', 'odp']);
+const ODF_FLAT_EXTENSIONS = new Set(['fodt', 'fods', 'fodp']);
+const ZIP_BUNDLE_EXTENSIONS = new Set(['zip', 'jar', 'war', 'whl', 'vsix', 'crx', 'cbz', 'xpi', 'kmz']);
+
 const BINARY_CONTAINER_EXTENSIONS = new Set([
   'pdf',
-  'docx',
-  'xlsx',
-  'xlsm',
-  'pptx',
-  'odt',
-  'ods',
-  'odp',
+  ...DOCX_LIKE_EXTENSIONS,
+  ...XLSX_LIKE_EXTENSIONS,
+  ...PPTX_LIKE_EXTENSIONS,
+  ...ODF_ZIP_EXTENSIONS,
   'epub',
-  'zip',
+  ...ZIP_BUNDLE_EXTENSIONS,
+  'tar',
+  'gz',
+  'tgz',
+  'tar.gz',
 ]);
 
 /**
- * Extracts clean, line-addressable plain text from plain-text/code files as well as
- * PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), OpenDocument, EPUB, RTF, IPYNB,
- * EML, and ZIP archives locally in the browser/desktop process.
+ * Extracts clean, line-addressable plain text from plain-text/code/UTF-16 files as well as
+ * PDF, Word (DOCX/DOCM/DOTX), Excel (XLSX/XLSM/XLTX), PowerPoint (PPTX/PPSX/POTX),
+ * OpenDocument (ODT/ODS/ODP/FODT), EPUB, RTF, IPYNB, EML, MHTML, ZIP/JAR/WHL/VSIX,
+ * TAR, and GZIP/TAR.GZ archives locally in the browser/desktop process.
  */
 export async function extractUploadedFileContent(
   file: UploadableFileLike,
@@ -793,13 +1111,20 @@ export async function extractUploadedFileContent(
       };
     }
 
-    if (ext === 'docx' || ext === 'xlsx' || ext === 'xlsm' || ext === 'pptx' || ext === 'odt' || ext === 'ods' || ext === 'odp' || ext === 'epub' || ext === 'zip') {
+    if (
+      DOCX_LIKE_EXTENSIONS.has(ext) ||
+      XLSX_LIKE_EXTENSIONS.has(ext) ||
+      PPTX_LIKE_EXTENSIONS.has(ext) ||
+      ODF_ZIP_EXTENSIONS.has(ext) ||
+      ext === 'epub' ||
+      ZIP_BUNDLE_EXTENSIONS.has(ext)
+    ) {
       const entries = unzipSync(bytes);
       let extracted = '';
-      if (ext === 'docx') extracted = extractDocxFromZip(entries);
-      else if (ext === 'xlsx' || ext === 'xlsm') extracted = extractXlsxFromZip(entries);
-      else if (ext === 'pptx') extracted = extractPptxFromZip(entries);
-      else if (ext === 'odt' || ext === 'ods' || ext === 'odp') extracted = extractOpenDocumentFromZip(entries);
+      if (DOCX_LIKE_EXTENSIONS.has(ext)) extracted = extractDocxFromZip(entries);
+      else if (XLSX_LIKE_EXTENSIONS.has(ext)) extracted = extractXlsxFromZip(entries);
+      else if (PPTX_LIKE_EXTENSIONS.has(ext)) extracted = extractPptxFromZip(entries);
+      else if (ODF_ZIP_EXTENSIONS.has(ext)) extracted = extractOpenDocumentFromZip(entries);
       else if (ext === 'epub') extracted = extractEpubFromZip(entries);
       else extracted = extractZipBundle(entries);
 
@@ -810,6 +1135,39 @@ export async function extractUploadedFileContent(
         ok: true,
         filename: file.name,
         content: clampExtractedText(extracted, maxOutputBytes),
+        extractedFrom: ext,
+      };
+    }
+
+    if (ext === 'tar') {
+      const tarText = extractTarBuffer(bytes);
+      return {
+        ok: true,
+        filename: file.name,
+        content: clampExtractedText(tarText, maxOutputBytes),
+        extractedFrom: 'tar',
+      };
+    }
+
+    if (ext === 'gz' || ext === 'tgz' || ext === 'tar.gz') {
+      const { text, extractedFrom } = extractGzipContent(bytes, ext);
+      return {
+        ok: true,
+        filename: file.name,
+        content: clampExtractedText(text, maxOutputBytes),
+        extractedFrom,
+      };
+    }
+
+    if (ODF_FLAT_EXTENSIONS.has(ext)) {
+      const flatText = stripXmlTagsPreserveBreaks(decodeUtf8(bytes));
+      if (!flatText.trim()) {
+        return { ok: false, error: `No readable text found in '${file.name}'.` };
+      }
+      return {
+        ok: true,
+        filename: file.name,
+        content: clampExtractedText(flatText, maxOutputBytes),
         extractedFrom: ext,
       };
     }
@@ -847,10 +1205,33 @@ export async function extractUploadedFileContent(
       };
     }
 
+    if (ext === 'mht' || ext === 'mhtml') {
+      const mhtmlText = extractMhtmlText(decodeUtf8(bytes));
+      if (!mhtmlText.trim()) {
+        return { ok: false, error: `No readable text found in '${file.name}'.` };
+      }
+      return {
+        ok: true,
+        filename: file.name,
+        content: clampExtractedText(mhtmlText, maxOutputBytes),
+        extractedFrom: ext,
+      };
+    }
+
+    // Check explicit UTF-8 / UTF-16 BOM text files before binary null-byte detection
+    const bomDecoded = decodeTextWithBom(bytes);
+    if (bomDecoded !== null) {
+      return {
+        ok: true,
+        filename: file.name,
+        content: clampExtractedText(bomDecoded, maxOutputBytes),
+      };
+    }
+
     if (hasBinaryNullBytes(bytes)) {
       return {
         ok: false,
-        error: `Binary file '${file.name}' cannot be read directly as text. Supported documents include PDF, DOCX, XLSX, PPTX, ODT, EPUB, RTF, IPYNB, EML, ZIP, images, and source/text files.`,
+        error: `Binary file '${file.name}' cannot be read directly as text. Supported formats include PDF, Office (DOCX/XLSX/PPTX), OpenDocument, EPUB, RTF, IPYNB, EML, MHTML, ZIP/TAR/GZ/JAR, images, and source/text files.`,
       };
     }
 

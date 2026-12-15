@@ -13,12 +13,19 @@ export const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/webp',
   'image/gif',
   'image/bmp',
+  'image/avif',
+  'image/apng',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+  'image/tiff',
 ]);
 
 export const IMAGE_FILE_UPLOAD_ACCEPT =
-  'image/png,image/jpeg,image/webp,image/gif,image/bmp,.png,.jpg,.jpeg,.webp,.gif,.bmp';
+  'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,image/apng,image/x-icon,image/tiff,.png,.jpg,.jpeg,.jfif,.pjpeg,.pjp,.webp,.gif,.bmp,.avif,.apng,.ico,.tif,.tiff';
 
 const DATA_URL_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|jfif|pjpeg|pjp|webp|gif|bmp|avif|apng|ico|tiff?)$/i;
 
 export interface OpenAiContentTextPart {
   type: 'text';
@@ -45,10 +52,13 @@ export function isValidImageDataUrl(url: unknown): url is string {
 
 export function isImageFileCandidate(file: Pick<File, 'type' | 'name'>): boolean {
   const mime = (file.type || '').trim().toLowerCase();
-  if (mime) {
+  if (mime === 'image/svg+xml') {
+    return false;
+  }
+  if (mime && mime !== 'application/octet-stream') {
     return ALLOWED_IMAGE_MIME_TYPES.has(mime);
   }
-  return /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(file.name || '');
+  return RASTER_IMAGE_EXT_RE.test(file.name || '');
 }
 
 export interface ClipboardDataLike {
@@ -56,28 +66,48 @@ export interface ClipboardDataLike {
     kind: string;
     type: string;
     getAsFile: () => File | null;
+    webkitGetAsEntry?: () => FileSystemEntryLike | null;
   }>;
   files?: ArrayLike<File>;
+  getData?: (format: string) => string;
+}
+
+export interface FileSystemEntryLike {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file?: (success: (file: File) => void, error?: (err: unknown) => void) => void;
+  createReader?: () => {
+    readEntries: (
+      success: (entries: FileSystemEntryLike[]) => void,
+      error?: (err: unknown) => void,
+    ) => void;
+  };
+}
+
+function fileDedupeKey(file: Pick<File, 'name' | 'size' | 'type'>): string {
+  return `${file.name}:${file.size}:${file.type}`;
 }
 
 /**
- * Extracts deduplicated raster image files from a clipboard paste DataTransfer object.
+ * Extracts all deduplicated files (images, documents, code, archives, etc.) from a clipboard
+ * paste or DataTransfer payload so pasting any file from Explorer/Finder works seamlessly.
  */
-export function extractClipboardImageFiles(clipboardData: ClipboardDataLike | null | undefined): File[] {
+export function extractClipboardFiles(clipboardData: ClipboardDataLike | null | undefined): File[] {
   if (!clipboardData) return [];
-  const imageFiles: File[] = [];
+  const extracted: File[] = [];
   const seenKeys = new Set<string>();
 
   if (clipboardData.items) {
     for (let i = 0; i < clipboardData.items.length; i++) {
       const item = clipboardData.items[i];
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
+      if (item.kind === 'file') {
         const blob = item.getAsFile();
-        if (blob && isImageFileCandidate(blob)) {
-          const key = `${blob.name}:${blob.size}:${blob.type}`;
+        if (blob) {
+          const key = fileDedupeKey(blob);
           if (!seenKeys.has(key)) {
             seenKeys.add(key);
-            imageFiles.push(blob);
+            extracted.push(blob);
           }
         }
       }
@@ -87,17 +117,157 @@ export function extractClipboardImageFiles(clipboardData: ClipboardDataLike | nu
   if (clipboardData.files && clipboardData.files.length > 0) {
     for (let i = 0; i < clipboardData.files.length; i++) {
       const f = clipboardData.files[i];
-      if (isImageFileCandidate(f)) {
-        const key = `${f.name}:${f.size}:${f.type}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          imageFiles.push(f);
-        }
+      if (!f) continue;
+      const key = fileDedupeKey(f);
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        extracted.push(f);
       }
     }
   }
 
-  return imageFiles;
+  return extracted;
+}
+
+/**
+ * Determines whether pasting files should suppress inserting accompanying plain text
+ * (e.g. when OS file managers put the copied filename(s) into `text/plain` alongside the file).
+ */
+export function shouldPreventDefaultOnFilePaste(
+  plainText: string,
+  pastedFiles: Array<Pick<File, 'name'>>,
+): boolean {
+  if (pastedFiles.length === 0) return false;
+  const trimmed = plainText.trim();
+  if (!trimmed) return true;
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return true;
+  const fileNames = new Set(
+    pastedFiles.map((f) => (f.name || '').trim().toLowerCase()).filter(Boolean),
+  );
+  if (fileNames.size === 0) return false;
+  return lines.every((line) => {
+    const base = line.split(/[\\/]/).pop()?.toLowerCase() ?? '';
+    return fileNames.has(line.toLowerCase()) || fileNames.has(base);
+  });
+}
+
+async function readAllDirectoryEntries(entry: FileSystemEntryLike): Promise<FileSystemEntryLike[]> {
+  if (!entry.createReader) return [];
+  const reader = entry.createReader();
+  const collected: FileSystemEntryLike[] = [];
+  for (let round = 0; round < 64; round++) {
+    const batch = await new Promise<FileSystemEntryLike[]>((resolve) => {
+      try {
+        reader.readEntries(
+          (entries) => resolve(entries),
+          () => resolve([]),
+        );
+      } catch {
+        resolve([]);
+      }
+    });
+    if (batch.length === 0) break;
+    collected.push(...batch);
+  }
+  return collected;
+}
+
+async function collectFilesFromEntry(
+  entry: FileSystemEntryLike,
+  out: File[],
+  maxFiles: number,
+  depth: number,
+): Promise<void> {
+  if (out.length >= maxFiles || depth > 4) return;
+  if (entry.isFile && entry.file) {
+    const file = await new Promise<File | null>((resolve) => {
+      try {
+        entry.file!(
+          (f) => resolve(f),
+          () => resolve(null),
+        );
+      } catch {
+        resolve(null);
+      }
+    });
+    if (file && out.length < maxFiles) {
+      out.push(file);
+    }
+    return;
+  }
+  if (entry.isDirectory) {
+    const children = await readAllDirectoryEntries(entry);
+    for (const child of children) {
+      if (out.length >= maxFiles) break;
+      await collectFilesFromEntry(child, out, maxFiles, depth + 1);
+    }
+  }
+}
+
+/**
+ * Extracts dropped files (including files inside dragged folders when supported by the browser)
+ * from a drag-and-drop DataTransfer object.
+ */
+export async function extractDataTransferFiles(
+  dataTransfer: ClipboardDataLike | null | undefined,
+  options?: { maxFiles?: number },
+): Promise<File[]> {
+  if (!dataTransfer) return [];
+  const maxFiles = Math.max(1, options?.maxFiles ?? 24);
+  const collected: File[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (file: File) => {
+    const key = fileDedupeKey(file);
+    if (!seenKeys.has(key) && collected.length < maxFiles) {
+      seenKeys.add(key);
+      collected.push(file);
+    }
+  };
+
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    const entries: FileSystemEntryLike[] = [];
+    const directFiles: File[] = [];
+    for (let i = 0; i < dataTransfer.items.length; i++) {
+      const item = dataTransfer.items[i];
+      if (item.kind !== 'file') continue;
+      const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
+      if (entry) {
+        entries.push(entry);
+      } else {
+        const file = item.getAsFile();
+        if (file) directFiles.push(file);
+      }
+    }
+
+    for (const entry of entries) {
+      if (collected.length >= maxFiles) break;
+      const nested: File[] = [];
+      await collectFilesFromEntry(entry, nested, maxFiles - collected.length, 0);
+      for (const f of nested) pushUnique(f);
+    }
+    for (const f of directFiles) pushUnique(f);
+  }
+
+  if (dataTransfer.files && dataTransfer.files.length > 0) {
+    for (let i = 0; i < dataTransfer.files.length; i++) {
+      const f = dataTransfer.files[i];
+      if (f) pushUnique(f);
+    }
+  }
+
+  return collected;
+}
+
+/**
+ * Extracts deduplicated raster image files from a clipboard paste DataTransfer object.
+ */
+export function extractClipboardImageFiles(clipboardData: ClipboardDataLike | null | undefined): File[] {
+  return extractClipboardFiles(clipboardData).filter((file) => isImageFileCandidate(file));
 }
 
 export function inferClipboardImageFilename(mimeType: string, index = 1): string {
@@ -198,7 +368,7 @@ export async function processImageFileForAttachment(
   if (!isImageFileCandidate(file)) {
     return {
       ok: false,
-      error: `Unsupported image type '${file.type || file.name}'. Supported formats: PNG, JPEG, WebP, GIF, BMP.`,
+      error: `Unsupported image type '${file.type || file.name}'. Supported formats: PNG, JPEG, WebP, GIF, BMP, AVIF, ICO, TIFF.`,
     };
   }
   if (file.size > MAX_RAW_IMAGE_FILE_BYTES) {
@@ -222,10 +392,15 @@ export async function processImageFileForAttachment(
       height = img.naturalHeight || img.height || undefined;
 
       const isAnimatedCandidate = mimeType === 'image/gif';
+      const needsFormatConversion =
+        mimeType !== 'image/png' &&
+        mimeType !== 'image/jpeg' &&
+        mimeType !== 'image/webp' &&
+        mimeType !== 'image/gif';
       const needsResize =
         Boolean(width && height) &&
         (Math.max(width!, height!) > MAX_IMAGE_EDGE_PX ||
-          mimeType === 'image/bmp' ||
+          needsFormatConversion ||
           estimateDataUrlBinaryBytes(dataUrl) > 900 * 1024);
 
       if (!isAnimatedCandidate && needsResize && width && height) {
@@ -239,7 +414,8 @@ export async function processImageFileForAttachment(
         if (ctx) {
           ctx.drawImage(img, 0, 0, targetW, targetH);
           const targetMime =
-            mimeType === 'image/png' && estimateDataUrlBinaryBytes(dataUrl) <= 900 * 1024
+            (mimeType === 'image/png' || needsFormatConversion) &&
+            estimateDataUrlBinaryBytes(dataUrl) <= 900 * 1024
               ? 'image/png'
               : 'image/webp';
           const reencoded = canvas.toDataURL(targetMime, 0.88);
@@ -254,19 +430,6 @@ export async function processImageFileForAttachment(
                 : 'image/jpeg';
             width = targetW;
             height = targetH;
-          }
-        }
-      } else if (mimeType === 'image/bmp' && width && height) {
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const pngUrl = canvas.toDataURL('image/png');
-          if (DATA_URL_IMAGE_RE.test(pngUrl)) {
-            dataUrl = pngUrl;
-            mimeType = 'image/png';
           }
         }
       }

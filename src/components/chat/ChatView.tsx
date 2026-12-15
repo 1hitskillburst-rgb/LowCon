@@ -43,11 +43,14 @@ import {
   MAX_ATTACHED_FILES_PER_MESSAGE,
 } from '../../core/fileExtractor';
 import {
-  extractClipboardImageFiles,
+  extractClipboardFiles,
+  extractDataTransferFiles,
   isImageFileCandidate,
   MAX_ATTACHED_IMAGES_PER_MESSAGE,
   processImageFileForAttachment,
+  shouldPreventDefaultOnFilePaste,
 } from '../../core/imageAttachments';
+import { ComposerAddMenu, type ComposerAddMenuSection } from './ComposerAddMenu';
 import { detectArtifactPreviewKind, type ArtifactPreviewKind } from '../../core/artifactPreview';
 import { copyTextToClipboard } from '../../core/clipboard';
 import { getPackedTokens } from '../../core/context';
@@ -66,7 +69,6 @@ import { formatNumber, formatRelativeTime, formatThinkingDuration } from '../../
 import { formatSessionAsMarkdown, toSessionMarkdownFilename } from '../../core/storage';
 import { getMessageTotalTokens } from '../../core/tokenUsage';
 import { getTpsColorVar } from '../../core/theme';
-import { shouldIndexAttachedFile } from '../../core/tier1Tools';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import {
   createLiveVoiceSession,
@@ -115,6 +117,7 @@ import {
 import { LowConLogoMark } from '../layout/LowConBrand';
 import { MarkdownMessage, PromptMathText } from './MarkdownMessage';
 import { ModelOriginIcon } from './ModelOriginIcon';
+import { UploadPreviewStrip } from './UploadPreviewStrip';
 
 const EFFORT_OPTIONS: Array<{ id: EffortLevel; label: string }> = [
   { id: 'low', label: 'Low' },
@@ -1240,27 +1243,52 @@ export const ChatView: React.FC<ChatViewProps> = ({
     await handleIncomingFileList(files);
   };
 
-  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLElement>) => {
     const dt = e.clipboardData;
     if (!dt) return;
-    const imageFiles = extractClipboardImageFiles(dt);
-    if (imageFiles.length > 0) {
+    const pastedFiles = extractClipboardFiles(dt);
+    if (pastedFiles.length > 0) {
       const plainText = dt.getData('text/plain') || '';
-      if (!plainText.trim()) {
+      if (shouldPreventDefaultOnFilePaste(plainText, pastedFiles)) {
         e.preventDefault();
       }
-      void attachIncomingImages(imageFiles);
+      setFileError(null);
+      void handleIncomingFileList(pastedFiles);
     }
   };
 
   const handleComposerDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsComposerDragOver(false);
-    const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
-    if (files.length > 0) {
-      void handleIncomingFileList(files);
-    }
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    setFileError(null);
+    void extractDataTransferFiles(dt).then((files) => {
+      if (files.length > 0) {
+        void handleIncomingFileList(files);
+      }
+    });
   };
+
+  const composerAddMenuSections = useMemo<ComposerAddMenuSection[]>(
+    () => [
+      {
+        id: 'attachments',
+        items: [
+          {
+            id: 'upload-files',
+            label: 'Upload files',
+            icon: <Paperclip className="h-4 w-4" />,
+            testId: 'composer-menu-upload-files',
+            title:
+              'Upload documents, archives, code, or images (or paste/drag them into the chat bar)',
+            onSelect: () => fileInputRef.current?.click(),
+          },
+        ],
+      },
+    ],
+    [],
+  );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -1548,49 +1576,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 : 'border-l-[3px] border-[var(--lc-quote-bar)] py-0.5 pl-4'
                             }`}
                           >
-                            {msg.attachedFiles && msg.attachedFiles.length > 0 && (
-                              <div className="flex flex-wrap gap-1.5">
-                                {msg.attachedFiles.map((att) => (
-                                  <span
-                                    key={`${msg.id}-att-${att.name}`}
-                                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2.5 py-1 text-[12px] text-[var(--lc-panel-ink)]"
-                                  >
-                                    <FileTypeIcon filename={att.name} size={14} />
-                                    <span className="font-medium">{att.name}</span>
-                                    <span className="text-[var(--lc-panel-mute)]">
-                                      ({countLines(att.content)} lines)
-                                    </span>
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                            {msg.attachedImages && msg.attachedImages.length > 0 && (
-                              <div className="flex flex-wrap gap-2">
-                                {msg.attachedImages.map((img) => (
-                                  <button
-                                    key={`${msg.id}-img-${img.id}`}
-                                    type="button"
-                                    data-testid="message-attached-image"
-                                    onClick={() => setLightboxImage(img)}
-                                    title={`${img.name}${img.width && img.height ? ` (${img.width}x${img.height})` : ''} — click to zoom`}
-                                    className="group overflow-hidden rounded-[8px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] text-left transition-colors hover:border-[var(--lc-accent)]/60"
-                                  >
-                                    <img
-                                      src={img.dataUrl}
-                                      alt={img.name}
-                                      className="max-h-44 max-w-[260px] object-contain bg-[var(--lc-bg)]"
-                                    />
-                                    <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-[var(--lc-panel-ink2)]">
-                                      <span className="max-w-[160px] truncate font-medium">{img.name}</span>
-                                      {img.width && img.height && (
-                                        <span className="text-[var(--lc-panel-mute)]">
-                                          {img.width}×{img.height}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </button>
-                                ))}
-                              </div>
+                            {((msg.attachedFiles && msg.attachedFiles.length > 0) ||
+                              (msg.attachedImages && msg.attachedImages.length > 0)) && (
+                              <UploadPreviewStrip
+                                variant="message"
+                                messageId={msg.id}
+                                files={msg.attachedFiles ?? []}
+                                images={msg.attachedImages ?? []}
+                                onPreviewImage={(img) => setLightboxImage(img)}
+                              />
                             )}
                             <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                               <PromptMathText content={displayPromptText} latexEnabled={latexEnabled} />
@@ -2140,13 +2134,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         <div
           data-testid="chat-composer-card"
+          onPaste={handleComposerPaste}
           onDragOver={(e) => {
-            if (e.dataTransfer?.types?.includes('Files')) {
+            const hasFiles =
+              e.dataTransfer?.types?.includes('Files') ||
+              (e.dataTransfer?.items && e.dataTransfer.items.length > 0);
+            if (hasFiles) {
               e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
               setIsComposerDragOver(true);
             }
           }}
-          onDragLeave={() => setIsComposerDragOver(false)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsComposerDragOver(false);
+            }
+          }}
           onDrop={handleComposerDrop}
           className={`mx-auto w-full ${widthLayout.innerMax} rounded-[16px] border bg-[var(--lc-surface)] px-4 py-3 text-[var(--lc-surf-ink)] shadow-sm transition-colors focus-within:border-[var(--lc-accent)] ${
             isComposerDragOver ? 'border-[var(--lc-accent)] ring-2 ring-[var(--lc-accent)]/20' : 'border-[var(--lc-surf-line)]'
@@ -2217,105 +2220,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
             );
           })()}
 
-          {resolvedAttachedFiles.length > 0 && (
-            <div data-testid="composer-attached-files-strip" className="mb-2 space-y-1.5">
-              {resolvedAttachedFiles.map((file) => (
-                <div
-                  key={file.name}
-                  data-testid={`composer-attached-file-${file.name}`}
-                  className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-2.5 py-1 text-[12px] text-[var(--lc-panel-ink)]"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5 truncate">
-                    <FileTypeIcon filename={file.name} size={14} />
-                    <span className="truncate">
-                      Attached local file: <strong>{file.name}</strong> (
-                      {formatNumber(countLines(file.content))} lines ·{' '}
-                      {formatNumber(file.content.length)} chars)
-                    </span>
-                    {shouldIndexAttachedFile(file.content) && (
-                      <span
-                        data-testid="attached-file-indexed-badge"
-                        className="shrink-0 rounded-[4px] border border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/10 px-1.5 py-[1px] text-[10.5px] font-semibold text-[var(--lc-accent)]"
-                      >
-                        Indexed · chunked read
-                      </span>
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid={`remove-attached-file-${file.name}`}
-                    onClick={() =>
-                      applyAttachedFilesUpdate((prev) =>
-                        prev.filter((item) => item.name !== file.name),
-                      )
-                    }
-                    aria-label={`Remove attached file ${file.name}`}
-                    className="ml-2 shrink-0 text-[var(--lc-panel-mute)] hover:text-[var(--lc-danger)]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-              {resolvedAttachedFiles.length > 1 && (
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    data-testid="clear-all-attached-files"
-                    onClick={() => applyAttachedFilesUpdate(() => [])}
-                    className="text-[11px] font-medium text-[var(--lc-panel-mute)] hover:text-[var(--lc-danger)]"
-                  >
-                    Clear all ({resolvedAttachedFiles.length} files)
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {attachedImages.length > 0 && (
-            <div
-              data-testid="composer-image-strip"
-              className="mb-2 flex flex-wrap gap-2"
-            >
-              {attachedImages.map((img) => (
-                <div
-                  key={img.id}
-                  data-testid="composer-attached-image"
-                  className="group relative flex items-center gap-2 rounded-[7px] border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] p-1.5 pr-7 text-[11.5px] text-[var(--lc-panel-ink)]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setLightboxImage(img)}
-                    className="h-11 w-11 shrink-0 overflow-hidden rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]"
-                    title="Preview image"
-                  >
-                    <img
-                      src={img.dataUrl}
-                      alt={img.name}
-                      className="h-full w-full object-cover"
-                    />
-                  </button>
-                  <div className="min-w-0 max-w-[140px]">
-                    <div className="truncate font-medium">{img.name}</div>
-                    <div className="text-[10.5px] text-[var(--lc-panel-mute)]">
-                      {img.width && img.height ? `${img.width}×${img.height} · ` : ''}
-                      {Math.max(1, Math.round(img.sizeBytes / 1024))} KB
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid={`remove-attached-image-${img.id}`}
-                    aria-label={`Remove ${img.name}`}
-                    onClick={() =>
-                      onAttachImages?.((prev) => prev.filter((item) => item.id !== img.id))
-                    }
-                    className="absolute top-1 right-1 rounded p-0.5 text-[var(--lc-panel-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+          <UploadPreviewStrip
+            variant="composer"
+            files={resolvedAttachedFiles}
+            images={attachedImages}
+            onRemoveFile={(filename) =>
+              applyAttachedFilesUpdate((prev) => prev.filter((item) => item.name !== filename))
+            }
+            onClearAllFiles={() => applyAttachedFilesUpdate(() => [])}
+            onRemoveImage={(imageId) =>
+              onAttachImages?.((prev) => prev.filter((item) => item.id !== imageId))
+            }
+            onPreviewImage={(img) => setLightboxImage(img)}
+          />
 
           {fileError && (
             <div className="mb-2 text-[12px] text-[var(--lc-danger)]" role="alert">
@@ -2364,14 +2281,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
             value={composerText}
             onChange={(e) => onComposerTextChange(e.target.value)}
             onKeyDown={handleKeyDown}
-            onPaste={handleComposerPaste}
             rows={2}
             placeholder={
               isVoiceListening
                 ? 'Listening... speak and your words will appear here'
                 : mode === 'agent'
-                  ? 'Describe a coding task, refactor, bug investigation, or paste an image...'
-                  : 'Message local model (or paste/upload images). Nothing leaves this device.'
+                  ? 'Describe a coding task, refactor, bug investigation, or paste/drop files...'
+                  : 'Message local model (or paste/drop files & images). Nothing leaves this device.'
             }
             className="w-full resize-none border-0 bg-transparent text-[length:calc(14.5px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none"
           />
@@ -2387,16 +2303,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 onChange={(e) => void handleFileChange(e)}
                 className="hidden"
               />
-              <button
-                type="button"
-                data-testid="attach-file-button"
-                onClick={() => fileInputRef.current?.click()}
-                aria-label="Attach files, documents, or photos"
-                title="Attach files, documents (PDF, DOCX, XLSX, PPTX, RTF, IPYNB), or photos (or paste/drop images)"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
-              >
-                <Paperclip className="h-3.5 w-3.5" />
-              </button>
+              <ComposerAddMenu
+                sections={composerAddMenuSections}
+                placement={isEmptySession ? 'below' : 'above'}
+                triggerTestId="attach-file-button"
+                menuTestId="composer-add-menu"
+                ariaLabel="Add files and tools"
+              />
 
               {/* Model & Effort Popover Selector */}
               <div ref={modelMenuRef} className="relative">

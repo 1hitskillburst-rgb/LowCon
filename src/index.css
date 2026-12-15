@@ -152,6 +152,26 @@
   *::-webkit-scrollbar-thumb:active {
     background-color: var(--lc-accent);
   }
+
+  .lc-upload-rail {
+    scrollbar-width: thin;
+    scrollbar-color: var(--lc-scroll-thumb) transparent;
+  }
+
+  .lc-upload-rail::-webkit-scrollbar {
+    height: 7px;
+  }
+
+  .lc-upload-rail::-webkit-scrollbar-thumb {
+    background-color: var(--lc-scroll-thumb);
+    border: 1px solid transparent;
+    border-radius: 9999px;
+    background-clip: padding-box;
+  }
+
+  .lc-upload-rail::-webkit-scrollbar-thumb:hover {
+    background-color: var(--lc-scroll-thumb-hover);
+  }
 }
 
 @keyframes lowcon-shimmer-sweep {
