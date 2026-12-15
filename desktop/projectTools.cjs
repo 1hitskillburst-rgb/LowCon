@@ -1085,11 +1085,13 @@ function searchInProjectFiles({
   };
 }
 
-function computeSimpleUnifiedDiff(relPath, beforeText, afterText, maxPreviewLines = 44) {
+function computeSimpleUnifiedDiff(relPath, beforeText, afterText, maxPreviewLines = 180) {
   const beforeNorm = String(beforeText ?? '').replace(/\r\n/g, '\n');
   const afterNorm = String(afterText ?? '').replace(/\r\n/g, '\n');
   const oldLines = beforeNorm === '' ? [] : beforeNorm.split('\n');
   const newLines = afterNorm === '' ? [] : afterNorm.split('\n');
+  if (oldLines.length > 0 && oldLines[oldLines.length - 1] === '') oldLines.pop();
+  if (newLines.length > 0 && newLines[newLines.length - 1] === '') newLines.pop();
 
   let prefix = 0;
   while (
@@ -1109,12 +1111,14 @@ function computeSimpleUnifiedDiff(relPath, beforeText, afterText, maxPreviewLine
     suffix += 1;
   }
 
-  const removedSlice = oldLines.slice(prefix, oldLines.length - suffix);
-  const addedSlice = newLines.slice(prefix, newLines.length - suffix);
-  const linesRemoved = removedSlice.length;
-  const linesAdded = addedSlice.length;
+  const midAStart = prefix;
+  const midAEnd = oldLines.length - suffix;
+  const midBStart = prefix;
+  const midBEnd = newLines.length - suffix;
+  const m = midAEnd - midAStart;
+  const n = midBEnd - midBStart;
 
-  if (linesRemoved === 0 && linesAdded === 0) {
+  if (m === 0 && n === 0) {
     return {
       diffPreview: `(no line changes in ${relPath})`,
       linesAdded: 0,
@@ -1123,20 +1127,168 @@ function computeSimpleUnifiedDiff(relPath, beforeText, afterText, maxPreviewLine
     };
   }
 
-  const ctxBeforeStart = Math.max(0, prefix - 2);
-  const ctxBefore = oldLines.slice(ctxBeforeStart, prefix);
-  const ctxAfterEnd = Math.min(oldLines.length, oldLines.length - suffix + 2);
-  const ctxAfter = oldLines.slice(oldLines.length - suffix, ctxAfterEnd);
+  const rawOps = [];
+  for (let i = 0; i < prefix; i += 1) {
+    rawOps.push({ type: 'eq', text: newLines[i] });
+  }
 
-  const out = [
-    `@@ -${ctxBeforeStart + 1},${ctxBefore.length + linesRemoved + ctxAfter.length} +${ctxBeforeStart + 1},${ctxBefore.length + linesAdded + ctxAfter.length} @@ ${relPath}`,
-  ];
-  for (const line of ctxBefore) out.push(` ${line}`);
-  for (const line of removedSlice) out.push(`-${line}`);
-  for (const line of addedSlice) out.push(`+${line}`);
-  for (const line of ctxAfter) out.push(` ${line}`);
+  if (m === 0) {
+    for (let j = midBStart; j < midBEnd; j += 1) {
+      rawOps.push({ type: 'add', text: newLines[j] });
+    }
+  } else if (n === 0) {
+    for (let i = midAStart; i < midAEnd; i += 1) {
+      rawOps.push({ type: 'del', text: oldLines[i] });
+    }
+  } else if (m * n <= 1_500_000) {
+    const stride = n + 1;
+    const dp = new Int32Array((m + 1) * stride);
+    for (let i = m - 1; i >= 0; i -= 1) {
+      const row = i * stride;
+      const nextRow = (i + 1) * stride;
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (oldLines[midAStart + i] === newLines[midBStart + j]) {
+          dp[row + j] = dp[nextRow + j + 1] + 1;
+        } else {
+          const down = dp[nextRow + j];
+          const right = dp[row + j + 1];
+          dp[row + j] = down >= right ? down : right;
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (oldLines[midAStart + i] === newLines[midBStart + j]) {
+        rawOps.push({ type: 'eq', text: newLines[midBStart + j] });
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+        rawOps.push({ type: 'del', text: oldLines[midAStart + i] });
+        i += 1;
+      } else {
+        rawOps.push({ type: 'add', text: newLines[midBStart + j] });
+        j += 1;
+      }
+    }
+    while (i < m) {
+      rawOps.push({ type: 'del', text: oldLines[midAStart + i] });
+      i += 1;
+    }
+    while (j < n) {
+      rawOps.push({ type: 'add', text: newLines[midBStart + j] });
+      j += 1;
+    }
+  } else {
+    for (let i = midAStart; i < midAEnd; i += 1) {
+      rawOps.push({ type: 'del', text: oldLines[i] });
+    }
+    for (let j = midBStart; j < midBEnd; j += 1) {
+      rawOps.push({ type: 'add', text: newLines[j] });
+    }
+  }
 
+  for (let s = 0; s < suffix; s += 1) {
+    rawOps.push({ type: 'eq', text: newLines[midBEnd + s] });
+  }
+
+  // Group all deletions (-) before additions (+) in every contiguous change block
+  const ops = [];
+  let delRun = [];
+  let addRun = [];
+  const flushRuns = () => {
+    if (delRun.length > 0) {
+      ops.push(...delRun);
+      delRun = [];
+    }
+    if (addRun.length > 0) {
+      ops.push(...addRun);
+      addRun = [];
+    }
+  };
+  for (const op of rawOps) {
+    if (op.type === 'del') delRun.push(op);
+    else if (op.type === 'add') addRun.push(op);
+    else {
+      flushRuns();
+      ops.push(op);
+    }
+  }
+  flushRuns();
+
+  let linesAdded = 0;
+  let linesRemoved = 0;
+  const changedIndices = [];
+  for (let idx = 0; idx < ops.length; idx += 1) {
+    if (ops[idx].type === 'add') {
+      linesAdded += 1;
+      changedIndices.push(idx);
+    } else if (ops[idx].type === 'del') {
+      linesRemoved += 1;
+      changedIndices.push(idx);
+    }
+  }
+
+  if (changedIndices.length === 0) {
+    return {
+      diffPreview: `(no line changes in ${relPath})`,
+      linesAdded: 0,
+      linesRemoved: 0,
+      truncated: false,
+    };
+  }
+
+  const contextLines = 3;
+  const ranges = [];
+  for (const idx of changedIndices) {
+    const start = Math.max(0, idx - contextLines);
+    const end = Math.min(ops.length - 1, idx + contextLines);
+    const last = ranges[ranges.length - 1];
+    if (last && start <= last.end + 1) {
+      last.end = Math.max(last.end, end);
+    } else {
+      ranges.push({ start, end });
+    }
+  }
+
+  const out = [];
   let truncated = false;
+  for (const range of ranges) {
+    let seenA = 0;
+    let seenB = 0;
+    for (let k = 0; k < range.start; k += 1) {
+      if (ops[k].type === 'eq') {
+        seenA += 1;
+        seenB += 1;
+      } else if (ops[k].type === 'del') {
+        seenA += 1;
+      } else {
+        seenB += 1;
+      }
+    }
+    let countA = 0;
+    let countB = 0;
+    const body = [];
+    for (let k = range.start; k <= range.end; k += 1) {
+      const op = ops[k];
+      if (op.type === 'eq') {
+        countA += 1;
+        countB += 1;
+        body.push(` ${op.text}`);
+      } else if (op.type === 'del') {
+        countA += 1;
+        body.push(`-${op.text}`);
+      } else {
+        countB += 1;
+        body.push(`+${op.text}`);
+      }
+    }
+    const startA = countA === 0 ? seenA : seenA + 1;
+    const startB = countB === 0 ? seenB : seenB + 1;
+    out.push(`@@ -${startA},${countA} +${startB},${countB} @@ ${relPath}`);
+    out.push(...body);
+  }
+
   if (out.length > maxPreviewLines) {
     const omitted = out.length - maxPreviewLines;
     out.splice(maxPreviewLines, omitted, `... (${omitted} more diff lines omitted)`);

@@ -436,6 +436,7 @@ export interface AppSettings {
   modelDisplayAliases?: Record<string, string>;
   modelIconOverrides?: Record<string, ModelOrigin>;
   allowAiFileEdits: boolean;
+  codeRunnerEnabled?: boolean;
   localPermissionMode?: LocalPermissionMode;
   connectionStatus: string;
   storageNamespace: string;

@@ -315,32 +315,79 @@ export function buildSyntheticCreateDiff(
   };
 }
 
+function stripLeadingUnifiedFileHeaders(diffText: string): string {
+  const lines = diffText.split('\n');
+  let start = 0;
+  if (lines[start]?.startsWith('--- ')) start += 1;
+  if (lines[start]?.startsWith('+++ ')) start += 1;
+  return lines.slice(start).join('\n');
+}
+
+export interface UpsertFileChangeOptions {
+  /**
+   * When true, replaces the existing entry's diffText and +/- line counts with the
+   * incoming net diff (computed from the turn's pre-edit baseline to current content)
+   * instead of summing/concatenating repeated edits to the same file.
+   */
+  replaceExisting?: boolean;
+  /** Optional previous path (e.g. before a rename) to match against existing entries. */
+  matchPath?: string;
+}
+
 /**
- * Upserts a file change into a turn's `fileChanges` list, merging multiple edits
- * to the same path while preserving cumulative line counts and combined diff hunks.
+ * Upserts a file change into a turn's `fileChanges` list, merging or replacing multiple edits
+ * to the same path while keeping diff hunks clean.
  */
 export function upsertMessageFileChange(
   existing: MessageFileChange[],
   incoming: MessageFileChange,
+  options?: UpsertFileChangeOptions,
 ): MessageFileChange[] {
   const normPath = incoming.path.trim().replace(/^\/+/, '');
+  const normMatchPath = options?.matchPath
+    ? options.matchPath.trim().replace(/^\/+/, '').toLowerCase()
+    : '';
   const normalizedIncoming: MessageFileChange = { ...incoming, path: normPath };
-  const idx = existing.findIndex(
-    (c) => c.path.trim().replace(/^\/+/, '').toLowerCase() === normPath.toLowerCase(),
-  );
+  const idx = existing.findIndex((c) => {
+    const existingLower = c.path.trim().replace(/^\/+/, '').toLowerCase();
+    return (
+      existingLower === normPath.toLowerCase() ||
+      (normMatchPath.length > 0 && existingLower === normMatchPath)
+    );
+  });
   if (idx < 0) {
     return [...existing, normalizedIncoming];
   }
   const prev = existing[idx];
+  if (options?.replaceExisting) {
+    const replaced: MessageFileChange = {
+      ...prev,
+      path: normPath,
+      action: prev.action === 'created' ? 'created' : normalizedIncoming.action,
+      addedLines: normalizedIncoming.addedLines,
+      removedLines: normalizedIncoming.removedLines,
+      diffText: normalizedIncoming.diffText || prev.diffText,
+      contentPreview: normalizedIncoming.contentPreview ?? prev.contentPreview,
+    };
+    return existing.map((item, i) => (i === idx ? replaced : item));
+  }
+
+  let combinedDiff = normalizedIncoming.diffText || prev.diffText;
+  if (prev.diffText && normalizedIncoming.diffText && prev.diffText !== normalizedIncoming.diffText) {
+    const prevHasHeader = prev.diffText.startsWith('--- ');
+    const incomingBody = prevHasHeader
+      ? stripLeadingUnifiedFileHeaders(normalizedIncoming.diffText)
+      : normalizedIncoming.diffText;
+    combinedDiff = incomingBody ? `${prev.diffText}\n${incomingBody}` : prev.diffText;
+  }
+
   const merged: MessageFileChange = {
     ...prev,
+    path: normPath,
     action: prev.action === 'created' ? 'created' : normalizedIncoming.action,
     addedLines: prev.addedLines + normalizedIncoming.addedLines,
     removedLines: prev.removedLines + normalizedIncoming.removedLines,
-    diffText:
-      prev.diffText && normalizedIncoming.diffText && prev.diffText !== normalizedIncoming.diffText
-        ? `${prev.diffText}\n\n${normalizedIncoming.diffText}`
-        : normalizedIncoming.diffText || prev.diffText,
+    diffText: combinedDiff,
     contentPreview: normalizedIncoming.contentPreview ?? prev.contentPreview,
   };
   return existing.map((item, i) => (i === idx ? merged : item));
@@ -363,3 +410,156 @@ export function summarizeFileChanges(changes: MessageFileChange[]): {
     totalRemoved,
   };
 }
+
+export interface UnifiedDiffDisplayRow {
+  kind: 'meta' | 'hunk' | 'context' | 'del' | 'add' | 'note';
+  oldLine: number | null;
+  newLine: number | null;
+  marker: ' ' | '-' | '+' | '';
+  /** Line content without the leading diff sign (+/- /space) for code lines; full line for meta/hunk/note. */
+  text: string;
+  rawLine: string;
+}
+
+const HUNK_HEADER_RE = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/;
+
+/**
+ * Parses a unified diff string into display rows with real old/new line numbers
+ * and canonical GitHub-style chunk grouping (all `-` deletions in a contiguous
+ * edit block rendered together before all `+` additions).
+ */
+export function parseUnifiedDiffDisplayRows(diffText: string): UnifiedDiffDisplayRow[] {
+  if (!diffText) return [];
+  const rawLines = diffText.replace(/\r\n/g, '\n').split('\n');
+  const rows: UnifiedDiffDisplayRow[] = [];
+  let delRun: UnifiedDiffDisplayRow[] = [];
+  let addRun: UnifiedDiffDisplayRow[] = [];
+
+  let oldLine = 1;
+  let newLine = 1;
+  let hasSeenHunk = false;
+
+  const flushRuns = () => {
+    if (delRun.length > 0) {
+      rows.push(...delRun);
+      delRun = [];
+    }
+    if (addRun.length > 0) {
+      rows.push(...addRun);
+      addRun = [];
+    }
+  };
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const rawLine = rawLines[i];
+
+    // Skip trailing empty artifact line from a trailing newline
+    if (i === rawLines.length - 1 && rawLine === '' && rows.length + delRun.length + addRun.length > 0) {
+      break;
+    }
+
+    if (rawLine.startsWith('--- ') || rawLine.startsWith('+++ ')) {
+      flushRuns();
+      rows.push({
+        kind: 'meta',
+        oldLine: null,
+        newLine: null,
+        marker: '',
+        text: rawLine,
+        rawLine,
+      });
+      continue;
+    }
+
+    const hunkMatch = HUNK_HEADER_RE.exec(rawLine);
+    if (hunkMatch) {
+      flushRuns();
+      oldLine = Number(hunkMatch[1]);
+      newLine = Number(hunkMatch[3]);
+      hasSeenHunk = true;
+      rows.push({
+        kind: 'hunk',
+        oldLine: null,
+        newLine: null,
+        marker: '',
+        text: rawLine,
+        rawLine,
+      });
+      continue;
+    }
+
+    if (
+      rawLine.startsWith('... ') ||
+      rawLine === '\\ No newline at end of file' ||
+      (!hasSeenHunk && rawLine.trim() === '')
+    ) {
+      flushRuns();
+      if (rawLine.trim() !== '') {
+        rows.push({
+          kind: 'note',
+          oldLine: null,
+          newLine: null,
+          marker: '',
+          text: rawLine,
+          rawLine,
+        });
+      }
+      continue;
+    }
+
+    if (rawLine.startsWith('-')) {
+      delRun.push({
+        kind: 'del',
+        oldLine: hasSeenHunk ? oldLine : null,
+        newLine: null,
+        marker: '-',
+        text: rawLine.slice(1),
+        rawLine,
+      });
+      if (hasSeenHunk) oldLine += 1;
+      continue;
+    }
+
+    if (rawLine.startsWith('+')) {
+      addRun.push({
+        kind: 'add',
+        oldLine: null,
+        newLine: hasSeenHunk ? newLine : null,
+        marker: '+',
+        text: rawLine.slice(1),
+        rawLine,
+      });
+      if (hasSeenHunk) newLine += 1;
+      continue;
+    }
+
+    flushRuns();
+    if (rawLine.startsWith(' ')) {
+      rows.push({
+        kind: 'context',
+        oldLine: hasSeenHunk ? oldLine : null,
+        newLine: hasSeenHunk ? newLine : null,
+        marker: ' ',
+        text: rawLine.slice(1),
+        rawLine,
+      });
+      if (hasSeenHunk) {
+        oldLine += 1;
+        newLine += 1;
+      }
+    } else {
+      rows.push({
+        kind: 'note',
+        oldLine: null,
+        newLine: null,
+        marker: '',
+        text: rawLine,
+        rawLine,
+      });
+    }
+  }
+
+  flushRuns();
+  return rows;
+}
+

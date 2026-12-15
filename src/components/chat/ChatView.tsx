@@ -18,6 +18,7 @@ import {
   FileText,
   FolderOpen,
   FolderPlus,
+  GitCompareArrows,
   Globe,
   Image,
   Lock,
@@ -102,12 +103,14 @@ import {
   type Session,
   type VoiceDictationSettings,
   type WorkerStatus,
+  type WorkspaceFile,
 } from '../../core/types';
 import {
   AgentActionEntriesList,
   AgentActionsDropdown,
   resolveAgentActionEntries,
 } from './AgentActionsDropdown';
+import { CompareFilesModal, type CompareFileCandidate } from './CompareFilesModal';
 import { ContextStrip } from './ContextBudgetViz';
 import { DiffReviewBar } from './DiffReviewBar';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -118,6 +121,7 @@ import {
 import { LowConLogoMark } from '../layout/LowConBrand';
 import { MarkdownMessage, PromptMathText } from './MarkdownMessage';
 import { ModelOriginIcon } from './ModelOriginIcon';
+import { ScopeFolderModal } from './ScopeFolderModal';
 import { UploadPreviewStrip } from './UploadPreviewStrip';
 
 const EFFORT_OPTIONS: Array<{ id: EffortLevel; label: string }> = [
@@ -609,6 +613,11 @@ interface ChatViewProps {
   mode?: 'chat' | 'agent';
   username?: string;
   projectRootDir?: string;
+  projectToolsEnabled?: boolean;
+  onUpdateProjectTools?: (next: { enabled: boolean; rootDir: string }) => void;
+  workspaceFiles?: WorkspaceFile[];
+  codeRunnerEnabled?: boolean;
+  onToggleCodeRunner?: (enabled: boolean) => void;
   onOpenFolderSidebar?: () => void;
   onOpenInferenceSettings?: () => void;
   onOpenModelsTab?: () => void;
@@ -690,6 +699,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   mode = 'chat',
   username,
   projectRootDir = '',
+  projectToolsEnabled = false,
+  onUpdateProjectTools,
+  workspaceFiles = [],
+  codeRunnerEnabled = false,
+  onToggleCodeRunner,
   onOpenFolderSidebar,
   onOpenInferenceSettings,
   onOpenModelsTab,
@@ -769,6 +783,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [fileError, setFileError] = useState<string | null>(null);
   const [isComposerDragOver, setIsComposerDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<AttachedImageAttachment | null>(null);
+  const [showScopeFolderModal, setShowScopeFolderModal] = useState(false);
+  const [showCompareFilesModal, setShowCompareFilesModal] = useState(false);
   const [summaryCreatedNotice, setSummaryCreatedNotice] = useState(false);
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [showModelEffortMenu, setShowModelEffortMenu] = useState(false);
@@ -1278,25 +1294,162 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   };
 
-  const composerAddMenuSections = useMemo<ComposerAddMenuSection[]>(
-    () => [
-      {
-        id: 'attachments',
-        items: [
-          {
-            id: 'upload-files',
-            label: 'Upload files',
-            icon: <Paperclip className="h-4 w-4" />,
-            testId: 'composer-menu-upload-files',
-            title:
-              'Upload documents, archives, code, or images (or paste/drag them into the chat bar)',
-            onSelect: () => fileInputRef.current?.click(),
-          },
-        ],
-      },
-    ],
-    [],
+  const attachSingleFile = (nextFile: AttachedFileAttachment) => {
+    setFileError(null);
+    if (onAttachFiles) {
+      onAttachFiles((prev) => {
+        const merged = [...prev];
+        const idx = merged.findIndex(
+          (item) => item.name.toLowerCase() === nextFile.name.toLowerCase(),
+        );
+        if (idx >= 0) {
+          merged[idx] = nextFile;
+        } else if (merged.length < MAX_ATTACHED_FILES_PER_MESSAGE) {
+          merged.push(nextFile);
+        } else {
+          setFileError(`You can attach up to ${MAX_ATTACHED_FILES_PER_MESSAGE} files per message.`);
+        }
+        return merged;
+      });
+    } else if (onAttachFile) {
+      onAttachFile(nextFile);
+    }
+  };
+
+  const compareFileCandidates = useMemo<CompareFileCandidate[]>(() => {
+    const list: CompareFileCandidate[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (id: string, name: string, sourceLabel: string, content: string) => {
+      const key = `${sourceLabel}:${name.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push({ id, name, sourceLabel, content });
+    };
+    for (const att of resolvedAttachedFiles) {
+      addCandidate(`att:${att.name}`, att.name, 'Attached', att.content);
+    }
+    for (const wf of workspaceFiles) {
+      addCandidate(`ws:${wf.id}`, wf.filename, 'Files tab', wf.content);
+    }
+    for (const msg of session.messages) {
+      for (const att of msg.attachedFiles ?? []) {
+        addCandidate(`msg_att:${msg.id}:${att.name}`, att.name, 'Session', att.content);
+      }
+      for (const gen of msg.generatedFiles ?? []) {
+        addCandidate(`msg_gen:${gen.id}`, gen.filename, 'Generated', gen.content);
+      }
+    }
+    return list;
+  }, [resolvedAttachedFiles, workspaceFiles, session.messages]);
+
+  const attachedFileNamesLower = useMemo(
+    () => new Set(resolvedAttachedFiles.map((f) => f.name.toLowerCase())),
+    [resolvedAttachedFiles],
   );
+
+  const isLocalFolderScoped = Boolean(projectToolsEnabled && projectRootDir.trim());
+  const scopedFolderBasename = projectRootDir.trim() ? getBasenameFromPath(projectRootDir) : '';
+
+  const composerAddMenuSections = useMemo<ComposerAddMenuSection[]>(() => {
+    const workspaceMenuItem =
+      workspaceFiles.length > 0
+        ? {
+            id: 'attach-workspace-file',
+            label: 'Attach Workspace file',
+            icon: <FileText className="h-4 w-4" />,
+            testId: 'composer-menu-attach-workspace-file',
+            hint: `${workspaceFiles.length}`,
+            title: 'Attach a saved file from your Files tab',
+            children: workspaceFiles.map((wf) => {
+              const isAttached = attachedFileNamesLower.has(wf.filename.toLowerCase());
+              return {
+                id: `ws-file-${wf.id}`,
+                label: wf.filename,
+                icon: <FileTypeIcon filename={wf.filename} size={15} />,
+                hint: `${countLines(wf.content)}L`,
+                active: isAttached,
+                title: isAttached
+                  ? `${wf.filename} is already attached (click to refresh)`
+                  : `Attach ${wf.filename} from Files tab`,
+                testId: `composer-menu-ws-file-${wf.filename}`,
+                onSelect: () => attachSingleFile({ name: wf.filename, content: wf.content }),
+              };
+            }),
+          }
+        : {
+            id: 'attach-workspace-file',
+            label: 'Attach Workspace file',
+            icon: <FileText className="h-4 w-4" />,
+            testId: 'composer-menu-attach-workspace-file',
+            hint: 'Empty',
+            disabled: true,
+            title: 'Save a file to the Files tab first to attach it here',
+          };
+
+    const inputsSection: ComposerAddMenuSection = {
+      id: 'inputs',
+      items: [
+        {
+          id: 'upload-files',
+          label: 'Upload files',
+          icon: <Paperclip className="h-4 w-4" />,
+          testId: 'composer-menu-upload-files',
+          title:
+            'Upload documents, archives, code, or images (or paste/drag them into the chat bar)',
+          onSelect: () => fileInputRef.current?.click(),
+        },
+        workspaceMenuItem,
+        {
+          id: 'scope-local-folder',
+          label: 'Scope local folder',
+          icon: <FolderPlus className="h-4 w-4" />,
+          testId: 'composer-menu-scope-local-folder',
+          hint: isLocalFolderScoped ? scopedFolderBasename : undefined,
+          active: isLocalFolderScoped,
+          title: isLocalFolderScoped
+            ? `Scoped to ${projectRootDir} — click to change or unscope`
+            : 'Scope read, search, and diff tools to one local folder',
+          onSelect: () => setShowScopeFolderModal(true),
+        },
+      ],
+    };
+
+    const toolsSection: ComposerAddMenuSection = {
+      id: 'tools',
+      items: [
+        {
+          id: 'code-data-runner',
+          label: 'Code & data runner',
+          icon: <Terminal className="h-4 w-4" />,
+          testId: 'composer-menu-code-runner',
+          hint: codeRunnerEnabled ? 'On' : undefined,
+          active: codeRunnerEnabled,
+          title: codeRunnerEnabled
+            ? 'Offline run_code & query_table tools enabled — click to disable (0 tokens when off)'
+            : 'Enable sandboxed offline run_code & query_table tools for math, scripts, and tables',
+          onSelect: () => onToggleCodeRunner?.(!codeRunnerEnabled),
+        },
+        {
+          id: 'compare-two-files',
+          label: 'Compare two files',
+          icon: <GitCompareArrows className="h-4 w-4" />,
+          testId: 'composer-menu-compare-files',
+          title: 'Compute an offline unified diff between two files and attach only changed lines',
+          onSelect: () => setShowCompareFilesModal(true),
+        },
+      ],
+    };
+
+    return [inputsSection, toolsSection];
+  }, [
+    workspaceFiles,
+    attachedFileNamesLower,
+    isLocalFolderScoped,
+    scopedFolderBasename,
+    projectRootDir,
+    codeRunnerEnabled,
+    onToggleCodeRunner,
+  ]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -2604,6 +2757,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <Brain className="block h-[14px] w-[14px] shrink-0 -translate-y-[1px]" />
                 <span className="leading-[1]">Memory</span>
               </button>
+
+              {codeRunnerEnabled && (
+                <button
+                  type="button"
+                  data-testid="composer-code-runner-active-toggle"
+                  onClick={() => onToggleCodeRunner?.(false)}
+                  aria-pressed={true}
+                  title="Code & data runner active (run_code + query_table) — click to turn off"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium text-[var(--lc-accent)] transition-colors hover:bg-[var(--lc-surf-hover)]"
+                >
+                  <Terminal className="block h-[14px] w-[14px] shrink-0 -translate-y-[1px]" />
+                  <span className="leading-[1]">Code</span>
+                </button>
+              )}
+
+              {mode === 'chat' && isLocalFolderScoped && (
+                <button
+                  type="button"
+                  data-testid="composer-scoped-folder-indicator"
+                  onClick={() => setShowScopeFolderModal(true)}
+                  title={`Scoped folder: ${projectRootDir} — click to change or unscope`}
+                  className="inline-flex h-7 max-w-[140px] items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium text-[var(--lc-accent)] transition-colors hover:bg-[var(--lc-surf-hover)]"
+                >
+                  <FolderOpen className="block h-[14px] w-[14px] shrink-0 -translate-y-[1px]" />
+                  <span className="truncate leading-[1]">{scopedFolderBasename}</span>
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -2933,6 +3113,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       )}
+
+      <ScopeFolderModal
+        open={showScopeFolderModal}
+        currentRootDir={projectRootDir}
+        projectToolsEnabled={projectToolsEnabled}
+        onClose={() => setShowScopeFolderModal(false)}
+        onApply={(next) => onUpdateProjectTools?.(next)}
+        onOpenFolderSidebar={onOpenFolderSidebar}
+      />
+
+      <CompareFilesModal
+        open={showCompareFilesModal}
+        candidates={compareFileCandidates}
+        onClose={() => setShowCompareFilesModal(false)}
+        onAttachDiff={(diffAtt) => attachSingleFile(diffAtt)}
+      />
     </div>
   );
 };

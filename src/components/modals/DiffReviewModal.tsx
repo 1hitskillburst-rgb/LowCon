@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, FileDiff, X } from 'lucide-react';
 import {
   getDisplayBasename,
+  parseUnifiedDiffDisplayRows,
   summarizeFileChanges,
 } from '../../core/agentActions';
 import { copyTextToClipboard } from '../../core/clipboard';
@@ -70,9 +71,25 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
     [fileChanges, selectedPath],
   );
 
-  if (!isOpen || fileChanges.length === 0 || !activeChange) return null;
+  const parsedRows = useMemo(
+    () => parseUnifiedDiffDisplayRows(activeChange?.diffText || ''),
+    [activeChange?.diffText],
+  );
 
-  const diffLines = (activeChange.diffText || '').split('\n');
+  const visibleRows = useMemo(() => {
+    const metaRows = parsedRows.filter((row) => row.kind === 'meta');
+    let isRename = false;
+    if (metaRows.length >= 2) {
+      const oldMeta = metaRows[0].text.replace(/^---\s+(?:a\/)?/, '').trim();
+      const newMeta = metaRows[1].text.replace(/^\+\+\+\s+(?:b\/)?/, '').trim();
+      if (oldMeta && newMeta && oldMeta !== newMeta) {
+        isRename = true;
+      }
+    }
+    return isRename ? parsedRows : parsedRows.filter((row) => row.kind !== 'meta');
+  }, [parsedRows]);
+
+  if (!isOpen || fileChanges.length === 0 || !activeChange) return null;
 
   const handleCopyDiff = async () => {
     const ok = await copyTextToClipboard(activeChange.diffText || '');
@@ -234,28 +251,64 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
             </div>
 
             <div className="min-h-0 flex-1 overflow-auto font-mono text-[12px] leading-[20px]">
-              <div className="min-w-max py-2">
-                {diffLines.map((line, idx) => {
-                  const isAdd = line.startsWith('+') && !line.startsWith('+++');
-                  const isDel = line.startsWith('-') && !line.startsWith('---');
-                  const isHunk = line.startsWith('@@');
+              <div className="min-w-max py-2" data-testid="diff-review-rows">
+                {visibleRows.map((row, idx) => {
+                  if (row.kind === 'hunk') {
+                    return (
+                      <div
+                        key={`${activeChange.id}-diff-${idx}`}
+                        data-diff-kind="hunk"
+                        className="flex whitespace-pre border-y border-[var(--lc-accent)]/15 bg-[var(--lc-accent)]/10 pr-4 pl-3 py-1 font-semibold text-[var(--lc-accent)] first:border-t-0"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="mr-2 inline-flex w-[4.5rem] shrink-0 select-none justify-end border-r border-[var(--lc-accent)]/20 pr-2 text-[11px] text-[var(--lc-accent)]/60"
+                        >
+                          ···
+                        </span>
+                        <span className="pl-1">{row.text}</span>
+                      </div>
+                    );
+                  }
+                  if (row.kind === 'meta' || row.kind === 'note') {
+                    return (
+                      <div
+                        key={`${activeChange.id}-diff-${idx}`}
+                        data-diff-kind={row.kind}
+                        className="flex whitespace-pre pr-4 pl-3 py-0.5 text-[11.5px] italic text-[var(--lc-code-mute)]"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="mr-2 inline-block w-[4.5rem] shrink-0 select-none border-r border-[var(--lc-code-border)]/70 pr-2"
+                        />
+                        <span className="pl-1">{row.text}</span>
+                      </div>
+                    );
+                  }
+                  const isAdd = row.kind === 'add';
+                  const isDel = row.kind === 'del';
                   return (
                     <div
                       key={`${activeChange.id}-diff-${idx}`}
-                      className={`flex whitespace-pre px-4 ${
+                      data-diff-kind={row.kind}
+                      className={`flex whitespace-pre pr-4 pl-3 ${
                         isAdd
                           ? 'bg-[var(--lc-success)]/14 text-[var(--lc-success)]'
                           : isDel
                             ? 'bg-[var(--lc-danger)]/14 text-[var(--lc-danger)]'
-                            : isHunk
-                              ? 'bg-[var(--lc-accent)]/10 py-0.5 font-semibold text-[var(--lc-accent)]'
-                              : 'text-[var(--lc-code-text)]'
+                            : 'text-[var(--lc-code-text)]'
                       }`}
                     >
-                      <span className="mr-4 inline-block w-8 shrink-0 select-none text-right text-[11px] text-[var(--lc-code-mute)]/70 tabular-nums">
-                        {idx + 1}
+                      <span className="inline-block w-9 shrink-0 select-none pr-2 text-right text-[11px] text-[var(--lc-code-mute)]/65 tabular-nums">
+                        {row.oldLine ?? ''}
                       </span>
-                      <span>{line || ' '}</span>
+                      <span className="mr-2 inline-block w-9 shrink-0 select-none border-r border-[var(--lc-code-border)]/70 pr-2 text-right text-[11px] text-[var(--lc-code-mute)]/65 tabular-nums">
+                        {row.newLine ?? ''}
+                      </span>
+                      <span className="inline-block w-4 shrink-0 select-none text-center font-semibold">
+                        {row.marker}
+                      </span>
+                      <span>{row.text || ' '}</span>
                     </div>
                   );
                 })}

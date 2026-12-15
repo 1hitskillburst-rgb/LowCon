@@ -545,6 +545,9 @@ const COMPACT_TIER1_DESCRIPTIONS: Record<string, string> = {
   delete_memory_note: 'Delete memory.',
   save_workspace_file: 'Save Files tab.',
   create_file: 'Create file.',
+  run_code: 'Run offline JS sandbox (FILES, parseTable).',
+  query_table: 'Query/filter/group CSV/TSV/JSON/XLSX table.',
+  compare_files: 'Unified diff between two files.',
 };
 
 /**
@@ -593,6 +596,38 @@ export function compactTier1ToolDefinition(def: ToolDefinition): ToolDefinition 
         regex: { type: 'boolean' },
       },
       required: ['query'],
+    };
+  } else if (name === 'query_table') {
+    parameters = {
+      type: 'object',
+      properties: {
+        filename: { type: 'string' },
+        operation: { type: 'string' },
+        where: { type: 'array' },
+        group_by: { type: 'string' },
+        aggregates: { type: 'array' },
+        sort_by: { type: 'string' },
+        sort_dir: { type: 'string' },
+        limit: { type: 'integer' },
+      },
+    };
+  } else if (name === 'compare_files') {
+    parameters = {
+      type: 'object',
+      properties: {
+        file_a: { type: 'string' },
+        file_b: { type: 'string' },
+        ignore_whitespace: { type: 'boolean' },
+      },
+    };
+  } else if (name === 'run_code') {
+    parameters = {
+      type: 'object',
+      properties: {
+        code: { type: 'string' },
+        timeout_ms: { type: 'integer' },
+      },
+      required: ['code'],
     };
   }
 

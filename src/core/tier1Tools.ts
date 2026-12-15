@@ -24,6 +24,14 @@ import {
   filterAndSortWorkspaceFiles,
   upsertWorkspaceFile,
 } from './workspaceFiles';
+import {
+  COMPARE_FILES_TOOL_DEFINITION,
+  COMPARE_FILES_TOOL_NAME,
+  QUERY_TABLE_TOOL_DEFINITION,
+  QUERY_TABLE_TOOL_NAME,
+  RUN_CODE_TOOL_DEFINITION,
+  RUN_CODE_TOOL_NAME,
+} from './offlineDataTools';
 
 export const CALCULATE_TOOL_NAME = 'calculate';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
@@ -538,6 +546,9 @@ const TIER1_POLICY_BULLETS: Record<string, string> = {
   [LIST_WORKSPACE_FILES_TOOL_NAME]: `- \`${LIST_WORKSPACE_FILES_TOOL_NAME}\`: List files stored in the persistent Files tab.`,
   [SAVE_WORKSPACE_FILE_TOOL_NAME]: `- \`${SAVE_WORKSPACE_FILE_TOOL_NAME}\`: ONLY use when the user explicitly asks to save/remember a file in the persistent Files tab—never call automatically.`,
   [DELETE_FILE_TOOL_NAME]: `- \`${DELETE_FILE_TOOL_NAME}\`: Delete a file strictly from the persistent Files tab (never disk files; asks confirmation and respects file locks).`,
+  [RUN_CODE_TOOL_NAME]: `- \`${RUN_CODE_TOOL_NAME}\`: Execute sandboxed offline JavaScript with a strict timeout; use \`console.log()\` or \`return\`, and read attached/workspace text via \`FILES[name]\` or \`parseTable(name)\`.`,
+  [QUERY_TABLE_TOOL_NAME]: `- \`${QUERY_TABLE_TOOL_NAME}\`: Deterministically inspect schema, filter, sort, group, or aggregate CSV/TSV/JSON/spreadsheet attachments.`,
+  [COMPARE_FILES_TOOL_NAME]: `- \`${COMPARE_FILES_TOOL_NAME}\`: Compute a deterministic unified diff and exact line change counts between two files or text snippets.`,
 };
 
 /**
@@ -585,6 +596,9 @@ export function selectToolsForPromptBudget(
     hasScopedProjectFolder?: boolean;
     memoryRetrievalEnabled?: boolean;
     useCompactToolSchemas?: boolean;
+    codeRunnerEnabled?: boolean;
+    hasTabularFiles?: boolean;
+    canCompareFiles?: boolean;
   } = {
     hasAttachments: false,
     hasGeneratedFiles: false,
@@ -594,11 +608,40 @@ export function selectToolsForPromptBudget(
   const shouldCompact =
     Boolean(options.useCompactToolSchemas) ||
     modelContextLimit <= 4096 ||
-    (options.sessionKind === 'agent' && modelContextLimit <= 16384);
+    ((options.sessionKind === 'agent' ||
+      options.hasScopedProjectFolder ||
+      options.codeRunnerEnabled ||
+      options.hasTabularFiles) &&
+      modelContextLimit <= 16384);
+  const appendOfflineDataTools = (list: ToolDefinition[]): ToolDefinition[] => {
+    const out = [...list];
+    const existing = new Set(out.map((t) => t.function.name));
+    if (options.codeRunnerEnabled && modelContextLimit >= 2048) {
+      if (!existing.has(RUN_CODE_TOOL_NAME)) {
+        out.push(RUN_CODE_TOOL_DEFINITION);
+        existing.add(RUN_CODE_TOOL_NAME);
+      }
+      if (!existing.has(QUERY_TABLE_TOOL_NAME)) {
+        out.push(QUERY_TABLE_TOOL_DEFINITION);
+        existing.add(QUERY_TABLE_TOOL_NAME);
+      }
+    } else if (options.hasTabularFiles && modelContextLimit >= 2048) {
+      if (!existing.has(QUERY_TABLE_TOOL_NAME)) {
+        out.push(QUERY_TABLE_TOOL_DEFINITION);
+        existing.add(QUERY_TABLE_TOOL_NAME);
+      }
+    }
+    if (options.canCompareFiles && modelContextLimit >= 4096 && !existing.has(COMPARE_FILES_TOOL_NAME)) {
+      out.push(COMPARE_FILES_TOOL_DEFINITION);
+      existing.add(COMPARE_FILES_TOOL_NAME);
+    }
+    return out;
+  };
   const finalize = (list: ToolDefinition[]) => {
+    const withOfflineTools = appendOfflineDataTools(list);
     const filtered = allowEdits
-      ? list
-      : list.filter(
+      ? withOfflineTools
+      : withOfflineTools.filter(
           (t) => t.function.name !== EDIT_FILE_TOOL_NAME && t.function.name !== DELETE_FILE_TOOL_NAME,
         );
     return shouldCompact ? filtered.map(compactTier1ToolDefinition) : filtered;
@@ -726,6 +769,12 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Deleting memory note...';
     case SAVE_WORKSPACE_FILE_TOOL_NAME:
       return 'Saving to Files tab...';
+    case RUN_CODE_TOOL_NAME:
+      return 'Running code in offline sandbox...';
+    case QUERY_TABLE_TOOL_NAME:
+      return 'Querying table data...';
+    case COMPARE_FILES_TOOL_NAME:
+      return 'Comparing files...';
     case 'list_files':
       return 'Listing project files...';
     case 'find_files':
@@ -3009,6 +3058,34 @@ function computeLineDiff(oldContent: string, newContent: string): {
     const ni = newLines.length - suffix + s;
     ops.push({ type: 'equal', oldLineNum: oi + 1, newLineNum: ni + 1, text: oldLines[oi] });
   }
+
+  // Group all deletions (-) before additions (+) within each contiguous change hunk
+  const normalizedOps: DiffLineOp[] = [];
+  let delRun: DiffLineOp[] = [];
+  let addRun: DiffLineOp[] = [];
+  const flushRuns = () => {
+    if (delRun.length > 0) {
+      normalizedOps.push(...delRun);
+      delRun = [];
+    }
+    if (addRun.length > 0) {
+      normalizedOps.push(...addRun);
+      addRun = [];
+    }
+  };
+  for (const op of ops) {
+    if (op.type === 'del') {
+      delRun.push(op);
+    } else if (op.type === 'add') {
+      addRun.push(op);
+    } else {
+      flushRuns();
+      normalizedOps.push(op);
+    }
+  }
+  flushRuns();
+  ops.length = 0;
+  ops.push(...normalizedOps);
 
   // Count linesChanged per contiguous change hunk: max(deleted, added)
   let linesChanged = 0;
