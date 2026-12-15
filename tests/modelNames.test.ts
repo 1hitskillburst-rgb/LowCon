@@ -21,9 +21,12 @@ import {
   pinModelAt,
   reorderPinnedModels,
   resolveModelDisplayName,
+  resolveModelEffortLevel,
   resolveModelOrigin,
   resolveModelSortOrder,
+  sanitizeModelEffortOverrides,
   sanitizePinnedModels,
+  setModelEffortOverride,
   sortAndPinLmModels,
   sortAndPinModelProfiles,
   togglePinnedModel,
@@ -479,12 +482,39 @@ test('PinnedModelsSetting and ChatView render custom pin controls and clean Memo
       onSaveAsNote: () => {},
     }),
   );
-  // Memory toggle reads just "Memory" (no "Memory on" / "Memory off") and preserves aria-pressed
+  // Memory toggle reads just "Memory" (no "Memory on" / "Memory off"), preserves aria-pressed, and has no persistent active box
   assert.match(chatHtml, /data-testid="composer-memory-toggle"[^>]*aria-pressed="true"/);
   assert.ok(chatHtml.includes('>Memory<'));
   assert.equal(chatHtml.includes('Memory on'), false);
   assert.equal(chatHtml.includes('Memory off'), false);
+  assert.equal(chatHtml.includes('bg-[var(--lc-accent)]/12'), false);
   // Effort flyout is not rendered before opening/hovering a model
   assert.equal(chatHtml.includes('data-testid="composer-effort-flyout"'), false);
+});
+
+test('per-model effort helpers default every model to medium and remember custom selections independently', () => {
+  // Any model without a saved override defaults to medium
+  assert.equal(resolveModelEffortLevel('lowcon1.3-4b', undefined), 'medium');
+  assert.equal(resolveModelEffortLevel('qwen/qwen3-8b', {}), 'medium');
+
+  // Selecting a different effort for one model remembers it without affecting other models
+  let overrides = setModelEffortOverride(undefined, 'lowcon1.3-4b', 'xhigh');
+  assert.equal(resolveModelEffortLevel('lowcon1.3-4b', overrides), 'xhigh');
+  assert.equal(resolveModelEffortLevel('qwen/qwen3-8b', overrides), 'medium');
+
+  overrides = setModelEffortOverride(overrides, 'qwen/qwen3-8b', 'low');
+  assert.equal(resolveModelEffortLevel('lowcon1.3-4b', overrides), 'xhigh');
+  assert.equal(resolveModelEffortLevel('qwen/qwen3-8b', overrides), 'low');
+  assert.equal(resolveModelEffortLevel('google/gemma-4-e2b', overrides), 'medium');
+
+  // Sanitizer drops invalid entries cleanly
+  assert.deepEqual(
+    sanitizeModelEffortOverrides({
+      'lowcon1.3-4b': 'high',
+      'bad-model': 'turbo',
+      '': 'low',
+    }),
+    { 'lowcon1.3-4b': 'high' },
+  );
 });
 

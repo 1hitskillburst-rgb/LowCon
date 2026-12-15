@@ -1,4 +1,4 @@
-import type { BackendType, ModelProfile, ModelSortOrder } from './types';
+import type { BackendType, EffortLevel, ModelProfile, ModelSortOrder } from './types';
 import { parseModelParameterCountBillions } from './agentPolicy';
 
 export type ModelOrigin =
@@ -608,6 +608,57 @@ export function unpinModel(
 ): string[] {
   const target = modelId.trim();
   return sanitizePinnedModels(pinnedModels).filter((id) => id !== target);
+}
+
+export const DEFAULT_MODEL_EFFORT_LEVEL: EffortLevel = 'medium';
+
+const VALID_EFFORT_LEVELS = new Set<EffortLevel>(['low', 'medium', 'high', 'xhigh']);
+
+/** Keeps only valid EffortLevel entries keyed by trimmed model identifiers. */
+export function sanitizeModelEffortOverrides(raw: unknown): Record<string, EffortLevel> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, EffortLevel> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = key.trim();
+    if (!cleanKey) continue;
+    if (typeof value === 'string' && VALID_EFFORT_LEVELS.has(value as EffortLevel)) {
+      result[cleanKey] = value as EffortLevel;
+    }
+  }
+  return result;
+}
+
+/**
+ * Resolves the active thinking effort for a specific model, returning the user's
+ * remembered effort when previously chosen or defaulting to `'medium'`.
+ */
+export function resolveModelEffortLevel(
+  modelId: string | undefined,
+  overrides?: Record<string, EffortLevel>,
+): EffortLevel {
+  const cleanId = modelId?.trim();
+  if (cleanId && overrides) {
+    const saved = overrides[cleanId];
+    if (saved && VALID_EFFORT_LEVELS.has(saved)) {
+      return saved;
+    }
+  }
+  return DEFAULT_MODEL_EFFORT_LEVEL;
+}
+
+/** Returns a new per-model effort override map remembering `level` for `modelId`. */
+export function setModelEffortOverride(
+  overrides: Record<string, EffortLevel> | undefined,
+  modelId: string | undefined,
+  level: EffortLevel,
+): Record<string, EffortLevel> {
+  const sanitized = sanitizeModelEffortOverrides(overrides);
+  const cleanId = modelId?.trim();
+  if (!cleanId || !VALID_EFFORT_LEVELS.has(level)) return sanitized;
+  return {
+    ...sanitized,
+    [cleanId]: level,
+  };
 }
 
 const NON_CHAT_UTILITY_TYPES = new Set([

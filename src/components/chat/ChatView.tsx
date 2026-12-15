@@ -60,6 +60,7 @@ import {
   filterVisibleLmModels,
   MODEL_SORT_OPTIONS,
   resolveModelDisplayName,
+  resolveModelEffortLevel,
   resolveModelOrigin,
   sortAndPinLmModels,
   type ModelOrigin,
@@ -624,8 +625,9 @@ interface ChatViewProps {
   modelSortOrder?: ModelSortOrder;
   contextLimitOverride?: number;
   onTogglePinModel?: (modelId: string) => void;
-  onSelectLmModel: (modelName: string) => void;
+  onSelectLmModel: (modelName: string, explicitEffort?: EffortLevel) => void;
   effortLevel: EffortLevel;
+  modelEffortOverrides?: Record<string, EffortLevel>;
   chatWidth?: ChatWidthPreset;
   chatMessageAlignment?: ChatMessageAlignment;
   latexEnabled?: boolean;
@@ -706,6 +708,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onTogglePinModel,
   onSelectLmModel,
   effortLevel,
+  modelEffortOverrides,
   chatWidth = 'default',
   chatMessageAlignment = 'left',
   latexEnabled = true,
@@ -2538,7 +2541,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 const isActiveHoveredModel =
                                   !isInProcessTestProfile(activeModel) &&
                                   effectiveLmModel === hoveredModelForEffort;
-                                const isSelected = isActiveHoveredModel && effortLevel === opt.id;
+                                const hoveredModelEffort = isActiveHoveredModel
+                                  ? effortLevel
+                                  : resolveModelEffortLevel(
+                                      hoveredModelForEffort,
+                                      modelEffortOverrides,
+                                    );
+                                const isSelected = hoveredModelEffort === opt.id;
                                 return (
                                   <button
                                     key={opt.id}
@@ -2547,8 +2556,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                     aria-checked={isSelected}
                                     data-testid={`effort-option-${opt.id}`}
                                     onClick={() => {
-                                      onSelectLmModel(hoveredModelForEffort);
-                                      onChangeEffortLevel(opt.id);
+                                      if (isActiveHoveredModel) {
+                                        onChangeEffortLevel(opt.id);
+                                      } else {
+                                        onSelectLmModel(hoveredModelForEffort, opt.id);
+                                      }
                                       setShowModelEffortMenu(false);
                                     }}
                                     className={`flex w-full items-center justify-between rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
@@ -2583,14 +2595,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     ? 'Memory active — click to turn off'
                     : 'Memory off — click to turn on'
                 }
-                className={`inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] leading-none font-medium transition-colors ${
+                className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--lc-surf-hover)] ${
                   memoryRetrievalEnabled
-                    ? 'bg-[var(--lc-accent)]/12 text-[var(--lc-accent)] hover:bg-[var(--lc-accent)]/18'
-                    : 'text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]'
+                    ? 'text-[var(--lc-accent)]'
+                    : 'text-[var(--lc-surf-mute)] hover:text-[var(--lc-surf-ink)]'
                 }`}
               >
-                <Brain className="block h-[14px] w-[14px] shrink-0" />
-                <span className="leading-none">Memory</span>
+                <Brain className="block h-[14px] w-[14px] shrink-0 -translate-y-[1px]" />
+                <span className="leading-[1]">Memory</span>
               </button>
             </div>
 

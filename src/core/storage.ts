@@ -8,6 +8,7 @@ import {
 import {
   filterVisibleLmModels,
   resolveModelSortOrder,
+  sanitizeModelEffortOverrides,
   sanitizePinnedModels,
 } from './modelNames';
 import { DEFAULT_LM_STUDIO_ENDPOINT, type DiagnosticLogger } from './privacy';
@@ -462,6 +463,7 @@ export function createDefaultSettings(): AppSettings {
     floatingRightSidebar: false,
     compactSidebarPosition: 'top-right',
     effortLevel: 'medium',
+    modelEffortOverrides: {},
     promptEffortEnabled: false,
     promptEffortPrompts: { ...DEFAULT_PROMPT_EFFORT_PROMPTS },
     expandReplyToFreeContext: true,
@@ -616,6 +618,7 @@ function sanitizeLoadedSettings(
     mergeToolUseAndThinking: rawSettings?.mergeToolUseAndThinking === true,
     floatingRightSidebar: rawSettings?.floatingRightSidebar === true,
     compactSidebarPosition: resolveCompactSidebarPosition(rawSettings?.compactSidebarPosition),
+    modelEffortOverrides: sanitizeModelEffortOverrides(rawSettings?.modelEffortOverrides),
     promptEffortPrompts: {
       ...DEFAULT_PROMPT_EFFORT_PROMPTS,
       ...(rawSettings?.promptEffortPrompts ?? {}),
@@ -1073,6 +1076,10 @@ export function mergeWorkspacesForSync(
       ...(older.settings.modelIconOverrides ?? {}),
       ...(newer.settings.modelIconOverrides ?? {}),
     },
+    modelEffortOverrides: sanitizeModelEffortOverrides({
+      ...(older.settings.modelEffortOverrides ?? {}),
+      ...(newer.settings.modelEffortOverrides ?? {}),
+    }),
   };
 
   const activeSessionId = finalSessions.some((s) => s.id === newer.activeSessionId)

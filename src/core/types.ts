@@ -451,6 +451,7 @@ export interface AppSettings {
   floatingRightSidebar?: boolean;
   compactSidebarPosition?: CompactSidebarPosition;
   effortLevel: EffortLevel;
+  modelEffortOverrides?: Record<string, EffortLevel>;
   promptEffortEnabled: boolean;
   promptEffortPrompts: PromptEffortPrompts;
   expandReplyToFreeContext?: boolean;
