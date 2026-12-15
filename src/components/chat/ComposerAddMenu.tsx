@@ -220,43 +220,46 @@ export const ComposerAddMenu: React.FC<ComposerAddMenuProps> = ({
                       </button>
 
                       {isSubmenuOpen && item.children && (
-                        <div
-                          role="menu"
-                          aria-label={item.label}
-                          data-testid={`composer-submenu-${item.id}`}
-                          className="mt-1 ml-3 max-h-64 space-y-0.5 overflow-y-auto border-l border-[var(--lc-surf-line)]/80 pl-2 sm:absolute sm:top-0 sm:left-full sm:mt-0 sm:ml-1.5 sm:min-w-[228px] sm:max-w-[290px] sm:rounded-[14px] sm:border sm:border-[var(--lc-surf-line)] sm:bg-[var(--lc-surface)] sm:p-1.5 sm:shadow-xl"
-                        >
-                          {item.children.map((child) => (
-                            <button
-                              key={child.id}
-                              type="button"
-                              role="menuitem"
-                              disabled={child.disabled}
-                              title={child.title}
-                              data-testid={child.testId ?? `composer-menu-item-${child.id}`}
-                              onClick={() => handleSelectItem(child)}
-                              className="group flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left text-[13px] font-medium whitespace-nowrap text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] focus-visible:bg-[var(--lc-surf-hover)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
-                            >
-                              <span
-                                aria-hidden="true"
-                                className="flex h-4 w-4 shrink-0 items-center justify-center text-[var(--lc-surf-ink2)] group-hover:text-[var(--lc-surf-ink)]"
+                        <div className="sm:absolute sm:top-0 sm:left-full sm:z-50 sm:pl-2">
+                          <div
+                            key={item.id}
+                            role="menu"
+                            aria-label={item.label}
+                            data-testid={`composer-submenu-${item.id}`}
+                            className="lowcon-flyout-right mt-1 ml-3 max-h-64 space-y-0.5 overflow-y-auto border-l border-[var(--lc-surf-line)]/80 pl-2 sm:mt-0 sm:ml-0 sm:min-w-[228px] sm:max-w-[290px] sm:rounded-[14px] sm:border sm:border-[var(--lc-surf-line)] sm:bg-[var(--lc-surface)] sm:p-1.5 sm:shadow-xl"
+                          >
+                            {item.children.map((child) => (
+                              <button
+                                key={child.id}
+                                type="button"
+                                role="menuitem"
+                                disabled={child.disabled}
+                                title={child.title}
+                                data-testid={child.testId ?? `composer-menu-item-${child.id}`}
+                                onClick={() => handleSelectItem(child)}
+                                className="group flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left text-[13px] font-medium whitespace-nowrap text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] focus-visible:bg-[var(--lc-surf-hover)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45"
                               >
-                                {child.icon}
-                              </span>
-                              <span className="min-w-0 flex-1 truncate">{child.label}</span>
-                              {child.hint && (
-                                <span className="shrink-0 text-[11px] font-normal text-[var(--lc-surf-mute)]">
-                                  {child.hint}
-                                </span>
-                              )}
-                              {child.active && (
-                                <Check
+                                <span
                                   aria-hidden="true"
-                                  className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]"
-                                />
-                              )}
-                            </button>
-                          ))}
+                                  className="flex h-4 w-4 shrink-0 items-center justify-center text-[var(--lc-surf-ink2)] group-hover:text-[var(--lc-surf-ink)]"
+                                >
+                                  {child.icon}
+                                </span>
+                                <span className="min-w-0 flex-1 truncate">{child.label}</span>
+                                {child.hint && (
+                                  <span className="shrink-0 text-[11px] font-normal text-[var(--lc-surf-mute)]">
+                                    {child.hint}
+                                  </span>
+                                )}
+                                {child.active && (
+                                  <Check
+                                    aria-hidden="true"
+                                    className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]"
+                                  />
+                                )}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
                     </div>

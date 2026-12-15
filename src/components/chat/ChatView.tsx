@@ -1509,7 +1509,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const maxTop = Math.max(minTop, menuRect.height - flyoutApproxHeight);
       setHoveredEffortTop(Math.round(Math.max(minTop, Math.min(rawTop, maxTop))));
       const flipLeft =
-        typeof window !== 'undefined' && menuRect.right + 176 > window.innerWidth;
+        typeof window !== 'undefined' && menuRect.right + 164 > window.innerWidth;
       setHoveredEffortSide(flipLeft ? 'left' : 'right');
     }
   };
@@ -2681,11 +2681,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           onMouseEnter={cancelEffortHoverClose}
                           onMouseLeave={scheduleEffortHoverClose}
                           style={{ top: `${hoveredEffortTop}px` }}
-                          className={`absolute z-50 ${
-                            hoveredEffortSide === 'left' ? 'right-full pr-2' : 'left-full pl-2'
+                          className={`absolute z-50 transition-[top] duration-150 ease-out ${
+                            hoveredEffortSide === 'left' ? 'right-full' : 'left-full'
                           }`}
                         >
-                          <div className="lowcon-overlay-panel w-[160px] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
+                          <div
+                            data-testid="composer-effort-flyout-panel"
+                            className={`${
+                              hoveredEffortSide === 'left'
+                                ? 'lowcon-flyout-left'
+                                : 'lowcon-flyout-right'
+                            } w-[160px] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl`}
+                          >
                             <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
                               Thinking effort
                             </div>
