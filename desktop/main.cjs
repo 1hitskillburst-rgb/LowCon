@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -17,7 +17,13 @@ function isLoopbackPermissionOrigin(rawUrlOrOrigin) {
 
 function isAllowedLoopbackMediaPermission(permission, details, originUrl) {
   if (!isLoopbackPermissionOrigin(originUrl)) return false;
-  if (permission === 'audioCapture') return true;
+  if (
+    permission === 'audioCapture' ||
+    permission === 'clipboard-sanitized-write' ||
+    permission === 'clipboard-read'
+  ) {
+    return true;
+  }
   if (permission === 'media') {
     if (details && Array.isArray(details.mediaTypes) && details.mediaTypes.length > 0) {
       return details.mediaTypes.every((type) => type === 'audio');
@@ -408,6 +414,25 @@ if (!gotSingleInstanceLock) {
         return null;
       }
       return res.filePaths[0];
+    });
+
+    ipcMain.handle('lowcon:write-clipboard', (event, rawText) => {
+      const senderUrl =
+        event && event.senderFrame && typeof event.senderFrame.url === 'string'
+          ? event.senderFrame.url
+          : '';
+      if (senderUrl && !isLoopbackPermissionOrigin(senderUrl)) {
+        return false;
+      }
+      if (typeof rawText !== 'string') {
+        return false;
+      }
+      try {
+        clipboard.writeText(rawText);
+        return true;
+      } catch {
+        return false;
+      }
     });
 
     ipcMain.handle('lowcon:set-titlebar-theme', (_event, payload) => {

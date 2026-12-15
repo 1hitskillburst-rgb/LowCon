@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
+import { copyTextToClipboard } from '../../core/clipboard';
 import { FileTypeIcon } from './FileTypeIcon';
 import hljs from 'highlight.js/lib/common';
 import {
@@ -102,7 +103,31 @@ const CodeBlockView: React.FC<{ lang: string; code: string; closed: boolean; com
   compact,
 }) => {
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { html, detectedLang } = useMemo(() => highlightCodeHtml(code, lang), [code, lang]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopyCode = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const ok = await copyTextToClipboard(code);
+    if (!ok) return;
+    setCopied(true);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = setTimeout(() => {
+      setCopied(false);
+      copiedTimerRef.current = null;
+    }, 1400);
+  };
 
   return (
     <div className="my-2 overflow-hidden rounded-[8px] border border-[var(--lc-code-border)] bg-[var(--lc-code-bg)] text-[var(--lc-code-text)]">
@@ -120,11 +145,10 @@ const CodeBlockView: React.FC<{ lang: string; code: string; closed: boolean; com
         </div>
         <button
           type="button"
-          onClick={() => {
-            void navigator.clipboard?.writeText(code);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1400);
-          }}
+          data-testid="code-block-copy"
+          aria-label="Copy code"
+          title="Copy code"
+          onClick={(e) => void handleCopyCode(e)}
           className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[11.5px] text-[var(--lc-code-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-code-text)]"
         >
           {copied ? (

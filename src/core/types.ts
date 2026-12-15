@@ -470,6 +470,7 @@ declare global {
       platform: string;
       pickDirectory?: (options?: { title?: string }) => Promise<string | null>;
       setTitleBarTheme?: (theme: { symbolColor: string; backgroundColor: string }) => Promise<void>;
+      writeClipboard?: (text: string) => Promise<boolean>;
     };
   }
 }

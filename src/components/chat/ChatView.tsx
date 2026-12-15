@@ -49,6 +49,7 @@ import {
   processImageFileForAttachment,
 } from '../../core/imageAttachments';
 import { detectArtifactPreviewKind, type ArtifactPreviewKind } from '../../core/artifactPreview';
+import { copyTextToClipboard } from '../../core/clipboard';
 import { getPackedTokens } from '../../core/context';
 import { getBasenameFromPath } from '../../core/projectTree';
 import { getLocalProviderMeta, isInProcessTestProfile } from '../../core/localProviders';
@@ -756,7 +757,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
   const prevMessageCountRef = useRef(session.messages.length);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [savedNoteMsgId, setSavedNoteMsgId] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [isComposerDragOver, setIsComposerDragOver] = useState(false);
@@ -934,6 +936,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setIsVoiceTranscribing(false);
     }
   };
+
+  const handleCopyText = async (key: string, text: string) => {
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopiedKey(key);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = setTimeout(() => {
+      setCopiedKey((curr) => (curr === key ? null : curr));
+      copiedTimerRef.current = null;
+    }, 1400);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setIsVoiceSupported(isVoiceDictationSupported());
@@ -1581,19 +1605,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             <button
                               type="button"
                               data-testid={`copy-user-message-${msg.id}`}
-                              onClick={() => {
-                                void navigator.clipboard?.writeText(displayPromptText || msg.content);
-                                setCopiedId(msg.id);
-                                setTimeout(() => setCopiedId(null), 1400);
+                              aria-label="Copy prompt"
+                              title="Copy prompt"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const promptText = displayPromptText.trim()
+                                  ? displayPromptText
+                                  : msg.content;
+                                void handleCopyText(`user:${msg.id}`, promptText);
                               }}
                               className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[12px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
                             >
-                              {copiedId === msg.id ? (
+                              {copiedKey === `user:${msg.id}` ? (
                                 <Check className="h-3.5 w-3.5 text-[var(--lc-success)]" />
                               ) : (
                                 <Copy className="h-3.5 w-3.5" />
                               )}
-                              <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                              <span>{copiedKey === `user:${msg.id}` ? 'Copied' : 'Copy'}</span>
                             </button>
 
                             {onRetryUserMessage && (
@@ -1883,7 +1911,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           )}
 
                         {/* Message Action Row */}
-                        {hasVisibleContent && !msg.isError && (
+                        {(hasVisibleContent ||
+                          Boolean(msg.generatedFiles && msg.generatedFiles.length > 0)) &&
+                          !msg.isError && (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
                             {(msgModelName || msgTotalTokens > 0) && (
                               <span className="inline-flex flex-wrap items-center gap-1.5 pr-1 text-[12px] text-[var(--lc-mute)]">
@@ -1921,19 +1951,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                             <button
                               type="button"
-                              onClick={() => {
-                                void navigator.clipboard?.writeText(msg.content);
-                                setCopiedId(msg.id);
-                                setTimeout(() => setCopiedId(null), 1400);
+                              data-testid={`copy-assistant-message-${msg.id}`}
+                              aria-label="Copy response"
+                              title="Copy response"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const assistantCopyText = hasVisibleContent
+                                  ? msg.content
+                                  : (msg.generatedFiles ?? [])
+                                      .map((f) => f.content)
+                                      .filter((c) => c.length > 0)
+                                      .join('\n\n');
+                                void handleCopyText(`assistant:${msg.id}`, assistantCopyText);
                               }}
                               className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[12px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
                             >
-                              {copiedId === msg.id ? (
+                              {copiedKey === `assistant:${msg.id}` ? (
                                 <Check className="h-3.5 w-3.5 text-[var(--lc-success)]" />
                               ) : (
                                 <Copy className="h-3.5 w-3.5" />
                               )}
-                              <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                              <span>{copiedKey === `assistant:${msg.id}` ? 'Copied' : 'Copy'}</span>
                             </button>
 
                             {session.kind !== 'agent' &&

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   Check,
@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { detectArtifactPreviewKind } from '../../core/artifactPreview';
+import { copyTextToClipboard } from '../../core/clipboard';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import type { GeneratedFileArtifact } from '../../core/types';
 import {
@@ -52,6 +53,7 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
   latexEnabled = true,
 }) => {
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [wordWrap, setWordWrap] = useState(false);
   const [viewModeOverride, setViewModeOverride] = useState<{
     fileId: string;
@@ -87,11 +89,35 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
     [lineCount],
   );
 
-  const handleCopy = () => {
-    void navigator.clipboard?.writeText(file.content).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1400);
-    });
+  useEffect(() => {
+    setCopied(false);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, [file.id]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopy = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const ok = await copyTextToClipboard(file.content ?? '');
+    if (!ok) return;
+    setCopied(true);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = setTimeout(() => {
+      setCopied(false);
+      copiedTimerRef.current = null;
+    }, 1400);
   };
 
   const handleDownload = () => {
@@ -280,7 +306,9 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
 
             <button
               type="button"
-              onClick={handleCopy}
+              onClick={(e) => void handleCopy(e)}
+              title={`Copy ${file.filename}`}
+              aria-label={`Copy ${file.filename}`}
               data-testid="file-preview-copy"
               className="inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium text-[var(--lc-panel-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-panel-ink)]"
             >

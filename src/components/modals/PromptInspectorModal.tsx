@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
+import { copyTextToClipboard } from '../../core/clipboard';
 import { formatNumber } from '../../core/privacy';
 import type { PromptInspection } from '../../core/types';
 
@@ -15,7 +16,25 @@ export const PromptInspectorModal: React.FC<PromptInspectorModalProps> = ({
   onClose,
 }) => {
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [viewMode, setViewMode] = useState<'rendered' | 'structured'>('rendered');
+
+  useEffect(() => {
+    setCopied(false);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, [viewMode, isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -41,11 +60,17 @@ export const PromptInspectorModal: React.FC<PromptInspectorModalProps> = ({
           2,
         );
 
-  const handleCopy = () => {
-    void navigator.clipboard?.writeText(displayPayload).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(displayPayload);
+    if (!ok) return;
+    setCopied(true);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = setTimeout(() => {
+      setCopied(false);
+      copiedTimerRef.current = null;
+    }, 1500);
   };
 
   return (
@@ -220,7 +245,10 @@ export const PromptInspectorModal: React.FC<PromptInspectorModalProps> = ({
               </div>
               <button
                 type="button"
-                onClick={handleCopy}
+                data-testid="prompt-inspector-copy"
+                aria-label="Copy prompt"
+                title="Copy prompt"
+                onClick={() => void handleCopy()}
                 className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 text-[12px] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
               >
                 {copied ? <Check className="h-3.5 w-3.5 text-[var(--lc-success)]" /> : <Copy className="h-3.5 w-3.5" />}

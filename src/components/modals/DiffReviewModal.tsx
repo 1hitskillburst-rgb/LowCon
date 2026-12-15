@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, FileDiff, X } from 'lucide-react';
 import {
   getDisplayBasename,
   summarizeFileChanges,
 } from '../../core/agentActions';
+import { copyTextToClipboard } from '../../core/clipboard';
 import type { MessageFileChange } from '../../core/types';
 import { FileTypeIcon } from '../chat/FileTypeIcon';
 
@@ -26,6 +27,24 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
     initialSelectedPath || fileChanges[0]?.path || '',
   );
   const [copiedDiff, setCopiedDiff] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setCopiedDiff(false);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, [selectedPath, isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -55,11 +74,17 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
 
   const diffLines = (activeChange.diffText || '').split('\n');
 
-  const handleCopyDiff = () => {
-    void navigator.clipboard?.writeText(activeChange.diffText || '').then(() => {
-      setCopiedDiff(true);
-      setTimeout(() => setCopiedDiff(false), 1400);
-    });
+  const handleCopyDiff = async () => {
+    const ok = await copyTextToClipboard(activeChange.diffText || '');
+    if (!ok) return;
+    setCopiedDiff(true);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = setTimeout(() => {
+      setCopiedDiff(false);
+      copiedTimerRef.current = null;
+    }, 1400);
   };
 
   return (
@@ -187,7 +212,10 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={handleCopyDiff}
+                  data-testid="diff-review-copy"
+                  aria-label="Copy diff"
+                  title="Copy diff"
+                  onClick={() => void handleCopyDiff()}
                   className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--lc-code-border)] bg-[var(--lc-code-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--lc-code-text)] transition-colors hover:bg-[var(--lc-hover)]"
                 >
                   {copiedDiff ? (
