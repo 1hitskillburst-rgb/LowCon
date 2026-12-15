@@ -769,6 +769,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [summaryCreatedNotice, setSummaryCreatedNotice] = useState(false);
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [showModelEffortMenu, setShowModelEffortMenu] = useState(false);
+  const [hoveredModelForEffort, setHoveredModelForEffort] = useState<string | null>(null);
+  const [hoveredEffortTop, setHoveredEffortTop] = useState<number>(0);
+  const [hoveredEffortSide, setHoveredEffortSide] = useState<'right' | 'left'>('right');
+  const modelListScrollRef = useRef<HTMLDivElement | null>(null);
+  const effortHoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showPermissionMenu, setShowPermissionMenu] = useState(false);
   const [agentGreetingIdx, setAgentGreetingIdx] = useState(0);
   const voiceSessionRef = useRef<LiveVoiceSession | null>(null);
@@ -1302,6 +1307,57 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!showModelEffortMenu) {
+      setHoveredModelForEffort(null);
+      if (effortHoverCloseTimerRef.current) {
+        clearTimeout(effortHoverCloseTimerRef.current);
+        effortHoverCloseTimerRef.current = null;
+      }
+    }
+  }, [showModelEffortMenu]);
+
+  useEffect(() => {
+    return () => {
+      if (effortHoverCloseTimerRef.current) {
+        clearTimeout(effortHoverCloseTimerRef.current);
+        effortHoverCloseTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const cancelEffortHoverClose = () => {
+    if (effortHoverCloseTimerRef.current) {
+      clearTimeout(effortHoverCloseTimerRef.current);
+      effortHoverCloseTimerRef.current = null;
+    }
+  };
+
+  const scheduleEffortHoverClose = () => {
+    cancelEffortHoverClose();
+    effortHoverCloseTimerRef.current = setTimeout(() => {
+      setHoveredModelForEffort(null);
+    }, 150);
+  };
+
+  const openEffortForModelRow = (lmName: string, rowEl: HTMLElement | null) => {
+    cancelEffortHoverClose();
+    setHoveredModelForEffort(lmName);
+    const menuEl = modelListScrollRef.current?.parentElement;
+    if (rowEl && menuEl) {
+      const rowRect = rowEl.getBoundingClientRect();
+      const menuRect = menuEl.getBoundingClientRect();
+      const flyoutApproxHeight = 166;
+      const rawTop = rowRect.top - menuRect.top;
+      const minTop = menuRect.height < flyoutApproxHeight ? menuRect.height - flyoutApproxHeight : 0;
+      const maxTop = Math.max(minTop, menuRect.height - flyoutApproxHeight);
+      setHoveredEffortTop(Math.round(Math.max(minTop, Math.min(rawTop, maxTop))));
+      const flipLeft =
+        typeof window !== 'undefined' && menuRect.right + 176 > window.innerWidth;
+      setHoveredEffortSide(flipLeft ? 'left' : 'right');
+    }
+  };
+
   const renderModelPinButton = (modelKey: string, displayLabel: string, isPinned: boolean) => {
     if (!onTogglePinModel) return null;
     return (
@@ -1318,7 +1374,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] transition-opacity ${
           isPinned
             ? 'text-[var(--lc-accent)] opacity-100 hover:bg-[var(--lc-surface)]'
-            : 'text-[var(--lc-surf-mute)] opacity-45 group-hover:opacity-100 hover:bg-[var(--lc-surface)] hover:text-[var(--lc-surf-ink)]'
+            : 'text-[var(--lc-surf-mute)] opacity-0 group-hover:opacity-80 focus-visible:opacity-100 hover:!opacity-100 hover:bg-[var(--lc-surface)] hover:text-[var(--lc-surf-ink)]'
         }`}
       >
         <Pin className={`h-3 w-3 ${isPinned ? 'fill-current' : ''}`} />
@@ -2330,26 +2386,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <div
                     role="menu"
                     data-testid="composer-model-effort-menu"
-                    className="absolute bottom-full left-0 z-50 mb-2 flex flex-col gap-2 sm:flex-row sm:items-end"
+                    onMouseLeave={scheduleEffortHoverClose}
+                    className="lowcon-overlay-panel absolute bottom-full left-0 z-50 mb-2"
                   >
-                    {/* Model list (LLMs only — server selection lives in Servers tab) */}
-                    <div className="w-[min(252px,calc(100vw-3rem))] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
+                    {/* Model list (LLMs only — hovering a model opens Thinking effort to the right) */}
+                    <div className="relative w-[min(276px,calc(100vw-3rem))] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
                       <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
                         <span>{sortedLmModels.length > 0 ? `${activeProviderMeta.name} LLMs` : 'Model'}</span>
                         {(modelSortOrder !== 'default' || pinnedModels.length > 0) && (
-                          <span className="truncate text-[10px] font-medium text-[var(--lc-surf-mute)]">
+                          <span className="truncate text-[10.5px] font-medium text-[var(--lc-surf-mute)]">
                             {pinnedModels.length > 0 ? `${pinnedModels.length} pinned` : ''}
                             {pinnedModels.length > 0 && modelSortOrder !== 'default' ? ' · ' : ''}
                             {modelSortOrder !== 'default' && activeSortMeta ? activeSortMeta.label : ''}
                           </span>
                         )}
                       </div>
-                      <div className="max-h-64 overflow-y-auto space-y-0.5">
+                      <div
+                        ref={modelListScrollRef}
+                        className="max-h-64 space-y-0.5 overflow-y-auto"
+                      >
                         {sortedLmModels.length > 0 ? (
                           sortedLmModels.map((lmName) => {
                             const isSelected =
                               !isInProcessTestProfile(activeModel) &&
                               effectiveLmModel === lmName;
+                            const isHovered = hoveredModelForEffort === lmName;
                             const isPinned = pinnedModelSet.has(lmName);
                             const cleanLabel = resolveModelDisplayName(lmName, modelDisplayAliases);
                             const sizeB = parseModelParameterCountBillions({ modelId: lmName });
@@ -2363,42 +2424,68 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             return (
                               <div
                                 key={lmName}
-                                className={`group flex items-center gap-1 rounded-[6px] pr-1 transition-colors ${
-                                  isSelected
-                                    ? 'bg-[var(--lc-surf-hover)] font-semibold text-[var(--lc-surf-ink)]'
-                                    : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/70 hover:text-[var(--lc-surf-ink)]'
+                                data-testid={`model-menu-row-${lmName}`}
+                                onMouseEnter={(e) => openEffortForModelRow(lmName, e.currentTarget)}
+                                onFocus={(e) => openEffortForModelRow(lmName, e.currentTarget)}
+                                className={`group flex items-center gap-1 rounded-[8px] pr-1.5 transition-colors ${
+                                  isHovered || isSelected
+                                    ? 'bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink)]'
+                                    : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/75 hover:text-[var(--lc-surf-ink)]'
                                 }`}
                               >
                                 <button
                                   type="button"
+                                  role="menuitem"
+                                  aria-haspopup="menu"
+                                  aria-expanded={isHovered}
                                   title={lmName}
                                   onClick={() => {
                                     onSelectLmModel(lmName);
                                     setShowModelEffortMenu(false);
                                   }}
-                                  className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left text-[12.5px]"
+                                  className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12.5px]"
                                 >
                                   <span className="flex min-w-0 flex-1 items-center gap-2">
                                     <ModelOriginIcon origin={lmOrigin} size={14} />
                                     <div className="min-w-0 flex-1">
                                       <div className="flex items-center gap-1.5">
-                                        <span className="truncate">{cleanLabel}</span>
-                                        {sizeB !== null && (
-                                          <span className="shrink-0 rounded bg-[var(--lc-bg)] px-1 py-[1px] font-mono text-[9.5px] font-medium text-[var(--lc-surf-mute)]">
-                                            {sizeB}B
+                                        <span
+                                          className={`truncate ${
+                                            isSelected ? 'font-semibold text-[var(--lc-surf-ink)]' : 'font-medium'
+                                          }`}
+                                        >
+                                          {cleanLabel}
+                                        </span>
+                                        {isSelected ? (
+                                          <span className="shrink-0 text-[11px] font-normal text-[var(--lc-surf-mute)]">
+                                            {activeEffortLabel}
                                           </span>
+                                        ) : (
+                                          sizeB !== null && (
+                                            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--lc-surf-mute)]">
+                                              {sizeB}B
+                                            </span>
+                                          )
                                         )}
                                       </div>
                                       {cleanLabel !== lmName && (
-                                        <div className="truncate font-mono text-[10.5px] text-[var(--lc-surf-mute)]">
+                                        <div className="truncate font-mono text-[10px] text-[var(--lc-surf-mute)]">
                                           {lmName}
                                         </div>
                                       )}
                                     </div>
                                   </span>
-                                  {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />}
                                 </button>
                                 {renderModelPinButton(lmName, cleanLabel, isPinned)}
+                                <ChevronRight
+                                  aria-hidden="true"
+                                  data-testid={`model-effort-arrow-${lmName}`}
+                                  className={`h-3.5 w-3.5 shrink-0 transition-opacity ${
+                                    isHovered || isSelected
+                                      ? 'text-[var(--lc-surf-ink2)] opacity-90'
+                                      : 'text-[var(--lc-surf-mute)] opacity-55 group-hover:opacity-90'
+                                  }`}
+                                />
                               </div>
                             );
                           })
@@ -2428,37 +2515,59 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           </div>
                         )}
                       </div>
-                    </div>
 
-                    {/* Thinking Effort list */}
-                    <div className="w-[min(148px,calc(100vw-3rem))] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
-                      <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
-                        Thinking effort
-                      </div>
-                      <div className="space-y-0.5">
-                        {EFFORT_OPTIONS.map((opt) => {
-                          const isSelected = effortLevel === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              data-testid={`effort-option-${opt.id}`}
-                              onClick={() => {
-                                onChangeEffortLevel(opt.id);
-                                setShowModelEffortMenu(false);
-                              }}
-                              className={`flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
-                                isSelected
-                                  ? 'bg-[var(--lc-surf-hover)] font-semibold text-[var(--lc-surf-ink)]'
-                                  : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/70 hover:text-[var(--lc-surf-ink)]'
-                              }`}
-                            >
-                              <span>{opt.label}</span>
-                              {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />}
-                            </button>
-                          );
-                        })}
-                      </div>
+                      {/* Hover-triggered Thinking Effort flyout submenu */}
+                      {hoveredModelForEffort && sortedLmModels.length > 0 && (
+                        <div
+                          role="menu"
+                          aria-label="Thinking effort"
+                          data-testid="composer-effort-flyout"
+                          onMouseEnter={cancelEffortHoverClose}
+                          onMouseLeave={scheduleEffortHoverClose}
+                          style={{ top: `${hoveredEffortTop}px` }}
+                          className={`absolute z-50 ${
+                            hoveredEffortSide === 'left' ? 'right-full pr-2' : 'left-full pl-2'
+                          }`}
+                        >
+                          <div className="lowcon-overlay-panel w-[160px] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
+                            <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
+                              Thinking effort
+                            </div>
+                            <div className="space-y-0.5">
+                              {EFFORT_OPTIONS.map((opt) => {
+                                const isActiveHoveredModel =
+                                  !isInProcessTestProfile(activeModel) &&
+                                  effectiveLmModel === hoveredModelForEffort;
+                                const isSelected = isActiveHoveredModel && effortLevel === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    role="menuitemradio"
+                                    aria-checked={isSelected}
+                                    data-testid={`effort-option-${opt.id}`}
+                                    onClick={() => {
+                                      onSelectLmModel(hoveredModelForEffort);
+                                      onChangeEffortLevel(opt.id);
+                                      setShowModelEffortMenu(false);
+                                    }}
+                                    className={`flex w-full items-center justify-between rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
+                                      isSelected
+                                        ? 'bg-[var(--lc-surf-hover)] font-semibold text-[var(--lc-surf-ink)]'
+                                        : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/75 hover:text-[var(--lc-surf-ink)]'
+                                    }`}
+                                  >
+                                    <span>{opt.label}</span>
+                                    {isSelected && (
+                                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2466,14 +2575,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
               <button
                 type="button"
+                data-testid="composer-memory-toggle"
                 onClick={() => onToggleMemoryRetrieval(!memoryRetrievalEnabled)}
                 aria-pressed={memoryRetrievalEnabled}
-                className={`inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[12.5px] font-medium hover:bg-[var(--lc-surf-hover)] ${
-                  memoryRetrievalEnabled ? 'text-[var(--lc-accent)]' : 'text-[var(--lc-surf-mute)]'
+                title={
+                  memoryRetrievalEnabled
+                    ? 'Memory active — click to turn off'
+                    : 'Memory off — click to turn on'
+                }
+                className={`inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] leading-none font-medium transition-colors ${
+                  memoryRetrievalEnabled
+                    ? 'bg-[var(--lc-accent)]/12 text-[var(--lc-accent)] hover:bg-[var(--lc-accent)]/18'
+                    : 'text-[var(--lc-surf-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]'
                 }`}
               >
-                <Brain className="h-3.5 w-3.5" />
-                <span>{memoryRetrievalEnabled ? 'Memory on' : 'Memory off'}</span>
+                <Brain className="block h-[14px] w-[14px] shrink-0" />
+                <span className="leading-none">Memory</span>
               </button>
             </div>
 

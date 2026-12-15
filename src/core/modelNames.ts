@@ -549,6 +549,67 @@ export function sanitizePinnedModels(raw: unknown): string[] {
   return result;
 }
 
+/** Moves a pinned model one slot up or down while keeping all other pinned models in order. */
+export function movePinnedModel(
+  pinnedModels: readonly string[] | undefined,
+  modelId: string,
+  direction: 'up' | 'down',
+): string[] {
+  const normalized = sanitizePinnedModels(pinnedModels);
+  const target = modelId.trim();
+  const idx = normalized.indexOf(target);
+  if (idx === -1) return normalized;
+  const nextIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (nextIdx < 0 || nextIdx >= normalized.length) return normalized;
+  const next = [...normalized];
+  [next[idx], next[nextIdx]] = [next[nextIdx], next[idx]];
+  return next;
+}
+
+/** Moves the pinned model at `fromIndex` to `toIndex` (clamped safely to array bounds). */
+export function reorderPinnedModels(
+  pinnedModels: readonly string[] | undefined,
+  fromIndex: number,
+  toIndex: number,
+): string[] {
+  const normalized = sanitizePinnedModels(pinnedModels);
+  if (normalized.length < 2) return normalized;
+  if (fromIndex < 0 || fromIndex >= normalized.length) return normalized;
+  const clampedTo = Math.max(0, Math.min(normalized.length - 1, Math.trunc(toIndex)));
+  if (clampedTo === fromIndex) return normalized;
+  const next = [...normalized];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(clampedTo, 0, moved);
+  return next;
+}
+
+/** Pins a model (inserting at `index` if specified, or appending to the end) without duplicates. */
+export function pinModelAt(
+  pinnedModels: readonly string[] | undefined,
+  modelId: string,
+  index?: number,
+): string[] {
+  const target = modelId.trim();
+  const normalized = sanitizePinnedModels(pinnedModels).filter((id) => id !== target);
+  if (!target) return normalized;
+  if (typeof index === 'number' && Number.isFinite(index)) {
+    const clamped = Math.max(0, Math.min(normalized.length, Math.trunc(index)));
+    const next = [...normalized];
+    next.splice(clamped, 0, target);
+    return next;
+  }
+  return [...normalized, target];
+}
+
+/** Removes a model from the pinned models list while preserving the order of remaining pins. */
+export function unpinModel(
+  pinnedModels: readonly string[] | undefined,
+  modelId: string,
+): string[] {
+  const target = modelId.trim();
+  return sanitizePinnedModels(pinnedModels).filter((id) => id !== target);
+}
+
 const NON_CHAT_UTILITY_TYPES = new Set([
   'embedding',
   'embeddings',

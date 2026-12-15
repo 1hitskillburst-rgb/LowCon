@@ -44,6 +44,7 @@ import { formatNumber, isLocalEndpoint } from '../../core/privacy';
 import { loadFontFamilyStylesheets, preloadAllFontFamilyStylesheets } from '../../core/fontLoader';
 import { ModelIconPicker } from '../chat/ModelIconPicker';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
+import { PinnedModelsSetting } from './PinnedModelsSetting';
 import { VoiceDictationSettingsSection } from './VoiceDictationSettingsSection';
 import {
   CHAT_RETENTION_OPTIONS,
@@ -1837,7 +1838,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                           <SettingRow
                             title="Model Dropdown Sort Order"
-                            description="Order used in the chat model picker (pinned models always appear first)."
+                            description="Order used for unpinned models in the chat model picker (pinned models always stay first in your custom order)."
                             control={
                               <div
                                 className="inline-flex flex-wrap items-center gap-1 rounded-[9px] bg-[var(--lc-surface)] p-1"
@@ -1867,6 +1868,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               </div>
                             }
                           />
+
+                          <SettingRow
+                            title="Pinned Models & Order"
+                            description="Pin your favorite models and arrange them in any order. Drag rows or use the arrows to control the exact top order in the model picker."
+                          >
+                            <PinnedModelsSetting
+                              pinnedModels={settings.pinnedModels ?? []}
+                              availableModels={visibleLmModels}
+                              activeBackendType={settings.activeBackendType}
+                              modelDisplayAliases={settings.modelDisplayAliases}
+                              modelIconOverrides={settings.modelIconOverrides}
+                              onChangePinnedModels={(nextPinned) =>
+                                onUpdateSettings({ pinnedModels: nextPinned })
+                              }
+                            />
+                          </SettingRow>
                         </div>
                       </section>
 

@@ -1043,8 +1043,8 @@ export function mergeWorkspacesForSync(
   const mergedModels = [...modelMap.values()];
 
   const mergedPinned = sanitizePinnedModels([
-    ...(older.settings.pinnedModels ?? []),
     ...(newer.settings.pinnedModels ?? []),
+    ...(older.settings.pinnedModels ?? []),
   ]);
   const mergedConnected = Array.from(
     new Set([

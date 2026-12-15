@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ChatView } from '../src/components/chat/ChatView';
 import { ModelOriginIcon } from '../src/components/chat/ModelOriginIcon';
 import { ModelsView } from '../src/components/views/ModelsView';
+import { PinnedModelsSetting } from '../src/components/views/PinnedModelsSetting';
 import { SettingsView } from '../src/components/views/SettingsView';
 import { LOCAL_PROVIDER_PRESETS } from '../src/core/localProviders';
 import {
@@ -14,7 +16,10 @@ import {
   isEmbeddingOrUtilityModelId,
   MODEL_ICON_OPTIONS,
   MODEL_SORT_OPTIONS,
+  movePinnedModel,
   pickPreferredDefaultModelId,
+  pinModelAt,
+  reorderPinnedModels,
   resolveModelDisplayName,
   resolveModelOrigin,
   resolveModelSortOrder,
@@ -22,7 +27,9 @@ import {
   sortAndPinLmModels,
   sortAndPinModelProfiles,
   togglePinnedModel,
+  unpinModel,
 } from '../src/core/modelNames';
+import { assembleContext } from '../src/core/context';
 import { createDefaultWorkspace, loadUnsealedWorkspace } from '../src/core/storage';
 import { DiagnosticLogger } from '../src/core/privacy';
 
@@ -379,3 +386,105 @@ test('Offline Mock is removed from defaults, ModelsView, and migrated cleanly on
     (globalThis as { localStorage?: unknown }).localStorage = origLocalStorage;
   }
 });
+
+test('movePinnedModel, reorderPinnedModels, pinModelAt, and unpinModel support arbitrary custom pin ordering', () => {
+  const initial = ['alpha-7b', 'beta-14b', 'gamma-4b'];
+
+  // Move up/down and clamp safely at boundaries
+  assert.deepEqual(movePinnedModel(initial, 'beta-14b', 'up'), ['beta-14b', 'alpha-7b', 'gamma-4b']);
+  assert.deepEqual(movePinnedModel(initial, 'beta-14b', 'down'), ['alpha-7b', 'gamma-4b', 'beta-14b']);
+  assert.deepEqual(movePinnedModel(initial, 'alpha-7b', 'up'), initial);
+  assert.deepEqual(movePinnedModel(initial, 'gamma-4b', 'down'), initial);
+  assert.deepEqual(movePinnedModel(initial, 'missing-model', 'up'), initial);
+
+  // Drag-and-drop arbitrary index reorder
+  assert.deepEqual(reorderPinnedModels(initial, 2, 0), ['gamma-4b', 'alpha-7b', 'beta-14b']);
+  assert.deepEqual(reorderPinnedModels(initial, 0, 2), ['beta-14b', 'gamma-4b', 'alpha-7b']);
+  assert.deepEqual(reorderPinnedModels(initial, 0, 99), ['beta-14b', 'gamma-4b', 'alpha-7b']);
+
+  // Pin at custom index / append / unpin without disturbing remaining order
+  assert.deepEqual(pinModelAt(initial, 'delta-9b', 1), ['alpha-7b', 'delta-9b', 'beta-14b', 'gamma-4b']);
+  assert.deepEqual(pinModelAt(initial, 'gamma-4b', 0), ['gamma-4b', 'alpha-7b', 'beta-14b']);
+  assert.deepEqual(unpinModel(initial, 'beta-14b'), ['alpha-7b', 'gamma-4b']);
+
+  // sortAndPinLmModels strictly honors custom pinned order regardless of sortOrder
+  const customPinned = reorderPinnedModels(initial, 2, 0); // ['gamma-4b', 'alpha-7b', 'beta-14b']
+  const sorted = sortAndPinLmModels(['zeta-70b', 'alpha-7b', 'beta-14b', 'gamma-4b', 'aardvark-1b'], {
+    pinnedModels: customPinned,
+    sortOrder: 'name',
+  });
+  assert.deepEqual(sorted, ['gamma-4b', 'alpha-7b', 'beta-14b', 'aardvark-1b', 'zeta-70b']);
+});
+
+test('PinnedModelsSetting and ChatView render custom pin controls and clean Memory toggle label', () => {
+  const pinHtml = renderToStaticMarkup(
+    React.createElement(PinnedModelsSetting, {
+      pinnedModels: ['qwen/qwen3-8b', 'google/gemma-4-e2b'],
+      availableModels: ['qwen/qwen3-8b', 'google/gemma-4-e2b', 'lowcon1.3-4b'],
+      activeBackendType: 'lm_studio',
+      onChangePinnedModels: () => {},
+    }),
+  );
+  assert.ok(pinHtml.includes('data-testid="pinned-models-list"'));
+  assert.ok(pinHtml.includes('data-testid="pinned-move-up-qwen/qwen3-8b"'));
+  assert.ok(pinHtml.includes('data-testid="pinned-move-down-qwen/qwen3-8b"'));
+  assert.ok(pinHtml.includes('data-testid="pinned-remove-qwen/qwen3-8b"'));
+  assert.ok(pinHtml.includes('data-testid="settings-pin-model-lowcon1.3-4b"'));
+  assert.ok(pinHtml.includes('LowCon 1.3 4B'));
+
+  const ws = createDefaultWorkspace();
+  const session = ws.sessions[0];
+  const activeModel = ws.models[0];
+  const assembled = assembleContext(
+    {
+      coreInstruction: 'Helpful assistant.',
+      pinnedFacts: [],
+      retrievedMemories: [],
+      summaries: [],
+      conversationTurns: [],
+      currentUserMessage: '',
+    },
+    {
+      modelContextLimit: 8192,
+      outputReservePct: 20,
+      safetyMarginPct: 5,
+    },
+  );
+  const chatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      mode: 'chat',
+      session,
+      activeModel,
+      models: ws.models,
+      connectedLmModels: ['lowcon1.3-4b', 'qwen/qwen3-8b'],
+      selectedLmModel: 'lowcon1.3-4b',
+      pinnedModels: ['lowcon1.3-4b'],
+      assembled,
+      effortLevel: 'high',
+      composerText: '',
+      memoryRetrievalEnabled: true,
+      isGenerating: false,
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onSelectModel: () => {},
+      onSelectLmModel: () => {},
+      onChangeEffortLevel: () => {},
+      onComposerTextChange: () => {},
+      onToggleMemoryRetrieval: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      onSummarizeSession: () => {},
+      onReviewSummaries: () => {},
+      onOpenSources: () => {},
+      onSaveAsNote: () => {},
+    }),
+  );
+  // Memory toggle reads just "Memory" (no "Memory on" / "Memory off") and preserves aria-pressed
+  assert.match(chatHtml, /data-testid="composer-memory-toggle"[^>]*aria-pressed="true"/);
+  assert.ok(chatHtml.includes('>Memory<'));
+  assert.equal(chatHtml.includes('Memory on'), false);
+  assert.equal(chatHtml.includes('Memory off'), false);
+  // Effort flyout is not rendered before opening/hovering a model
+  assert.equal(chatHtml.includes('data-testid="composer-effort-flyout"'), false);
+});
+
