@@ -38,6 +38,8 @@ import type {
   SessionKind,
   ThemePresetId,
   ThemeSettings,
+  VoiceDictationMode,
+  VoiceDictationSettings,
 } from './types';
 import {
   decryptVaultStringAndKey,
@@ -478,6 +480,13 @@ export function createDefaultSettings(): AppSettings {
       modelsDir: '',
       llamaServerPath: '',
     },
+    voiceDictation: {
+      mode: 'auto',
+      whisperCliPath: '',
+      whisperModelPath: '',
+      selectedLocalModel: '',
+      language: '',
+    },
     mcpServers: [],
   };
 }
@@ -641,6 +650,25 @@ function sanitizeLoadedSettings(
         ? { gpuLayers: Math.max(0, Math.min(999, Math.floor(rawSettings.localGguf.gpuLayers))) }
         : {}),
     },
+    voiceDictation: sanitizeVoiceDictationSettings(rawSettings?.voiceDictation),
+  };
+}
+
+function sanitizeVoiceDictationSettings(
+  raw?: Partial<VoiceDictationSettings>,
+): VoiceDictationSettings {
+  const mode: VoiceDictationMode =
+    raw?.mode === 'local_whisper' || raw?.mode === 'browser' || raw?.mode === 'auto'
+      ? raw.mode
+      : 'auto';
+  const cleanStr = (v: unknown, maxLen: number) =>
+    typeof v === 'string' ? v.trim().slice(0, maxLen) : '';
+  return {
+    mode,
+    whisperCliPath: cleanStr(raw?.whisperCliPath, 1024),
+    whisperModelPath: cleanStr(raw?.whisperModelPath, 1024),
+    selectedLocalModel: cleanStr(raw?.selectedLocalModel, 1024),
+    language: cleanStr(raw?.language, 24),
   };
 }
 
@@ -1033,6 +1061,10 @@ export function mergeWorkspacesForSync(
     localGguf: newer.settings.localGguf?.modelsDir
       ? newer.settings.localGguf
       : older.settings.localGguf ?? newer.settings.localGguf,
+    voiceDictation: sanitizeVoiceDictationSettings({
+      ...(older.settings.voiceDictation ?? {}),
+      ...(newer.settings.voiceDictation ?? {}),
+    }),
     modelDisplayAliases: {
       ...(older.settings.modelDisplayAliases ?? {}),
       ...(newer.settings.modelDisplayAliases ?? {}),

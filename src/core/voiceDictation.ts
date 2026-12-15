@@ -1,8 +1,166 @@
+import type { VoiceDictationMode, VoiceDictationSettings } from './types';
+
 export const VOICE_TARGET_SAMPLE_RATE = 16000;
 export const VOICE_WAVEFORM_BAR_COUNT = 16;
 
 export const UNSUPPORTED_VOICE_DICTATION_MESSAGE =
   'Voice dictation requires microphone access (navigator.mediaDevices.getUserMedia) and Web Audio API or browser SpeechRecognition support.';
+
+export interface DiscoveredWhisperModel {
+  id: string;
+  label: string;
+  engine: 'whisper-cli' | 'faster-whisper' | 'whisper-python';
+  path: string;
+  sizeBytes: number;
+  ready: boolean;
+  custom?: boolean;
+}
+
+export interface VoiceEngineStatus {
+  available: boolean;
+  hasWhisper: boolean;
+  engines: string[];
+  preferredEngine: string | null;
+  selectedModelId: string | null;
+  selectedModelLabel: string | null;
+  cliPath: string | null;
+  cliValid: boolean;
+  cliError: string | null;
+  modelError: string | null;
+  models: DiscoveredWhisperModel[];
+  cacheDir: string;
+  platform: string;
+}
+
+export interface VoiceStrategyResolution {
+  engine: LiveVoiceEngine;
+  refineWithWhisper: boolean;
+  whisperOnly: boolean;
+  engineLabel: string;
+}
+
+/**
+ * Resolves the active dictation strategy cleanly based on user mode preference,
+ * browser SpeechRecognition support, local PCM capture, and local Whisper readiness.
+ */
+export function resolveEffectiveVoiceStrategy(params: {
+  requestedMode?: VoiceDictationMode;
+  hasSpeechRecognition: boolean;
+  canCaptureLocal: boolean;
+  hasLocalWhisper: boolean;
+}): VoiceStrategyResolution {
+  const mode: VoiceDictationMode = params.requestedMode ?? 'auto';
+
+  if (mode === 'local_whisper') {
+    return {
+      engine: 'local-live',
+      refineWithWhisper: false,
+      whisperOnly: true,
+      engineLabel: 'Local Whisper',
+    };
+  }
+
+  if (mode === 'browser') {
+    if (params.hasSpeechRecognition) {
+      return {
+        engine: 'web-speech',
+        refineWithWhisper: false,
+        whisperOnly: false,
+        engineLabel: 'Browser Live',
+      };
+    }
+    return {
+      engine: 'local-live',
+      refineWithWhisper: false,
+      whisperOnly: false,
+      engineLabel: params.hasLocalWhisper ? 'Local Whisper' : 'Offline Speech',
+    };
+  }
+
+  // 'auto' mode: stream instant words via Web Speech when available AND refine with
+  // high-accuracy local Whisper on finish if a local Whisper model is installed.
+  if (params.hasSpeechRecognition && params.canCaptureLocal && params.hasLocalWhisper) {
+    return {
+      engine: 'web-speech',
+      refineWithWhisper: true,
+      whisperOnly: true,
+      engineLabel: 'Live + Local Whisper',
+    };
+  }
+
+  if (params.hasSpeechRecognition) {
+    return {
+      engine: 'web-speech',
+      refineWithWhisper: false,
+      whisperOnly: false,
+      engineLabel: 'Browser Live',
+    };
+  }
+
+  return {
+    engine: 'local-live',
+    refineWithWhisper: false,
+    whisperOnly: false,
+    engineLabel: params.hasLocalWhisper ? 'Local Whisper' : 'Offline Speech',
+  };
+}
+
+/**
+ * Queries the lightweight local `/api/voice/status` endpoint to detect locally installed
+ * Whisper binaries/models without spawning any background processes or network downloads.
+ */
+export async function fetchVoiceEngineStatus(options?: {
+  whisperCliPath?: string;
+  whisperModelPath?: string;
+  selectedLocalModel?: string;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+}): Promise<VoiceEngineStatus | null> {
+  const fetchFn = options?.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
+  if (!fetchFn) return null;
+
+  const params: string[] = [];
+  if (options?.whisperCliPath?.trim()) {
+    params.push(`cliPath=${encodeURIComponent(options.whisperCliPath.trim())}`);
+  }
+  if (options?.whisperModelPath?.trim()) {
+    params.push(`modelPath=${encodeURIComponent(options.whisperModelPath.trim())}`);
+  }
+  if (options?.selectedLocalModel?.trim()) {
+    params.push(`selectedModel=${encodeURIComponent(options.selectedLocalModel.trim())}`);
+  }
+  const query = params.length > 0 ? `?${params.join('&')}` : '';
+
+  try {
+    const response = await fetchFn(`/api/voice/status${query}`, {
+      method: 'GET',
+      signal: options?.signal,
+    });
+    if (!response.ok) return null;
+    const payload = (await response.json().catch(() => null)) as
+      | (Partial<VoiceEngineStatus> & { ok?: boolean })
+      | null;
+    if (!payload || !payload.ok) return null;
+    return {
+      available: Boolean(payload.available),
+      hasWhisper: Boolean(payload.hasWhisper),
+      engines: Array.isArray(payload.engines) ? payload.engines : [],
+      preferredEngine: typeof payload.preferredEngine === 'string' ? payload.preferredEngine : null,
+      selectedModelId: typeof payload.selectedModelId === 'string' ? payload.selectedModelId : null,
+      selectedModelLabel:
+        typeof payload.selectedModelLabel === 'string' ? payload.selectedModelLabel : null,
+      cliPath: typeof payload.cliPath === 'string' ? payload.cliPath : null,
+      cliValid: Boolean(payload.cliValid),
+      cliError: typeof payload.cliError === 'string' ? payload.cliError : null,
+      modelError: typeof payload.modelError === 'string' ? payload.modelError : null,
+      models: Array.isArray(payload.models) ? payload.models : [],
+      cacheDir: typeof payload.cacheDir === 'string' ? payload.cacheDir : '~/.cache/whisper',
+      platform: typeof payload.platform === 'string' ? payload.platform : '',
+    };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Matches a single standalone spoken filler/hesitation token along with any
@@ -725,10 +883,14 @@ export async function transcribeOfflineWav(
   options?: {
     language?: string;
     partial?: boolean;
+    whisperCliPath?: string;
+    whisperModelPath?: string;
+    selectedLocalModel?: string;
+    whisperOnly?: boolean;
     fetchImpl?: typeof fetch;
     signal?: AbortSignal;
   },
-): Promise<{ text: string; engine?: string }> {
+): Promise<{ text: string; engine?: string; modelLabel?: string }> {
   const fetchFn = options?.fetchImpl ?? fetch;
   const params: string[] = [];
   if (options?.language?.trim()) {
@@ -737,14 +899,31 @@ export async function transcribeOfflineWav(
   if (options?.partial) {
     params.push('partial=1');
   }
+  if (options?.whisperOnly) {
+    params.push('whisperOnly=1');
+  }
   const query = params.length > 0 ? `?${params.join('&')}` : '';
   const bodyBuffer = wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength) as ArrayBuffer;
 
+  const headers: Record<string, string> = {
+    'Content-Type': 'audio/wav',
+  };
+  if (options?.whisperCliPath?.trim()) {
+    headers['x-voice-cli-path'] = options.whisperCliPath.trim();
+  }
+  if (options?.whisperModelPath?.trim()) {
+    headers['x-voice-model-path'] = options.whisperModelPath.trim();
+  }
+  if (options?.selectedLocalModel?.trim()) {
+    headers['x-voice-selected-model'] = options.selectedLocalModel.trim();
+  }
+  if (options?.whisperOnly) {
+    headers['x-voice-whisper-only'] = '1';
+  }
+
   const response = await fetchFn(`/api/voice/transcribe${query}`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'audio/wav',
-    },
+    headers,
     body: bodyBuffer,
     signal: options?.signal,
   });
@@ -753,6 +932,7 @@ export async function transcribeOfflineWav(
     ok?: boolean;
     text?: string;
     engine?: string;
+    modelLabel?: string;
     error?: string;
   } | null;
 
@@ -763,6 +943,7 @@ export async function transcribeOfflineWav(
   return {
     text: cleanVoiceTranscript(payload.text ?? ''),
     engine: payload.engine,
+    modelLabel: payload.modelLabel,
   };
 }
 
@@ -772,12 +953,19 @@ export interface LiveVoiceTranscriptMeta {
   finalized: string;
   interim: string;
   engine: LiveVoiceEngine;
+  refinedByWhisper?: boolean;
 }
 
 export interface LiveVoiceSession {
-  stop: () => Promise<{ text: string; spokenText: string; engine: LiveVoiceEngine }>;
+  stop: () => Promise<{
+    text: string;
+    spokenText: string;
+    engine: LiveVoiceEngine;
+    refinedByWhisper?: boolean;
+  }>;
   cancel: () => Promise<void>;
   getEngine: () => LiveVoiceEngine;
+  getEngineLabel: () => string;
 }
 
 export interface CreateLiveVoiceSessionOptions {
@@ -785,6 +973,8 @@ export interface CreateLiveVoiceSessionOptions {
   language?: string;
   barCount?: number;
   livePollIntervalMs?: number;
+  voiceSettings?: VoiceDictationSettings;
+  hasLocalWhisper?: boolean;
   onTranscriptChange: (fullText: string, meta: LiveVoiceTranscriptMeta) => void;
   onLevels?: (bars: number[]) => void;
   onStateChange?: (state: 'listening' | 'transcribing' | 'stopped') => void;
@@ -822,7 +1012,9 @@ export async function createLiveVoiceSession(
   const barCount = options.barCount ?? VOICE_WAVEFORM_BAR_COUNT;
   const pollIntervalMs = options.livePollIntervalMs ?? 1500;
   const createRecorderFn = options.createRecorder ?? createOfflineVoiceRecorder;
+  const voiceSettings = options.voiceSettings;
   const language =
+    voiceSettings?.language?.trim() ||
     options.language?.trim() ||
     (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US');
 
@@ -832,8 +1024,23 @@ export async function createLiveVoiceSession(
   if (!SpeechRecognitionCtor && !canCaptureLocal) {
     throw new Error(UNSUPPORTED_VOICE_DICTATION_MESSAGE);
   }
+  if (voiceSettings?.mode === 'local_whisper' && !canCaptureLocal) {
+    throw new Error(
+      'Local Whisper mode requires microphone capture (getUserMedia + Web Audio API).',
+    );
+  }
 
-  let mode: LiveVoiceEngine = SpeechRecognitionCtor ? 'web-speech' : 'local-live';
+  const strategy = resolveEffectiveVoiceStrategy({
+    requestedMode: voiceSettings?.mode,
+    hasSpeechRecognition: Boolean(SpeechRecognitionCtor),
+    canCaptureLocal,
+    hasLocalWhisper: Boolean(options.hasLocalWhisper),
+  });
+
+  let mode: LiveVoiceEngine = strategy.engine;
+  const refineWithWhisper = strategy.refineWithWhisper;
+  const whisperOnly = strategy.whisperOnly;
+  let engineLabel = strategy.engineLabel;
   let active = true;
   let closed = false;
   let stopping = false;
@@ -908,6 +1115,10 @@ export async function createLiveVoiceSession(
       void transcribeOfflineWav(snap.wav, {
         language,
         partial: true,
+        whisperCliPath: voiceSettings?.whisperCliPath,
+        whisperModelPath: voiceSettings?.whisperModelPath,
+        selectedLocalModel: voiceSettings?.selectedLocalModel,
+        whisperOnly,
         fetchImpl: options.fetchImpl,
         signal: controller.signal,
       })
@@ -1086,6 +1297,7 @@ export async function createLiveVoiceSession(
 
   return {
     getEngine: () => mode,
+    getEngineLabel: () => engineLabel,
     stop: async () => {
       if (closed) {
         return { text: options.baseText, spokenText: '', engine: mode };
@@ -1111,28 +1323,64 @@ export async function createLiveVoiceSession(
             // Ignore stop errors
           }
         }
-        if (recorder) {
-          const activeRec = recorder;
-          recorder = null;
-          await activeRec.cancel().catch(() => {});
-        }
-        closed = true;
         const rawCombined = [committedSpeech, currentRunFinal, currentRunInterim]
           .filter(Boolean)
           .join(' ')
           .trim();
-        const cleanedSpoken = cleanVoiceTranscript(rawCombined);
-        const finalText = mergeVoiceTranscript(options.baseText, rawCombined);
+
+        let refinedText = '';
+        let refinedByWhisper = false;
+
+        if (recorder) {
+          const activeRec = recorder;
+          recorder = null;
+          if (refineWithWhisper) {
+            try {
+              const captured = await activeRec.stop();
+              if (captured.durationMs >= 250 && captured.wav.length > 44) {
+                options.onStateChange?.('transcribing');
+                const transcribed = await transcribeOfflineWav(captured.wav, {
+                  language,
+                  whisperCliPath: voiceSettings?.whisperCliPath,
+                  whisperModelPath: voiceSettings?.whisperModelPath,
+                  selectedLocalModel: voiceSettings?.selectedLocalModel,
+                  whisperOnly: true,
+                  fetchImpl: options.fetchImpl,
+                });
+                if (transcribed.text) {
+                  refinedText = transcribed.text;
+                  refinedByWhisper = true;
+                  engineLabel = 'Local Whisper';
+                }
+              }
+            } catch {
+              // Seamless fallback: keep the instant Web Speech transcript if local Whisper refinement fails.
+            }
+          } else {
+            await activeRec.cancel().catch(() => {});
+          }
+        }
+
+        closed = true;
+        const chosenRaw = refinedByWhisper ? refinedText : rawCombined;
+        const cleanedSpoken = cleanVoiceTranscript(chosenRaw);
+        const finalText = mergeVoiceTranscript(options.baseText, chosenRaw);
         options.onTranscriptChange(finalText, {
           finalized: cleanedSpoken,
           interim: '',
           engine: 'web-speech',
+          refinedByWhisper,
         });
         options.onStateChange?.('stopped');
-        return { text: finalText, spokenText: cleanedSpoken, engine: 'web-speech' };
+        return {
+          text: finalText,
+          spokenText: cleanedSpoken,
+          engine: 'web-speech',
+          refinedByWhisper,
+        };
       }
 
-      // Local offline live engine finalization
+      // Local offline live engine finalization (Local Whisper or OS offline fallback)
       const activeRec = recorder;
       recorder = null;
       let finalSpoken = latestLocalLiveText;
@@ -1143,6 +1391,10 @@ export async function createLiveVoiceSession(
           try {
             const transcribed = await transcribeOfflineWav(captured.wav, {
               language,
+              whisperCliPath: voiceSettings?.whisperCliPath,
+              whisperModelPath: voiceSettings?.whisperModelPath,
+              selectedLocalModel: voiceSettings?.selectedLocalModel,
+              whisperOnly,
               fetchImpl: options.fetchImpl,
             });
             finalSpoken = transcribed.text;
@@ -1174,9 +1426,15 @@ export async function createLiveVoiceSession(
         finalized: cleanedSpoken,
         interim: '',
         engine: 'local-live',
+        refinedByWhisper: whisperOnly,
       });
       options.onStateChange?.('stopped');
-      return { text: finalText, spokenText: cleanedSpoken, engine: 'local-live' };
+      return {
+        text: finalText,
+        spokenText: cleanedSpoken,
+        engine: 'local-live',
+        refinedByWhisper: whisperOnly,
+      };
     },
     cancel: async () => {
       if (closed) return;

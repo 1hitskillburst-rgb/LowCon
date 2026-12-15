@@ -69,11 +69,16 @@ import { shouldIndexAttachedFile } from '../../core/tier1Tools';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import {
   createLiveVoiceSession,
+  fetchVoiceEngineStatus,
   formatVoiceDictationError,
+  getSpeechRecognitionConstructor,
+  isLocalAudioCaptureSupported,
   isVoiceDictationSupported,
+  resolveEffectiveVoiceStrategy,
   UNSUPPORTED_VOICE_DICTATION_MESSAGE,
   VOICE_WAVEFORM_BAR_COUNT,
   type LiveVoiceSession,
+  type VoiceEngineStatus,
 } from '../../core/voiceDictation';
 import {
   getEffectiveContextLimit,
@@ -91,6 +96,7 @@ import {
   type ModelSortOrder,
   type PendingToolApproval,
   type Session,
+  type VoiceDictationSettings,
   type WorkerStatus,
 } from '../../core/types';
 import {
@@ -621,6 +627,7 @@ interface ChatViewProps {
   latexEnabled?: boolean;
   inlineContextBarEnabled?: boolean;
   mergeToolUseAndThinking?: boolean;
+  voiceDictationSettings?: VoiceDictationSettings;
   onChangeEffortLevel: (level: EffortLevel) => void;
   backendLabel?: string;
   workerStatus: WorkerStatus;
@@ -700,6 +707,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   latexEnabled = true,
   inlineContextBarEnabled = true,
   mergeToolUseAndThinking = false,
+  voiceDictationSettings,
   onChangeEffortLevel,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
@@ -770,6 +778,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isVoiceSupported, setIsVoiceSupported] = useState(true);
+  const [voiceEngineStatus, setVoiceEngineStatus] = useState<VoiceEngineStatus | null>(null);
   const prevEmptyAgentKeyRef = useRef<string | null>(
     mode === 'agent' && session.messages.length === 0 ? session.id : null,
   );
@@ -934,9 +943,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    void fetchVoiceEngineStatus({
+      whisperCliPath: voiceDictationSettings?.whisperCliPath,
+      whisperModelPath: voiceDictationSettings?.whisperModelPath,
+      selectedLocalModel: voiceDictationSettings?.selectedLocalModel,
+      signal: controller.signal,
+    }).then((status) => {
+      if (!controller.signal.aborted && status) {
+        setVoiceEngineStatus(status);
+      }
+    });
+    return () => controller.abort();
+  }, [
+    voiceDictationSettings?.selectedLocalModel,
+    voiceDictationSettings?.whisperCliPath,
+    voiceDictationSettings?.whisperModelPath,
+  ]);
+
+  useEffect(() => {
     void cancelVoiceDictation(false);
     setVoiceError(null);
   }, [session.id]);
+
+  const effectiveVoiceStrategy = resolveEffectiveVoiceStrategy({
+    requestedMode: voiceDictationSettings?.mode,
+    hasSpeechRecognition:
+      typeof window !== 'undefined' && Boolean(getSpeechRecognitionConstructor(window)),
+    canCaptureLocal: typeof window !== 'undefined' && isLocalAudioCaptureSupported(window),
+    hasLocalWhisper: Boolean(voiceEngineStatus?.hasWhisper),
+  });
 
   const handleToggleVoiceDictation = async () => {
     if (isVoiceTranscribing) return;
@@ -957,11 +993,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
       voiceBaseTextRef.current = baseText;
       setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
       const language =
-        typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
+        voiceDictationSettings?.language?.trim() ||
+        (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US');
       const voiceSession = await createLiveVoiceSession({
         baseText,
         language,
         barCount: VOICE_WAVEFORM_BAR_COUNT,
+        voiceSettings: voiceDictationSettings,
+        hasLocalWhisper: Boolean(voiceEngineStatus?.hasWhisper),
         onTranscriptChange: (fullText) => {
           onComposerTextChange(fullText);
           scrollComposerToEnd();
@@ -2252,15 +2291,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
               data-testid="voice-dictation-error"
               className="mb-2 flex items-center justify-between gap-2 rounded-[7px] border border-[var(--lc-danger)]/30 bg-[var(--lc-danger)]/8 px-2.5 py-1.5 text-[12px] text-[var(--lc-danger)]"
             >
-              <span>{voiceError}</span>
-              <button
-                type="button"
-                aria-label="Dismiss voice dictation notice"
-                onClick={() => setVoiceError(null)}
-                className="shrink-0 rounded p-0.5 opacity-75 hover:opacity-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <span className="min-w-0 flex-1">{voiceError}</span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {onOpenInferenceSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceError(null);
+                      onOpenInferenceSettings();
+                    }}
+                    className="rounded px-1.5 py-0.5 text-[11px] font-medium underline underline-offset-2 opacity-90 hover:opacity-100"
+                  >
+                    Voice Settings
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Dismiss voice dictation notice"
+                  onClick={() => setVoiceError(null)}
+                  className="shrink-0 rounded p-0.5 opacity-75 hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -2649,7 +2702,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   aria-label="Start live voice dictation"
                   title={
                     isVoiceSupported
-                      ? 'Live voice-to-text dictation'
+                      ? `Live voice dictation (${effectiveVoiceStrategy.engineLabel}${
+                          voiceEngineStatus?.hasWhisper && voiceEngineStatus.selectedModelLabel
+                            ? ` · ${voiceEngineStatus.selectedModelLabel}`
+                            : ''
+                        })`
                       : 'Microphone access unavailable in this browser'
                   }
                   className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-[9px] border px-2.5 text-[12.5px] font-medium transition-colors ${

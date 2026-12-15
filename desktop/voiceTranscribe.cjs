@@ -5,19 +5,24 @@ const { execFile } = require('node:child_process');
 
 const MAX_VOICE_WAV_BYTES = 20 * 1024 * 1024; // 20 MB cap
 const DEFAULT_TRANSCRIBE_TIMEOUT_MS = 90_000;
+const MAX_CUSTOM_PATH_LENGTH = 1024;
 const UNSLOTH_PYTHON_EXE = 'C:\\Users\\augpo\\.unsloth\\studio\\unsloth_studio\\Scripts\\python.exe';
 
+// Allowlist executable basenames so custom CLI paths can only invoke Whisper binaries.
+const ALLOWED_WHISPER_CLI_BASENAME = /^(?:whisper(?:-cli)?|main)(?:\.exe)?$/i;
+
 const PREFERRED_WHISPER_NAMES = [
-  'base.en',
-  'base',
+  'large-v3-turbo-q5_0',
+  'large-v3-turbo',
+  'turbo',
   'small.en',
   'small',
-  'tiny.en',
-  'tiny',
+  'base.en',
+  'base',
   'medium.en',
   'medium',
-  'turbo',
-  'large-v3-turbo',
+  'tiny.en',
+  'tiny',
   'large-v3',
   'large-v2',
   'large',
@@ -36,6 +41,210 @@ function normalizeLanguageCode(rawLang) {
   if (!cleaned) return '';
   if (!/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(cleaned)) return '';
   return cleaned;
+}
+
+function hasUnsafePathChars(rawPath) {
+  if (typeof rawPath !== 'string') return true;
+  if (rawPath.length > MAX_CUSTOM_PATH_LENGTH) return true;
+  // Reject null bytes and ASCII control characters
+  return /[\0\r\n\t\x01-\x1f\x7f]/.test(rawPath);
+}
+
+/**
+ * Strictly validates a user-supplied whisper-cli binary path:
+ * - Must be an existing regular file
+ * - Basename must match an allowed Whisper binary name (`whisper-cli`, `whisper`, `main`, with optional `.exe`)
+ * - Rejects null bytes / control characters / overly long paths
+ */
+function validateWhisperCliPath(rawPath) {
+  if (rawPath === undefined || rawPath === null) {
+    return { provided: false, valid: false, resolved: null, error: null };
+  }
+  if (typeof rawPath !== 'string') {
+    return { provided: true, valid: false, resolved: null, error: 'Whisper CLI path must be a string.' };
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return { provided: false, valid: false, resolved: null, error: null };
+  }
+  if (hasUnsafePathChars(trimmed)) {
+    return { provided: true, valid: false, resolved: null, error: 'Whisper CLI path contains invalid characters.' };
+  }
+
+  const resolved = path.resolve(trimmed);
+  const baseName = path.basename(resolved);
+  if (!ALLOWED_WHISPER_CLI_BASENAME.test(baseName)) {
+    return {
+      provided: true,
+      valid: false,
+      resolved: null,
+      error: 'Custom binary must be named whisper-cli, whisper, or main (.exe on Windows).',
+    };
+  }
+
+  try {
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      return {
+        provided: true,
+        valid: false,
+        resolved: null,
+        error: `Whisper CLI binary not found at ${resolved}.`,
+      };
+    }
+  } catch {
+    return {
+      provided: true,
+      valid: false,
+      resolved: null,
+      error: `Unable to access Whisper CLI binary at ${resolved}.`,
+    };
+  }
+
+  return { provided: true, valid: true, resolved, error: null };
+}
+
+/**
+ * Strictly validates a user-supplied Whisper model path:
+ * - Existing `.bin` (whisper.cpp GGML) file
+ * - Existing `.pt` (OpenAI Whisper PyTorch) file
+ * - Existing directory containing `model.bin` (faster-whisper CTranslate2 snapshot)
+ */
+function validateWhisperModelPath(rawPath) {
+  if (rawPath === undefined || rawPath === null) {
+    return { provided: false, valid: false, resolved: null, engine: null, sizeBytes: 0, error: null };
+  }
+  if (typeof rawPath !== 'string') {
+    return {
+      provided: true,
+      valid: false,
+      resolved: null,
+      engine: null,
+      sizeBytes: 0,
+      error: 'Whisper model path must be a string.',
+    };
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return { provided: false, valid: false, resolved: null, engine: null, sizeBytes: 0, error: null };
+  }
+  if (hasUnsafePathChars(trimmed)) {
+    return {
+      provided: true,
+      valid: false,
+      resolved: null,
+      engine: null,
+      sizeBytes: 0,
+      error: 'Whisper model path contains invalid characters.',
+    };
+  }
+
+  const resolved = path.resolve(trimmed);
+  try {
+    if (!fs.existsSync(resolved)) {
+      return {
+        provided: true,
+        valid: false,
+        resolved: null,
+        engine: null,
+        sizeBytes: 0,
+        error: `Whisper model not found at ${resolved}.`,
+      };
+    }
+    const stat = fs.statSync(resolved);
+    if (stat.isFile()) {
+      const lower = resolved.toLowerCase();
+      if (lower.endsWith('.bin')) {
+        return {
+          provided: true,
+          valid: true,
+          resolved,
+          engine: 'whisper-cli',
+          sizeBytes: stat.size,
+          error: null,
+        };
+      }
+      if (lower.endsWith('.pt')) {
+        return {
+          provided: true,
+          valid: true,
+          resolved,
+          engine: 'whisper-python',
+          sizeBytes: stat.size,
+          error: null,
+        };
+      }
+      return {
+        provided: true,
+        valid: false,
+        resolved: null,
+        engine: null,
+        sizeBytes: 0,
+        error: 'Custom Whisper model file must end in .bin (whisper.cpp) or .pt (Python Whisper).',
+      };
+    }
+    if (stat.isDirectory()) {
+      const modelBin = path.join(resolved, 'model.bin');
+      if (fs.existsSync(modelBin) && fs.statSync(modelBin).isFile()) {
+        return {
+          provided: true,
+          valid: true,
+          resolved,
+          engine: 'faster-whisper',
+          sizeBytes: fs.statSync(modelBin).size,
+          error: null,
+        };
+      }
+      return {
+        provided: true,
+        valid: false,
+        resolved: null,
+        engine: null,
+        sizeBytes: 0,
+        error: 'Custom folder must contain a faster-whisper model.bin file.',
+      };
+    }
+  } catch {
+    return {
+      provided: true,
+      valid: false,
+      resolved: null,
+      engine: null,
+      sizeBytes: 0,
+      error: `Unable to read Whisper model at ${resolved}.`,
+    };
+  }
+
+  return {
+    provided: true,
+    valid: false,
+    resolved: null,
+    engine: null,
+    sizeBytes: 0,
+    error: 'Whisper model path must be an existing .bin/.pt file or faster-whisper folder.',
+  };
+}
+
+function safeFileSize(filePath) {
+  try {
+    return fs.statSync(filePath).size;
+  } catch {
+    return 0;
+  }
+}
+
+function formatWhisperModelLabel(filePath, engine) {
+  if (engine === 'faster-whisper') {
+    const parts = filePath.split(path.sep);
+    const repoPart = parts.find((p) => /^models--.*faster-whisper-/i.test(p));
+    if (repoPart) {
+      const m = repoPart.match(/faster-whisper-(.+)$/i);
+      if (m && m[1]) return `${m[1]} (faster-whisper)`;
+    }
+    return `${path.basename(filePath)} (faster-whisper)`;
+  }
+  const base = path.basename(filePath).replace(/\.(bin|pt)$/i, '').replace(/^ggml-/i, '');
+  const suffix = engine === 'whisper-cli' ? 'GGML' : 'PyTorch';
+  return `${base || path.basename(filePath)} (${suffix})`;
 }
 
 function scoreWhisperModelFilename(filename) {
@@ -95,7 +304,11 @@ function findExecutableInPath(names) {
   const dirs = pathEnv.split(path.delimiter).filter(Boolean);
   for (const name of names) {
     if (path.isAbsolute(name) && fs.existsSync(name)) {
-      return name;
+      try {
+        if (fs.statSync(name).isFile()) return name;
+      } catch {
+        // Ignore inaccessible path
+      }
     }
     for (const dir of dirs) {
       const candidate = path.join(dir, name);
@@ -113,8 +326,9 @@ function findExecutableInPath(names) {
 
 function findWhisperCliBinary(homeDir = os.homedir()) {
   const envCli = String(process.env.LOWCON_WHISPER_CLI || '').trim();
-  if (envCli && fs.existsSync(envCli)) {
-    return envCli;
+  if (envCli) {
+    const checked = validateWhisperCliPath(envCli);
+    if (checked.valid) return checked.resolved;
   }
   const names =
     process.platform === 'win32'
@@ -401,29 +615,116 @@ async function transcribeWithWindowsSpeech(wavPath, { language, timeoutMs }) {
   };
 }
 
-function getVoiceEngineStatus(homeDir = os.homedir()) {
-  const { ptModels, binModels } = findCachedWhisperModels(homeDir);
+function resolveVoiceDiscovery(optionsOrHomeDir = {}) {
+  const opts =
+    typeof optionsOrHomeDir === 'string'
+      ? { homeDir: optionsOrHomeDir }
+      : optionsOrHomeDir && typeof optionsOrHomeDir === 'object'
+        ? optionsOrHomeDir
+        : {};
+  const homeDir = opts.homeDir || os.homedir();
+  const { cacheDir, ptModels, binModels } = findCachedWhisperModels(homeDir);
   const fasterWhisperModels = findCachedFasterWhisperModels(homeDir);
-  const cliPath = findWhisperCliBinary(homeDir);
+
+  const customCli = validateWhisperCliPath(opts.whisperCliPath);
+  const detectedCli = findWhisperCliBinary(homeDir);
+  const cliPath = customCli.provided ? (customCli.valid ? customCli.resolved : null) : detectedCli;
+  const cliValid = Boolean(cliPath);
+  const cliError = customCli.provided && !customCli.valid ? customCli.error : null;
+
+  const customModel = validateWhisperModelPath(opts.whisperModelPath);
+  const modelError = customModel.provided && !customModel.valid ? customModel.error : null;
+
+  const models = [];
+  const seenPaths = new Set();
+
+  const pushModel = (filePath, engine, sizeBytes, isCustom = false) => {
+    const normalized = path.resolve(filePath);
+    if (seenPaths.has(normalized)) return;
+    seenPaths.add(normalized);
+    const ready = engine !== 'whisper-cli' || Boolean(cliPath);
+    models.push({
+      id: normalized,
+      label: formatWhisperModelLabel(normalized, engine),
+      engine,
+      path: normalized,
+      sizeBytes,
+      ready,
+      ...(isCustom ? { custom: true } : {}),
+    });
+  };
+
+  if (customModel.provided && customModel.valid && customModel.resolved && customModel.engine) {
+    pushModel(customModel.resolved, customModel.engine, customModel.sizeBytes, true);
+  }
+  for (const binFile of binModels) {
+    pushModel(binFile, 'whisper-cli', safeFileSize(binFile));
+  }
+  for (const snapDir of fasterWhisperModels) {
+    pushModel(snapDir, 'faster-whisper', safeFileSize(path.join(snapDir, 'model.bin')));
+  }
+  for (const ptFile of ptModels) {
+    pushModel(ptFile, 'whisper-python', safeFileSize(ptFile));
+  }
+
+  const readyModels = models.filter((m) => m.ready);
   const engines = [];
-  if (cliPath && binModels.length > 0) engines.push('whisper-cli');
-  if (fasterWhisperModels.length > 0) engines.push('faster-whisper');
-  if (ptModels.length > 0) engines.push('whisper-python');
+  if (readyModels.some((m) => m.engine === 'whisper-cli')) engines.push('whisper-cli');
+  if (readyModels.some((m) => m.engine === 'faster-whisper')) engines.push('faster-whisper');
+  if (readyModels.some((m) => m.engine === 'whisper-python')) engines.push('whisper-python');
   if (process.platform === 'win32') engines.push('windows-speech');
+
+  const requestedModelId =
+    typeof opts.selectedLocalModel === 'string' ? opts.selectedLocalModel.trim() : '';
+  const selectedModel =
+    (requestedModelId &&
+      readyModels.find((m) => m.id === requestedModelId || m.path === requestedModelId)) ||
+    readyModels[0] ||
+    null;
+
   return {
-    available: engines.length > 0,
+    homeDir,
+    cacheDir,
+    cliPath,
+    cliValid,
+    cliError,
+    modelError,
+    customCli,
+    customModel,
+    models,
+    readyModels,
+    selectedModel,
     engines,
-    preferredEngine: engines[0] || null,
+  };
+}
+
+function getVoiceEngineStatus(optionsOrHomeDir = {}) {
+  const discovery = resolveVoiceDiscovery(optionsOrHomeDir);
+  const hasWhisper = discovery.readyModels.length > 0;
+  return {
+    available: discovery.engines.length > 0,
+    hasWhisper,
+    engines: discovery.engines,
+    preferredEngine: discovery.engines[0] || null,
+    selectedModelId: discovery.selectedModel ? discovery.selectedModel.id : null,
+    selectedModelLabel: discovery.selectedModel ? discovery.selectedModel.label : null,
+    cliPath: discovery.cliPath,
+    cliValid: discovery.cliValid,
+    cliError: discovery.cliError,
+    modelError: discovery.modelError,
+    models: discovery.models,
+    cacheDir: discovery.cacheDir,
     platform: process.platform,
   };
 }
 
 /**
  * Transcribes a PCM WAV Buffer 100% offline:
- * 1. Cached local whisper-cli.exe / whisper.exe + local .bin model (never downloads)
- * 2. Cached local faster-whisper snapshot in ~/.cache/huggingface/hub (strictly offline)
- * 3. Local Python whisper ONLY when a cached ~/.cache/whisper/*.pt model already exists
- * 4. Zero-install Windows offline System.Speech.Recognition.SpeechRecognitionEngine
+ * 1. User-selected or custom Whisper model (whisper-cli / faster-whisper / whisper-python)
+ * 2. Cached local whisper-cli + .bin model (never downloads)
+ * 3. Cached local faster-whisper snapshot in ~/.cache/huggingface/hub (strictly offline)
+ * 4. Local Python whisper ONLY when a cached ~/.cache/whisper/*.pt model already exists
+ * 5. Zero-install Windows offline System.Speech.Recognition.SpeechRecognitionEngine (skipped if whisperOnly=true)
  */
 async function transcribeWavBuffer(wavBuffer, options = {}) {
   if (!Buffer.isBuffer(wavBuffer) || wavBuffer.length === 0) {
@@ -441,7 +742,21 @@ async function transcribeWavBuffer(wavBuffer, options = {}) {
     typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
       ? options.timeoutMs
       : DEFAULT_TRANSCRIBE_TIMEOUT_MS;
-  const homeDir = options.homeDir || os.homedir();
+  const whisperOnly = options.whisperOnly === true;
+
+  const discovery = resolveVoiceDiscovery({
+    homeDir: options.homeDir,
+    whisperCliPath: options.whisperCliPath,
+    whisperModelPath: options.whisperModelPath,
+    selectedLocalModel: options.selectedLocalModel,
+  });
+
+  if (discovery.cliError) {
+    return { ok: false, error: discovery.cliError };
+  }
+  if (discovery.modelError) {
+    return { ok: false, error: discovery.modelError };
+  }
 
   const tempWavPath = path.join(
     os.tmpdir(),
@@ -451,52 +766,52 @@ async function transcribeWavBuffer(wavBuffer, options = {}) {
   try {
     fs.writeFileSync(tempWavPath, wavBuffer);
 
-    const { ptModels, binModels } = findCachedWhisperModels(homeDir);
-    const fasterWhisperModels = findCachedFasterWhisperModels(homeDir);
-    const cliPath = findWhisperCliBinary(homeDir);
+    // Order candidate Whisper models so the user's selected/custom model runs first
+    const orderedModels = [];
+    if (discovery.selectedModel) {
+      orderedModels.push(discovery.selectedModel);
+    }
+    for (const model of discovery.readyModels) {
+      if (!orderedModels.some((m) => m.id === model.id)) {
+        orderedModels.push(model);
+      }
+    }
+
     const errors = [];
 
-    if (cliPath && binModels.length > 0) {
+    for (const model of orderedModels) {
       try {
-        const res = await transcribeWithWhisperCli(tempWavPath, {
-          binModelPath: binModels[0],
-          cliPath,
-          language,
-          timeoutMs,
-        });
-        return { ok: true, text: res.text, engine: res.engine };
+        if (model.engine === 'whisper-cli' && discovery.cliPath) {
+          const res = await transcribeWithWhisperCli(tempWavPath, {
+            binModelPath: model.path,
+            cliPath: discovery.cliPath,
+            language,
+            timeoutMs,
+          });
+          return { ok: true, text: res.text, engine: res.engine, modelLabel: model.label };
+        }
+        if (model.engine === 'faster-whisper') {
+          const res = await transcribeWithFasterWhisperPython(tempWavPath, {
+            modelDir: model.path,
+            language,
+            timeoutMs,
+          });
+          return { ok: true, text: res.text, engine: res.engine, modelLabel: model.label };
+        }
+        if (model.engine === 'whisper-python') {
+          const res = await transcribeWithWhisperPython(tempWavPath, {
+            ptModelPath: model.path,
+            language,
+            timeoutMs,
+          });
+          return { ok: true, text: res.text, engine: res.engine, modelLabel: model.label };
+        }
       } catch (err) {
-        errors.push(`whisper-cli: ${err instanceof Error ? err.message : String(err)}`);
+        errors.push(`${model.engine}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
 
-    if (fasterWhisperModels.length > 0) {
-      try {
-        const res = await transcribeWithFasterWhisperPython(tempWavPath, {
-          modelDir: fasterWhisperModels[0],
-          language,
-          timeoutMs,
-        });
-        return { ok: true, text: res.text, engine: res.engine };
-      } catch (err) {
-        errors.push(`faster-whisper: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-
-    if (ptModels.length > 0) {
-      try {
-        const res = await transcribeWithWhisperPython(tempWavPath, {
-          ptModelPath: ptModels[0],
-          language,
-          timeoutMs,
-        });
-        return { ok: true, text: res.text, engine: res.engine };
-      } catch (err) {
-        errors.push(`whisper-python: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-
-    if (process.platform === 'win32') {
+    if (!whisperOnly && process.platform === 'win32') {
       try {
         const res = await transcribeWithWindowsSpeech(tempWavPath, {
           language,
@@ -509,6 +824,12 @@ async function transcribeWavBuffer(wavBuffer, options = {}) {
     }
 
     const detail = errors.length > 0 ? ` (${errors.join('; ')})` : '';
+    if (whisperOnly) {
+      return {
+        ok: false,
+        error: `No local Whisper model is ready${detail}. Open Settings → Inference → Voice Dictation to point to whisper-cli and a .bin model (e.g., ggml-base.en.bin).`,
+      };
+    }
     return {
       ok: false,
       error: `Offline speech transcription unavailable${detail}. Cache a local Whisper model in ~/.cache/whisper or use Windows Speech Recognition.`,
@@ -527,8 +848,12 @@ async function transcribeWavBuffer(wavBuffer, options = {}) {
 module.exports = {
   MAX_VOICE_WAV_BYTES,
   UNSLOTH_PYTHON_EXE,
+  ALLOWED_WHISPER_CLI_BASENAME,
   isValidWavBuffer,
   normalizeLanguageCode,
+  validateWhisperCliPath,
+  validateWhisperModelPath,
+  formatWhisperModelLabel,
   findCachedWhisperModels,
   findCachedFasterWhisperModels,
   findWhisperCliBinary,

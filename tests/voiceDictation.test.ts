@@ -5,7 +5,10 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { createApiApp } from '../server.ts';
+import { VoiceDictationSettingsSection } from '../src/components/views/VoiceDictationSettingsSection.tsx';
 import {
   cleanVoiceTranscript,
   composeLiveVoiceText,
@@ -13,12 +16,14 @@ import {
   downsampleMonoPcm,
   encodeWavFromChunks,
   encodeWavPcm16,
+  fetchVoiceEngineStatus,
   formatVoiceDictationError,
   getAudioLevelBars,
   isVoiceDictationSupported,
   mergeFloat32Chunks,
   mergeVoiceTranscript,
   normalizePcmForSpeech,
+  resolveEffectiveVoiceStrategy,
   transcribeOfflineWav,
   UNSUPPORTED_VOICE_DICTATION_MESSAGE,
   VOICE_TARGET_SAMPLE_RATE,
@@ -31,22 +36,70 @@ const voiceTranscribe = require('../desktop/voiceTranscribe.cjs') as {
   MAX_VOICE_WAV_BYTES: number;
   isValidWavBuffer: (buf: Buffer) => boolean;
   normalizeLanguageCode: (rawLang?: string) => string;
+  validateWhisperCliPath: (rawPath?: string) => {
+    provided: boolean;
+    valid: boolean;
+    resolved: string | null;
+    error: string | null;
+  };
+  validateWhisperModelPath: (rawPath?: string) => {
+    provided: boolean;
+    valid: boolean;
+    resolved: string | null;
+    engine: string | null;
+    sizeBytes: number;
+    error: string | null;
+  };
   findCachedWhisperModels: (homeDir?: string) => {
     cacheDir: string;
     ptModels: string[];
     binModels: string[];
   };
   buildWindowsSpeechPsScript: () => string;
-  getVoiceEngineStatus: (homeDir?: string) => {
+  getVoiceEngineStatus: (
+    optionsOrHomeDir?:
+      | string
+      | {
+          homeDir?: string;
+          whisperCliPath?: string;
+          whisperModelPath?: string;
+          selectedLocalModel?: string;
+        },
+  ) => {
     available: boolean;
+    hasWhisper: boolean;
     engines: string[];
     preferredEngine: string | null;
+    selectedModelId: string | null;
+    selectedModelLabel: string | null;
+    cliPath: string | null;
+    cliValid: boolean;
+    cliError: string | null;
+    modelError: string | null;
+    models: Array<{
+      id: string;
+      label: string;
+      engine: 'whisper-cli' | 'faster-whisper' | 'whisper-python';
+      path: string;
+      sizeBytes: number;
+      ready: boolean;
+      custom?: boolean;
+    }>;
+    cacheDir: string;
     platform: string;
   };
   transcribeWavBuffer: (
     wavBuffer: Buffer,
-    options?: { language?: string; timeoutMs?: number; homeDir?: string },
-  ) => Promise<{ ok: boolean; text?: string; engine?: string; error?: string }>;
+    options?: {
+      language?: string;
+      timeoutMs?: number;
+      homeDir?: string;
+      whisperCliPath?: string;
+      whisperModelPath?: string;
+      selectedLocalModel?: string;
+      whisperOnly?: boolean;
+    },
+  ) => Promise<{ ok: boolean; text?: string; engine?: string; modelLabel?: string; error?: string }>;
 };
 
 test('cleanVoiceTranscript strips spoken hesitation fillers and normalizes spacing and punctuation', () => {
@@ -508,3 +561,288 @@ test('Windows System.Speech script uses event-driven RecognizeAsync(Multiple) in
   assert.match(ps, /RecognizeCompleted/);
   assert.equal(ps.includes('$engine.Recognize()'), false);
 });
+
+test('validateWhisperCliPath and validateWhisperModelPath enforce strict allowlists and reject arbitrary executables', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-whisper-sec-'));
+  try {
+    const fakeShell = path.join(tmpDir, 'sh');
+    const fakeCli = path.join(tmpDir, 'whisper-cli');
+    const fakeBin = path.join(tmpDir, 'ggml-base.en.bin');
+    const fakeTxt = path.join(tmpDir, 'notes.txt');
+    const fwDir = path.join(tmpDir, 'faster-whisper-small.en');
+    const emptyDir = path.join(tmpDir, 'empty-dir');
+
+    fs.writeFileSync(fakeShell, 'not-whisper');
+    fs.writeFileSync(fakeCli, 'whisper-binary');
+    fs.writeFileSync(fakeBin, Buffer.alloc(1024));
+    fs.writeFileSync(fakeTxt, 'hello');
+    fs.mkdirSync(fwDir);
+    fs.writeFileSync(path.join(fwDir, 'model.bin'), Buffer.alloc(2048));
+    fs.mkdirSync(emptyDir);
+
+    // Reject arbitrary binary names and null bytes
+    const badShell = voiceTranscribe.validateWhisperCliPath(fakeShell);
+    assert.equal(badShell.valid, false);
+    assert.match(badShell.error ?? '', /whisper-cli/i);
+
+    const badNull = voiceTranscribe.validateWhisperCliPath(`${fakeCli}\0evil`);
+    assert.equal(badNull.valid, false);
+
+    // Accept valid whisper-cli file
+    const okCli = voiceTranscribe.validateWhisperCliPath(fakeCli);
+    assert.equal(okCli.valid, true);
+    assert.equal(okCli.resolved, path.resolve(fakeCli));
+
+    // Reject non-.bin/.pt files and empty directories
+    const badModel = voiceTranscribe.validateWhisperModelPath(fakeTxt);
+    assert.equal(badModel.valid, false);
+    const badDir = voiceTranscribe.validateWhisperModelPath(emptyDir);
+    assert.equal(badDir.valid, false);
+
+    // Accept valid .bin and faster-whisper folder
+    const okBin = voiceTranscribe.validateWhisperModelPath(fakeBin);
+    assert.equal(okBin.valid, true);
+    assert.equal(okBin.engine, 'whisper-cli');
+    assert.equal(okBin.sizeBytes, 1024);
+
+    const okFw = voiceTranscribe.validateWhisperModelPath(fwDir);
+    assert.equal(okFw.valid, true);
+    assert.equal(okFw.engine, 'faster-whisper');
+    assert.equal(okFw.sizeBytes, 2048);
+
+    // getVoiceEngineStatus surfaces discovered model + ready flag when both CLI and .bin are supplied
+    const status = voiceTranscribe.getVoiceEngineStatus({
+      homeDir: tmpDir,
+      whisperCliPath: fakeCli,
+      whisperModelPath: fakeBin,
+    });
+    assert.equal(status.hasWhisper, true);
+    assert.equal(status.preferredEngine, 'whisper-cli');
+    assert.equal(status.selectedModelLabel, 'base.en (GGML)');
+    assert.equal(status.cliError, null);
+    assert.equal(status.modelError, null);
+    assert.ok(status.models.some((m) => m.ready && m.path === path.resolve(fakeBin)));
+
+    // Invalid custom CLI reports cliError cleanly without throwing
+    const badStatus = voiceTranscribe.getVoiceEngineStatus({
+      homeDir: tmpDir,
+      whisperCliPath: fakeShell,
+      whisperModelPath: fakeBin,
+    });
+    assert.equal(badStatus.hasWhisper, false);
+    assert.match(badStatus.cliError ?? '', /whisper-cli/i);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveEffectiveVoiceStrategy and hybrid live + local Whisper session refine transcript on stop', async () => {
+  assert.deepEqual(
+    resolveEffectiveVoiceStrategy({
+      requestedMode: 'auto',
+      hasSpeechRecognition: true,
+      canCaptureLocal: true,
+      hasLocalWhisper: true,
+    }),
+    {
+      engine: 'web-speech',
+      refineWithWhisper: true,
+      whisperOnly: true,
+      engineLabel: 'Live + Local Whisper',
+    },
+  );
+
+  assert.deepEqual(
+    resolveEffectiveVoiceStrategy({
+      requestedMode: 'local_whisper',
+      hasSpeechRecognition: true,
+      canCaptureLocal: true,
+      hasLocalWhisper: false,
+    }),
+    {
+      engine: 'local-live',
+      refineWithWhisper: false,
+      whisperOnly: true,
+      engineLabel: 'Local Whisper',
+    },
+  );
+
+  assert.deepEqual(
+    resolveEffectiveVoiceStrategy({
+      requestedMode: 'browser',
+      hasSpeechRecognition: true,
+      canCaptureLocal: true,
+      hasLocalWhisper: true,
+    }),
+    {
+      engine: 'web-speech',
+      refineWithWhisper: false,
+      whisperOnly: false,
+      engineLabel: 'Browser Live',
+    },
+  );
+
+  // Hybrid Live + Local Whisper: Web Speech streams instant draft, Whisper refines on stop()
+  const instances: FakeHybridRecognition[] = [];
+  class FakeHybridRecognition implements BrowserSpeechRecognitionInstance {
+    continuous = false;
+    interimResults = false;
+    lang = '';
+    maxAlternatives = 1;
+    onstart: (() => void) | null = null;
+    onresult: ((event: { results: ArrayLike<{ isFinal: boolean; length: number; [i: number]: { transcript: string } }> }) => void) | null = null;
+    onerror: ((event: { error?: string; message?: string }) => void) | null = null;
+    onend: (() => void) | null = null;
+    constructor() {
+      instances.push(this);
+    }
+    start() {
+      this.onstart?.();
+    }
+    stop() {}
+    abort() {}
+  }
+
+  const sampleWav = encodeWavPcm16(new Float32Array(2400), 16000);
+  const updates: string[] = [];
+  let capturedHeaders: Record<string, string> = {};
+
+  const hybridSession = await createLiveVoiceSession({
+    baseText: 'Fix',
+    voiceSettings: {
+      mode: 'auto',
+      whisperCliPath: '/opt/whisper/whisper-cli',
+      whisperModelPath: '/opt/whisper/ggml-base.en.bin',
+      language: 'en-US',
+    },
+    hasLocalWhisper: true,
+    win: { SpeechRecognition: FakeHybridRecognition },
+    createRecorder: async () => ({
+      snapshotWav: () => ({
+        wav: sampleWav,
+        hasNewSpeech: false,
+        hasAnyAudio: true,
+        durationMs: 1200,
+        sampleRate: 16000,
+      }),
+      stop: async () => ({ wav: sampleWav, durationMs: 1600, sampleRate: 16000 }),
+      cancel: async () => {},
+    }),
+    fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          text: 'the TypeScript WebSocket reconnect bug.',
+          engine: 'whisper-cli',
+          modelLabel: 'base.en (GGML)',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch,
+    onTranscriptChange: (text) => updates.push(text),
+  });
+
+  assert.equal(hybridSession.getEngineLabel(), 'Live + Local Whisper');
+
+  // Instant rough Web Speech preview streams directly to the type bar
+  instances[0].onresult?.({
+    results: [{ isFinal: false, length: 1, 0: { transcript: 'the type script web socket' } }],
+  });
+  assert.equal(updates[updates.length - 1], 'Fix the type script web socket');
+
+  // On Finish, local Whisper refines the rough preview with exact technical spelling & punctuation
+  const finalHybrid = await hybridSession.stop();
+  assert.equal(finalHybrid.refinedByWhisper, true);
+  assert.equal(finalHybrid.text, 'Fix the TypeScript WebSocket reconnect bug.');
+  assert.equal(capturedHeaders['x-voice-cli-path'], '/opt/whisper/whisper-cli');
+  assert.equal(capturedHeaders['x-voice-model-path'], '/opt/whisper/ggml-base.en.bin');
+  assert.equal(capturedHeaders['x-voice-whisper-only'], '1');
+});
+
+test('/api/voice/status blocks cross-site requests and VoiceDictationSettingsSection renders status cleanly', async () => {
+  const app = createApiApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const crossSiteRes = await fetch(`${baseUrl}/api/voice/status`, {
+      headers: { 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(crossSiteRes.status, 403);
+
+    const status = await fetchVoiceEngineStatus({
+      fetchImpl: ((input: RequestInfo | URL, init?: RequestInit) =>
+        fetch(`${baseUrl}${String(input)}`, init)) as typeof fetch,
+    });
+    assert.ok(status);
+    assert.equal(typeof status.hasWhisper, 'boolean');
+    assert.ok(Array.isArray(status.models));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  // SSR render with Whisper installed
+  const readyHtml = renderToStaticMarkup(
+    React.createElement(VoiceDictationSettingsSection, {
+      settings: { mode: 'auto' },
+      onUpdateVoiceDictation: () => {},
+      initialStatus: {
+        available: true,
+        hasWhisper: true,
+        engines: ['whisper-cli'],
+        preferredEngine: 'whisper-cli',
+        selectedModelId: '/models/ggml-base.en.bin',
+        selectedModelLabel: 'base.en (GGML)',
+        cliPath: '/usr/local/bin/whisper-cli',
+        cliValid: true,
+        cliError: null,
+        modelError: null,
+        models: [
+          {
+            id: '/models/ggml-base.en.bin',
+            label: 'base.en (GGML)',
+            engine: 'whisper-cli',
+            path: '/models/ggml-base.en.bin',
+            sizeBytes: 148 * 1024 * 1024,
+            ready: true,
+          },
+        ],
+        cacheDir: '/home/user/.cache/whisper',
+        platform: 'linux',
+      },
+    }),
+  );
+  assert.match(readyHtml, /Voice Dictation &amp; Local Whisper/);
+  assert.match(readyHtml, /base\.en \(GGML\)/);
+  assert.match(readyHtml, /0 MB idle/);
+
+  // SSR render with no local Whisper installed shows lightweight setup button & 0 MB bundled
+  const emptyHtml = renderToStaticMarkup(
+    React.createElement(VoiceDictationSettingsSection, {
+      settings: { mode: 'auto' },
+      onUpdateVoiceDictation: () => {},
+      initialStatus: {
+        available: false,
+        hasWhisper: false,
+        engines: [],
+        preferredEngine: null,
+        selectedModelId: null,
+        selectedModelLabel: null,
+        cliPath: null,
+        cliValid: false,
+        cliError: null,
+        modelError: null,
+        models: [],
+        cacheDir: '/home/user/.cache/whisper',
+        platform: 'linux',
+      },
+    }),
+  );
+  assert.match(emptyHtml, /Lightweight Setup Guide/);
+  assert.match(emptyHtml, /0 MB bundled/);
+});
+

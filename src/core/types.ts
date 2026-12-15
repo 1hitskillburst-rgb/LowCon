@@ -359,6 +359,16 @@ export interface LocalGgufSettings {
   gpuLayers?: number;
 }
 
+export type VoiceDictationMode = 'auto' | 'local_whisper' | 'browser';
+
+export interface VoiceDictationSettings {
+  mode: VoiceDictationMode;
+  whisperCliPath?: string;
+  whisperModelPath?: string;
+  selectedLocalModel?: string;
+  language?: string;
+}
+
 export interface McpToolDescriptor {
   name: string;
   description: string;
@@ -449,6 +459,7 @@ export interface AppSettings {
   userProfile?: UserProfileSettings;
   projectTools?: ProjectToolsSettings;
   localGguf?: LocalGgufSettings;
+  voiceDictation?: VoiceDictationSettings;
   mcpServers?: McpServerConfig[];
 }
 

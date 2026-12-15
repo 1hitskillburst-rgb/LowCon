@@ -44,6 +44,7 @@ import { formatNumber, isLocalEndpoint } from '../../core/privacy';
 import { loadFontFamilyStylesheets, preloadAllFontFamilyStylesheets } from '../../core/fontLoader';
 import { ModelIconPicker } from '../chat/ModelIconPicker';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
+import { VoiceDictationSettingsSection } from './VoiceDictationSettingsSection';
 import {
   CHAT_RETENTION_OPTIONS,
   countExpiredSessions,
@@ -1943,6 +1944,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           })}
                         </div>
                       </section>
+
+                      <VoiceDictationSettingsSection
+                        settings={settings.voiceDictation}
+                        onUpdateVoiceDictation={(next) =>
+                          onUpdateSettings({ voiceDictation: next })
+                        }
+                      />
                     </>
                   );
                 })()}

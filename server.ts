@@ -58,16 +58,45 @@ const systemMetrics = require('./desktop/systemMetrics.cjs') as {
 const voiceTranscribe = require('./desktop/voiceTranscribe.cjs') as {
   MAX_VOICE_WAV_BYTES: number;
   isValidWavBuffer: (buf: Buffer) => boolean;
-  getVoiceEngineStatus: (homeDir?: string) => {
+  getVoiceEngineStatus: (options?: {
+    homeDir?: string;
+    whisperCliPath?: string;
+    whisperModelPath?: string;
+    selectedLocalModel?: string;
+  }) => {
     available: boolean;
+    hasWhisper: boolean;
     engines: string[];
     preferredEngine: string | null;
+    selectedModelId: string | null;
+    selectedModelLabel: string | null;
+    cliPath: string | null;
+    cliValid: boolean;
+    cliError: string | null;
+    modelError: string | null;
+    models: Array<{
+      id: string;
+      label: string;
+      engine: 'whisper-cli' | 'faster-whisper' | 'whisper-python';
+      path: string;
+      sizeBytes: number;
+      ready: boolean;
+      custom?: boolean;
+    }>;
+    cacheDir: string;
     platform: string;
   };
   transcribeWavBuffer: (
     wavBuffer: Buffer,
-    options?: { language?: string; timeoutMs?: number },
-  ) => Promise<{ ok: boolean; text?: string; engine?: string; error?: string }>;
+    options?: {
+      language?: string;
+      timeoutMs?: number;
+      whisperCliPath?: string;
+      whisperModelPath?: string;
+      selectedLocalModel?: string;
+      whisperOnly?: boolean;
+    },
+  ) => Promise<{ ok: boolean; text?: string; engine?: string; modelLabel?: string; error?: string }>;
 };
 
 function validateProxyRequestOrigin(
@@ -100,6 +129,10 @@ function validateProxyRequestOrigin(
       });
       return false;
     }
+  }
+
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    return true;
   }
 
   const contentType = String(req.headers['content-type'] ?? '').trim().toLowerCase();
@@ -209,8 +242,22 @@ export function createApiApp(): express.Express {
   app.use('/api/local-gguf', createLocalGgufRouter());
   app.use('/api/project', createProjectToolsRouter());
 
-  app.get('/api/voice/status', (_req, res) => {
-    res.json({ ok: true, ...voiceTranscribe.getVoiceEngineStatus() });
+  app.get('/api/voice/status', (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
+    const whisperCliPath =
+      typeof req.query.cliPath === 'string' ? req.query.cliPath : undefined;
+    const whisperModelPath =
+      typeof req.query.modelPath === 'string' ? req.query.modelPath : undefined;
+    const selectedLocalModel =
+      typeof req.query.selectedModel === 'string' ? req.query.selectedModel : undefined;
+    res.json({
+      ok: true,
+      ...voiceTranscribe.getVoiceEngineStatus({
+        whisperCliPath,
+        whisperModelPath,
+        selectedLocalModel,
+      }),
+    });
   });
 
   app.post(
@@ -232,6 +279,20 @@ export function createApiApp(): express.Express {
             : typeof req.headers['x-voice-language'] === 'string'
               ? req.headers['x-voice-language']
               : '';
+        const whisperCliPath =
+          typeof req.headers['x-voice-cli-path'] === 'string'
+            ? req.headers['x-voice-cli-path']
+            : undefined;
+        const whisperModelPath =
+          typeof req.headers['x-voice-model-path'] === 'string'
+            ? req.headers['x-voice-model-path']
+            : undefined;
+        const selectedLocalModel =
+          typeof req.headers['x-voice-selected-model'] === 'string'
+            ? req.headers['x-voice-selected-model']
+            : undefined;
+        const whisperOnly =
+          req.headers['x-voice-whisper-only'] === '1' || req.query.whisperOnly === '1';
 
         if (Buffer.isBuffer(req.body)) {
           wavBuffer = req.body;
@@ -258,12 +319,23 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        const result = await voiceTranscribe.transcribeWavBuffer(wavBuffer, { language });
+        const result = await voiceTranscribe.transcribeWavBuffer(wavBuffer, {
+          language,
+          whisperCliPath,
+          whisperModelPath,
+          selectedLocalModel,
+          whisperOnly,
+        });
         if (!result.ok) {
           res.status(500).json({ ok: false, error: result.error || 'Offline transcription failed.' });
           return;
         }
-        res.json({ ok: true, text: result.text ?? '', engine: result.engine });
+        res.json({
+          ok: true,
+          text: result.text ?? '',
+          engine: result.engine,
+          modelLabel: result.modelLabel,
+        });
       } catch (err) {
         res.status(500).json({
           ok: false,

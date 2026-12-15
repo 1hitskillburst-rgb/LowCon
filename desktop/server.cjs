@@ -503,12 +503,39 @@ async function handleVoiceTranscribe(req, res, parsedReqUrl) {
       return;
     }
 
-    const result = await voiceTranscribe.transcribeWavBuffer(wavBuffer, { language });
+    const whisperCliPath =
+      typeof req.headers['x-voice-cli-path'] === 'string'
+        ? req.headers['x-voice-cli-path']
+        : undefined;
+    const whisperModelPath =
+      typeof req.headers['x-voice-model-path'] === 'string'
+        ? req.headers['x-voice-model-path']
+        : undefined;
+    const selectedLocalModel =
+      typeof req.headers['x-voice-selected-model'] === 'string'
+        ? req.headers['x-voice-selected-model']
+        : undefined;
+    const whisperOnly =
+      req.headers['x-voice-whisper-only'] === '1' ||
+      parsedReqUrl.searchParams.get('whisperOnly') === '1';
+
+    const result = await voiceTranscribe.transcribeWavBuffer(wavBuffer, {
+      language,
+      whisperCliPath,
+      whisperModelPath,
+      selectedLocalModel,
+      whisperOnly,
+    });
     if (!result.ok) {
       sendJson(res, 500, { ok: false, error: result.error || 'Offline transcription failed.' });
       return;
     }
-    sendJson(res, 200, { ok: true, text: result.text ?? '', engine: result.engine });
+    sendJson(res, 200, {
+      ok: true,
+      text: result.text ?? '',
+      engine: result.engine,
+      modelLabel: result.modelLabel,
+    });
   } catch (err) {
     const status = err instanceof HttpError ? err.statusCode : 500;
     sendJson(res, status, {
@@ -1582,7 +1609,19 @@ function startDesktopServer(distDir, options = {}) {
       return;
     }
     if (urlPath === '/api/voice/status' && req.method === 'GET') {
-      sendJson(res, 200, { ok: true, ...voiceTranscribe.getVoiceEngineStatus() });
+      if (validateProxyRequestOrigin(req, res)) {
+        const whisperCliPath = parsedReqUrl.searchParams.get('cliPath') || undefined;
+        const whisperModelPath = parsedReqUrl.searchParams.get('modelPath') || undefined;
+        const selectedLocalModel = parsedReqUrl.searchParams.get('selectedModel') || undefined;
+        sendJson(res, 200, {
+          ok: true,
+          ...voiceTranscribe.getVoiceEngineStatus({
+            whisperCliPath,
+            whisperModelPath,
+            selectedLocalModel,
+          }),
+        });
+      }
       return;
     }
     if (urlPath === '/api/voice/transcribe' && req.method === 'POST') {
