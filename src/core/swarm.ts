@@ -3,12 +3,14 @@ import { getCanonicalModelKey, LOWCON_GGUF_PROFILE_PREFIX, resolveProfileDisplay
 import { getEndpointForProvider, getLocalProviderMeta } from './localProviders';
 import { isInProcessTestProfile } from './localProviders';
 import { isEmbeddingOrUtilityModelId, resolveModelDisplayName } from './modelNames';
+import { formatThinkingDuration } from './privacy';
 import { parseToolArgumentsJson } from './tools';
 import {
   getEffectiveContextLimit,
   type AppSettings,
   type BackendType,
   type ModelProfile,
+  type SwarmRunRecord,
   type ToolDefinition,
 } from './types';
 
@@ -62,7 +64,7 @@ export const SWARM_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: SWARM_TOOL_NAME,
     description:
-      'HIGH-OVERHEAD LAST-RESORT BATCH TOOL. Swapping models unloads you from VRAM and clears your cache. ONLY call swarm when the user explicitly asks for swarm/worker delegation, OR the task obviously splits into 3+ independent, repetitive multi-file subtasks (bulk edits, multi-file audits, batch test generation) that you cannot finish directly in a few tool calls. NEVER call swarm for normal questions, single-file reads/edits, quick lookups, or small fixes—handle those yourself.',
+      'HIGH-OVERHEAD BATCH SUBAGENT TOOL. Swapping models unloads you from VRAM and clears your cache. ONLY call swarm when the user explicitly asks for swarm/subagent delegation, OR the task obviously splits into 3+ independent, repetitive multi-file subtasks (bulk edits, multi-file audits, batch tests) that you cannot finish directly in a few tool calls. Before calling swarm, write a brief 1–2 line note telling the user what you are delegating. NEVER call swarm for normal questions, single-file reads/edits, quick lookups, or small fixes—handle those yourself.',
     parameters: {
       type: 'object',
       properties: {
@@ -483,4 +485,166 @@ export function formatSwarmBatchResultForPlanner(params: {
         ? 'Review the worker summaries and changed files (e.g. git_diff, read_file_lines, or run_check) before wrapping up.'
         : 'Review the worker findings above and synthesize or continue your plan.',
   });
+}
+
+export function isSwarmRunActive(run: Pick<SwarmRunRecord, 'phase'>): boolean {
+  return (
+    run.phase === 'unloading_planner' ||
+    run.phase === 'loading_worker' ||
+    run.phase === 'running_tasks' ||
+    run.phase === 'reloading_planner'
+  );
+}
+
+export interface SwarmTriggerDisplay {
+  primary: string;
+  detail?: string;
+  isActive: boolean;
+  isFailed: boolean;
+  isCancelled: boolean;
+}
+
+/**
+ * Formats the inline chat status line for a Swarm subagent run so it matches
+ * LowCon's calm "Working... Xs" / "Worked for Xs" aesthetic without cluttered badges.
+ */
+export function formatSwarmTriggerDisplay(
+  run: SwarmRunRecord,
+  liveElapsedMs?: number,
+): SwarmTriggerDisplay {
+  const isActive = isSwarmRunActive(run);
+  const total = run.subtasks.length;
+  const okCount = run.subtasks.filter((s) => s.status === 'ok').length;
+  const failedCount = run.subtasks.filter((s) => s.status === 'failed').length;
+  const runningIdx = run.subtasks.findIndex((s) => s.status === 'running');
+
+  if (isActive) {
+    const elapsed =
+      typeof liveElapsedMs === 'number' && liveElapsedMs >= 1000
+        ? ` ${formatThinkingDuration(liveElapsedMs)}`
+        : '';
+    const progressDetail =
+      run.phase === 'unloading_planner'
+        ? 'swapping model'
+        : run.phase === 'loading_worker'
+          ? `loading ${run.workerDisplayName}`
+          : run.phase === 'reloading_planner'
+            ? 'returning to planner'
+            : runningIdx >= 0
+              ? `${runningIdx + 1}/${total} · ${run.subtasks[runningIdx].title}`
+              : total > 0
+                ? `${okCount}/${total} ${total === 1 ? 'task' : 'tasks'}`
+                : undefined;
+
+    return {
+      primary: `Subagent working...${elapsed}`,
+      detail: progressDetail,
+      isActive: true,
+      isFailed: false,
+      isCancelled: false,
+    };
+  }
+
+  if (run.phase === 'cancelled') {
+    return {
+      primary: 'Subagent stopped',
+      detail:
+        total > 0 ? `${okCount}/${total} ${total === 1 ? 'task' : 'tasks'}` : undefined,
+      isActive: false,
+      isFailed: false,
+      isCancelled: true,
+    };
+  }
+
+  if (run.phase === 'failed' || (okCount === 0 && failedCount > 0)) {
+    return {
+      primary: 'Subagent failed',
+      detail:
+        total > 0 ? `${okCount}/${total} ${total === 1 ? 'task' : 'tasks'}` : run.phaseLabel,
+      isActive: false,
+      isFailed: true,
+      isCancelled: false,
+    };
+  }
+
+  const durationSuffix =
+    typeof run.durationMs === 'number' && run.durationMs > 0
+      ? ` for ${formatThinkingDuration(run.durationMs)}`
+      : '';
+  const taskSummary =
+    total > 0
+      ? failedCount > 0
+        ? `${okCount}/${total} ${total === 1 ? 'task' : 'tasks'}`
+        : `${total} ${total === 1 ? 'task' : 'tasks'}`
+      : undefined;
+
+  return {
+    primary: `Subagent worked${durationSuffix}`,
+    detail: taskSummary,
+    isActive: false,
+    isFailed: false,
+    isCancelled: false,
+  };
+}
+
+export type AssistantSwarmTimelineSegment =
+  | { type: 'text'; key: string; text: string }
+  | { type: 'swarm'; key: string; run: SwarmRunRecord };
+
+/**
+ * Splits an assistant message's visible markdown content around recorded Swarm run
+ * character offsets so pre-delegation text renders above `Subagent working...` and
+ * post-delegation review text renders cleanly below it.
+ */
+export function splitMessageContentForSwarmRuns(
+  content: string,
+  runs?: SwarmRunRecord[],
+): AssistantSwarmTimelineSegment[] {
+  const safeContent = content ?? '';
+  if (!runs || runs.length === 0) {
+    return safeContent.trim().length > 0
+      ? [{ type: 'text', key: 'text-0', text: safeContent }]
+      : [];
+  }
+
+  const segments: AssistantSwarmTimelineSegment[] = [];
+  let cursor = 0;
+
+  runs.forEach((run, idx) => {
+    const rawOffset =
+      typeof run.contentOffset === 'number' && Number.isFinite(run.contentOffset)
+        ? Math.max(cursor, Math.min(safeContent.length, Math.floor(run.contentOffset)))
+        : cursor;
+
+    let splitAt = rawOffset;
+    // Avoid splitting mid-word if leading whitespace trimming shifted the offset slightly
+    if (
+      splitAt > cursor &&
+      splitAt < safeContent.length &&
+      !/\s/.test(safeContent[splitAt - 1]) &&
+      !/\s/.test(safeContent[splitAt])
+    ) {
+      const nextBreak = safeContent.indexOf('\n\n', splitAt);
+      const prevBreak = safeContent.lastIndexOf('\n\n', splitAt);
+      if (nextBreak !== -1 && nextBreak - splitAt <= 24) {
+        splitAt = nextBreak;
+      } else if (prevBreak >= cursor && splitAt - prevBreak <= 24) {
+        splitAt = prevBreak;
+      }
+    }
+
+    const beforeText = safeContent.slice(cursor, splitAt).trim();
+    if (beforeText.length > 0) {
+      segments.push({ type: 'text', key: `text-${idx}`, text: beforeText });
+    }
+    segments.push({ type: 'swarm', key: `swarm-${run.id}`, run });
+    cursor = splitAt;
+  });
+
+  const trailingText = safeContent.slice(cursor).trim();
+  if (trailingText.length > 0) {
+    segments.push({ type: 'text', key: `text-tail`, text: trailingText });
+  }
+
+  return segments;
 }

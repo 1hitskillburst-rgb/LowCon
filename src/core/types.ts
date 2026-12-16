@@ -260,6 +260,8 @@ export interface SwarmRunRecord {
   phaseLabel: string;
   startedAt: number;
   durationMs?: number;
+  /** Character offset in the parent assistant message content where this subagent batch was dispatched. */
+  contentOffset?: number;
   subtasks: SwarmRunSubtaskRecord[];
 }
 

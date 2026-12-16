@@ -18,11 +18,14 @@ import {
   buildSwarmWorkerTaskPrompt,
   canEnableSwarmTool,
   formatSwarmBatchResultForPlanner,
+  formatSwarmTriggerDisplay,
   hasExplicitSwarmRequest,
+  isSwarmRunActive,
   listAvailableSwarmWorkers,
   parseSwarmToolArgs,
   resolveSwarmWorkerTarget,
   selectSwarmWorkerTools,
+  splitMessageContentForSwarmRuns,
   SWARM_TOOL_NAME,
 } from '../src/core/swarm.ts';
 import type { ModelProfile, Session, SwarmRunRecord } from '../src/core/types.ts';
@@ -378,8 +381,74 @@ test('SettingsView renders Sequential Local Swarm controls in Files & Tools tab'
   assert.match(html, /Qwen 2\.5 Coder 3B/);
 });
 
-test('ChatView shows clickable Subagent status under Working and SwarmInspectorPanel renders split-pane roster', () => {
+test('splitMessageContentForSwarmRuns interleaves planner prose cleanly around subagent triggers', () => {
+  const preText = "I'll deploy a subagent to audit controls and patch movement.";
+  const postText = 'Both subtasks finished and cameraYaw is now verified.';
+  const fullContent = `${preText}\n\n${postText}`;
+
+  const run: SwarmRunRecord = {
+    id: 'swarm_interleave',
+    workerModelId: 'lowcon_gguf_qwen2.5-coder-3b.gguf',
+    workerDisplayName: 'Qwen 2.5 Coder 3B',
+    backendType: 'lowcon_local',
+    phase: 'done',
+    phaseLabel: '2/2 subtask(s) completed',
+    startedAt: Date.now() - 18000,
+    durationMs: 14000,
+    contentOffset: preText.length,
+    subtasks: [
+      {
+        id: 't1',
+        title: 'Audit controls',
+        mode: 'read_only',
+        instructions: 'Inspect cameraYaw.',
+        targetFiles: ['game.js'],
+        status: 'ok',
+        durationMs: 6000,
+        summary: 'Checked cameraYaw.',
+        filesModified: [],
+        actionEntries: [],
+      },
+      {
+        id: 't2',
+        title: 'Patch movement',
+        mode: 'edit',
+        instructions: 'Fix cameraYaw sign.',
+        targetFiles: ['game.js'],
+        status: 'ok',
+        durationMs: 8000,
+        summary: 'Patched game.js.',
+        filesModified: ['game.js'],
+        actionEntries: [],
+      },
+    ],
+  };
+
+  const segments = splitMessageContentForSwarmRuns(fullContent, [run]);
+  assert.equal(segments.length, 3);
+  assert.equal(segments[0].type, 'text');
+  assert.equal(segments[0].type === 'text' ? segments[0].text : '', preText);
+  assert.equal(segments[1].type, 'swarm');
+  assert.equal(segments[1].type === 'swarm' ? segments[1].run.id : '', 'swarm_interleave');
+  assert.equal(segments[2].type, 'text');
+  assert.equal(segments[2].type === 'text' ? segments[2].text : '', postText);
+
+  const doneDisplay = formatSwarmTriggerDisplay(run);
+  assert.equal(doneDisplay.isActive, false);
+  assert.match(doneDisplay.primary, /^Subagent worked for 14\.0s$/);
+  assert.equal(doneDisplay.detail, '2 tasks');
+
+  const liveRun: SwarmRunRecord = { ...run, phase: 'running_tasks', durationMs: undefined };
+  assert.equal(isSwarmRunActive(liveRun), true);
+  const liveDisplay = formatSwarmTriggerDisplay(liveRun, 5200);
+  assert.equal(liveDisplay.isActive, true);
+  assert.match(liveDisplay.primary, /^Subagent working\.\.\. 5\.2s$/);
+});
+
+test('ChatView interleaves pre-swarm text, glowing Subagent working trigger, and post-swarm text, and SwarmInspectorPanel matches panel theme', () => {
   const ggufWorker = makeGgufWorkerProfile();
+  const introText = "I'll deploy a subagent to audit controls and patch movement in game.js.";
+  const outroText = 'Finished reviewing the subagent edits across game.js.';
   const sampleRun: SwarmRunRecord = {
     id: 'swarm_1',
     workerModelId: ggufWorker.id,
@@ -388,6 +457,7 @@ test('ChatView shows clickable Subagent status under Working and SwarmInspectorP
     phase: 'running_tasks',
     phaseLabel: 'Qwen 2.5 Coder 3B (1/2): Audit controls',
     startedAt: Date.now() - 4000,
+    contentOffset: introText.length,
     subtasks: [
       {
         id: 't1',
@@ -448,9 +518,10 @@ test('ChatView shows clickable Subagent status under Working and SwarmInspectorP
         role: 'assistant',
         authorName: 'LowCon',
         createdAt: Date.now(),
-        content: '',
+        content: `${introText}\n\n${outroText}`,
         thinkingContent: 'Inspecting game.js first...',
-        isThinkingActive: true,
+        thinkingDurationMs: 12000,
+        isThinkingActive: false,
         sources: [],
         swarmRuns: [sampleRun],
       },
@@ -489,7 +560,15 @@ test('ChatView shows clickable Subagent status under Working and SwarmInspectorP
     }),
   );
   assert.match(chatHtml, /Subagent working\.\.\./);
+  assert.match(chatHtml, /lowcon-streaming-glow/);
   assert.match(chatHtml, /swarm-subagent-trigger-m2-swarm_1/);
+  assert.doesNotMatch(chatHtml, /Open the Swarm UI/i);
+
+  // Verify chronological DOM ordering: introText -> Subagent working... -> outroText
+  const introIdx = chatHtml.indexOf('audit controls and patch movement');
+  const triggerIdx = chatHtml.indexOf('swarm-subagent-trigger-m2-swarm_1');
+  const outroIdx = chatHtml.indexOf('Finished reviewing the subagent edits');
+  assert.ok(introIdx > 0 && triggerIdx > introIdx && outroIdx > triggerIdx);
 
   const inspectorHtml = renderToStaticMarkup(
     React.createElement(SwarmInspectorPanel, {
@@ -499,10 +578,10 @@ test('ChatView shows clickable Subagent status under Working and SwarmInspectorP
     }),
   );
   assert.match(inspectorHtml, /swarm-inspector-panel/);
-  assert.match(inspectorHtml, /Task from Planner/);
+  assert.match(inspectorHtml, /bg-\[var\(--lc-panel\)\]/);
+  assert.match(inspectorHtml, /Task from planner/);
   assert.match(inspectorHtml, /Inspect cameraYaw in game\.js\./);
-  assert.match(inspectorHtml, /Running/);
-  assert.match(inspectorHtml, /Completed/);
+  assert.match(inspectorHtml, /Read-only/);
   assert.match(inspectorHtml, /swarm-roster-item-t1/);
   assert.match(inspectorHtml, /swarm-roster-item-t2/);
 });

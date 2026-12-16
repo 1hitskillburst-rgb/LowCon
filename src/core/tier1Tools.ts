@@ -807,6 +807,8 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Reading Git diff...';
     case 'git_log':
       return 'Reading Git history...';
+    case 'swarm':
+      return 'Preparing subagent...';
     case 'inspect_media':
       return 'Inspecting file metadata...';
     case 'revert_project_changes':

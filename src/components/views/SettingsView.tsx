@@ -2331,21 +2331,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                   <section data-testid="settings-swarm-section" className="py-6">
                     <SectionHeading
-                      icon={Sparkles}
+                      icon={Cpu}
                       title="Sequential Local Swarm"
-                      description="Let the active Agent model delegate batches of small subtasks to a smaller local worker model. LowCon unloads the planner, loads the worker into GPU VRAM, runs all subtasks in order, then reloads the planner to review."
+                      description="Delegate batches of independent subtasks in Agent mode to a smaller local worker model. LowCon swaps the worker into VRAM, runs subtasks in order, and reloads your planner."
                     />
 
                     {!swarmBackendSwappable && (
-                      <p className="mb-3 rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 py-2 text-[12px] text-[var(--lc-warn)]">
+                      <p className="mb-3 rounded-[8px] border border-[var(--lc-warn)]/35 bg-[var(--lc-warn)]/8 px-3 py-2 text-[12px] text-[var(--lc-warn)]">
                         Active backend ({getLocalProviderMeta(activeModel?.backendType ?? settings.activeBackendType).name}) cannot swap models automatically. Switch to LowCon Runner, LM Studio, or Ollama to use Sequential Swarm.
                       </p>
                     )}
 
                     <div className="divide-y divide-[var(--lc-line-soft)]/60">
                       <SettingRow
-                        title="Enable Sequential Swarm (swarm tool)"
-                        description="Exposes the swarm tool in Agent mode when a small worker model is selected below."
+                        title="Enable subagent delegation (swarm)"
+                        description="Exposes the swarm tool in Agent mode when a local project folder is open and a worker model is selected."
                         control={
                           <SettingSwitch
                             checked={swarmCfg.enabled}
@@ -2362,8 +2362,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                       <SettingRow
                         htmlFor="swarm-worker-model-select"
-                        title="Small Worker Model"
-                        description="Runs sequentially in freed GPU VRAM for delegated subtasks. Pick a smaller/faster local model than your planner."
+                        title="Worker model"
+                        description="Runs sequentially in freed GPU VRAM for delegated subtasks. Pick a smaller, faster local model than your planner."
                       >
                         <select
                           id="swarm-worker-model-select"
@@ -2378,7 +2378,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         >
                           <option value="">
                             {swarmWorkerOptions.length > 0
-                              ? 'Select a small worker model...'
+                              ? 'Select a worker model...'
                               : 'No local GGUF or connected server models found yet'}
                           </option>
                           {swarmWorkerOptions.map((opt) => (
@@ -2391,12 +2391,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                       <SettingRow
                         htmlFor="swarm-max-batch-select"
-                        title="Tasks per Swap & Steps per Task"
-                        description="Tasks/swap caps how many subtasks run back-to-back while the worker is loaded. Tool steps/task caps how many tool calls (reads, edits, checks) the worker can take on each subtask."
+                        title="Batch limits"
+                        description="Cap how many subtasks run per model swap and how many tool steps the worker can take on each subtask."
                         control={
-                          <div className="flex flex-wrap items-center gap-2">
-                            <label className="text-[11.5px] text-[var(--lc-mute)]">
-                              Tasks/swap
+                          <div className="flex flex-wrap items-center gap-3">
+                            <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lc-mute)]">
+                              <span>Tasks / swap</span>
                               <select
                                 id="swarm-max-batch-select"
                                 value={swarmCfg.maxWorkersPerBatch ?? 4}
@@ -2408,7 +2408,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     },
                                   })
                                 }
-                                className={`${INPUT_CLASS} ml-1.5 w-16`}
+                                className={`${INPUT_CLASS} w-16 tabular-nums`}
                               >
                                 {[1, 2, 3, 4, 6, 8].map((n) => (
                                   <option key={n} value={n}>
@@ -2417,8 +2417,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 ))}
                               </select>
                             </label>
-                            <label className="text-[11.5px] text-[var(--lc-mute)]">
-                              Tool steps/task
+                            <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lc-mute)]">
+                              <span>Steps / task</span>
                               <select
                                 aria-label="Max tool steps per Swarm subtask"
                                 value={swarmCfg.maxWorkerToolRounds ?? 6}
@@ -2430,7 +2430,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     },
                                   })
                                 }
-                                className={`${INPUT_CLASS} ml-1.5 w-16`}
+                                className={`${INPUT_CLASS} w-16 tabular-nums`}
                               >
                                 {[2, 4, 6, 8, 10, 12].map((n) => (
                                   <option key={n} value={n}>

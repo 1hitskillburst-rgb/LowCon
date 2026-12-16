@@ -969,9 +969,9 @@ Root folder: ${projectTools.rootDir.trim()}
   if (hasSwarm) {
     sections.push(
       compact
-        ? `[Swarm] ${SWARM_TOOL_NAME}: ONLY for explicit user request or 3+ repetitive multi-file subtasks; handle normal/single-file work directly.`
+        ? `[Swarm] ${SWARM_TOOL_NAME}: ONLY for explicit user request or 3+ repetitive multi-file subtasks; state your plan in 1–2 lines before calling.`
         : `[Sequential Local Swarm (Use Sparingly)]
-- \`${SWARM_TOOL_NAME}\`: High-latency model-swap batch tool (unloads you, loads the small worker into VRAM, runs subtasks, then reloads you). Do NOT call \`${SWARM_TOOL_NAME}\` for ordinary questions, quick lookups, or 1–2 file edits—handle those directly. ONLY use \`${SWARM_TOOL_NAME}\` when explicitly requested by the user or when a large task obviously breaks into 3+ independent, repetitive subtasks across multiple files.`,
+- \`${SWARM_TOOL_NAME}\`: High-latency model-swap batch tool (unloads you, loads the small worker into VRAM, runs subtasks, then reloads you). Do NOT call \`${SWARM_TOOL_NAME}\` for ordinary questions, quick lookups, or 1–2 file edits—handle those directly. ONLY use \`${SWARM_TOOL_NAME}\` when explicitly requested by the user or when a large task obviously breaks into 3+ independent, repetitive subtasks across multiple files. Before calling \`${SWARM_TOOL_NAME}\`, write a brief 1–2 line summary of the subtasks you are delegating.`,
     );
   }
 

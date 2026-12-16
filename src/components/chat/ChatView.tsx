@@ -13,7 +13,6 @@ import {
   Clock,
   Code2,
   Copy,
-  Cpu,
   Download,
   Eye,
   FilePenLine,
@@ -23,7 +22,6 @@ import {
   GitCompareArrows,
   Globe,
   Image,
-  Loader2,
   Lock,
   Mic,
   MicOff,
@@ -72,6 +70,11 @@ import {
 import { parseModelParameterCountBillions } from '../../core/agentPolicy';
 import { formatNumber, formatRelativeTime, formatThinkingDuration } from '../../core/privacy';
 import { formatSessionAsMarkdown, toSessionMarkdownFilename } from '../../core/storage';
+import {
+  formatSwarmTriggerDisplay,
+  isSwarmRunActive,
+  splitMessageContentForSwarmRuns,
+} from '../../core/swarm';
 import { getMessageTotalTokens } from '../../core/tokenUsage';
 import { getTpsColorVar } from '../../core/theme';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
@@ -616,46 +619,53 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
   );
 };
 
-const SwarmSubagentRows: React.FC<{
+const SwarmSubagentTrigger: React.FC<{
   messageId: string;
-  runs: SwarmRunRecord[];
-  onOpenRun: (messageId: string, runId: string) => void;
-}> = ({ messageId, runs, onOpenRun }) => {
-  if (!runs || runs.length === 0) return null;
-  return (
-    <div className="space-y-1 pl-1">
-      {runs.map((run) => {
-        const isLive =
-          run.phase === 'unloading_planner' ||
-          run.phase === 'loading_worker' ||
-          run.phase === 'running_tasks' ||
-          run.phase === 'reloading_planner';
-        const okCount = run.subtasks.filter((s) => s.status === 'ok').length;
-        const activeSub = run.subtasks.find((s) => s.status === 'running');
-        const label = isLive
-          ? `Subagent working... ${activeSub ? `(${activeSub.title})` : `(${run.phaseLabel})`}`
-          : `Subagent · ${run.workerDisplayName} (${okCount}/${run.subtasks.length} ${run.subtasks.length === 1 ? 'task' : 'tasks'})`;
+  run: SwarmRunRecord;
+  isSelected?: boolean;
+  onOpenRun?: (messageId: string, runId: string) => void;
+}> = ({ messageId, run, isSelected = false, onOpenRun }) => {
+  const isLive = isSwarmRunActive(run);
+  const displayedLiveMs = useLiveElapsedMs(isLive, run.startedAt);
+  const display = formatSwarmTriggerDisplay(run, displayedLiveMs);
 
-        return (
-          <button
-            key={run.id}
-            type="button"
-            data-testid={`swarm-subagent-trigger-${messageId}-${run.id}`}
-            onClick={() => onOpenRun(messageId, run.id)}
-            className="group inline-flex max-w-full items-center gap-1.5 rounded-[7px] px-1.5 py-0.5 text-left text-[12.5px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)]/70 hover:text-[var(--lc-ink)]"
+  return (
+    <div className="py-0.5">
+      <button
+        type="button"
+        data-testid={`swarm-subagent-trigger-${messageId}-${run.id}`}
+        aria-pressed={isSelected}
+        onClick={() => onOpenRun?.(messageId, run.id)}
+        className={`group -ml-1 inline-flex max-w-full items-center gap-1.5 rounded-[7px] px-1 py-0.5 text-left text-[13px] font-medium transition-colors ${
+          isSelected
+            ? 'bg-[var(--lc-hover)]/75 text-[var(--lc-ink)]'
+            : display.isFailed
+              ? 'text-[var(--lc-danger)] hover:bg-[var(--lc-hover)]/60'
+              : 'text-[var(--lc-mute)] hover:bg-[var(--lc-hover)]/60 hover:text-[var(--lc-ink)]'
+        }`}
+      >
+        <span
+          className={
+            display.isActive
+              ? 'lowcon-streaming-glow shrink-0 font-semibold tabular-nums'
+              : 'shrink-0 tabular-nums'
+          }
+        >
+          {display.primary}
+        </span>
+        {display.detail && (
+          <span
+            className={`min-w-0 truncate text-[11.5px] font-normal tabular-nums ${
+              display.isFailed
+                ? 'text-[var(--lc-danger)]/80'
+                : 'text-[var(--lc-mute)]/80'
+            }`}
           >
-            {isLive ? (
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--lc-accent)]" />
-            ) : (
-              <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] group-hover:text-[var(--lc-accent)]" />
-            )}
-            <span className={isLive ? 'lowcon-streaming-glow truncate text-[var(--lc-ink)]' : 'truncate'}>
-              {label}
-            </span>
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] group-hover:text-[var(--lc-ink)]" />
-          </button>
-        );
-      })}
+            · {display.detail}
+          </span>
+        )}
+        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] transition-transform group-hover:translate-x-[1px] group-hover:text-[var(--lc-ink)]" />
+      </button>
     </div>
   );
 };
@@ -726,6 +736,7 @@ interface ChatViewProps {
   onSaveAsNote: (content: string, messageId: string) => void;
   activePreviewFileId?: string | null;
   onOpenFilePreview: (file: GeneratedFileArtifact) => void;
+  activeSwarmRunId?: string | null;
   onOpenSwarmInspector?: (messageId: string, runId?: string) => void;
   onOpenProjectFileByPath?: (relPath: string) => void;
   onOpenDiffReview?: (changes: MessageFileChange[], initialPath?: string) => void;
@@ -809,6 +820,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSaveAsNote,
   activePreviewFileId,
   onOpenFilePreview,
+  activeSwarmRunId,
   onOpenSwarmInspector,
   onOpenProjectFileByPath,
   onOpenDiffReview,
@@ -1959,29 +1971,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                           if (mergeToolUseAndThinking && (hasTools || hasThinking)) {
                             return (
-                              <div className="space-y-1">
-                                <MergedToolThinkingBox
-                                  messageId={msg.id}
-                                  thinkingContent={msg.thinkingContent ?? ''}
-                                  thinkingDurationMs={msg.thinkingDurationMs}
-                                  thinkingStartedAt={msg.thinkingStartedAt}
-                                  actionEntries={resolvedActions}
-                                  isExpanded={isThinkingExpanded}
-                                  isThinkingActive={isThinkingActive}
-                                  isStreaming={isMsgStreaming}
-                                  latexEnabled={latexEnabled}
-                                  onToggle={toggleExpanded}
-                                  onOpenProjectFile={onOpenProjectFileByPath}
-                                  onOpenFileDiff={handleOpenDiff}
-                                />
-                                {msg.swarmRuns && msg.swarmRuns.length > 0 && onOpenSwarmInspector && (
-                                  <SwarmSubagentRows
-                                    messageId={msg.id}
-                                    runs={msg.swarmRuns}
-                                    onOpenRun={onOpenSwarmInspector}
-                                  />
-                                )}
-                              </div>
+                              <MergedToolThinkingBox
+                                messageId={msg.id}
+                                thinkingContent={msg.thinkingContent ?? ''}
+                                thinkingDurationMs={msg.thinkingDurationMs}
+                                thinkingStartedAt={msg.thinkingStartedAt}
+                                actionEntries={resolvedActions}
+                                isExpanded={isThinkingExpanded}
+                                isThinkingActive={isThinkingActive}
+                                isStreaming={isMsgStreaming}
+                                latexEnabled={latexEnabled}
+                                onToggle={toggleExpanded}
+                                onOpenProjectFile={onOpenProjectFileByPath}
+                                onOpenFileDiff={handleOpenDiff}
+                              />
                             );
                           }
 
@@ -1995,14 +1998,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                   isStreaming={isMsgStreaming}
                                   onOpenProjectFile={onOpenProjectFileByPath}
                                   onOpenFileDiff={handleOpenDiff}
-                                />
-                              )}
-
-                              {msg.swarmRuns && msg.swarmRuns.length > 0 && onOpenSwarmInspector && (
-                                <SwarmSubagentRows
-                                  messageId={msg.id}
-                                  runs={msg.swarmRuns}
-                                  onOpenRun={onOpenSwarmInspector}
                                 />
                               )}
 
@@ -2023,10 +2018,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           );
                         })()}
 
-                        {hasVisibleContent ? (
+                        {hasVisibleContent || (msg.swarmRuns && msg.swarmRuns.length > 0) ? (
                           msg.isError ? (
                             <div className="rounded-[6px] border border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[var(--lc-danger)]">
                               {msg.content}
+                            </div>
+                          ) : msg.swarmRuns && msg.swarmRuns.length > 0 ? (
+                            <div className="space-y-3">
+                              {splitMessageContentForSwarmRuns(msg.content, msg.swarmRuns).map(
+                                (segment) =>
+                                  segment.type === 'text' ? (
+                                    <MarkdownMessage
+                                      key={segment.key}
+                                      content={segment.text}
+                                      latexEnabled={latexEnabled}
+                                    />
+                                  ) : (
+                                    <SwarmSubagentTrigger
+                                      key={segment.key}
+                                      messageId={msg.id}
+                                      run={segment.run}
+                                      isSelected={activeSwarmRunId === segment.run.id}
+                                      onOpenRun={onOpenSwarmInspector}
+                                    />
+                                  ),
+                              )}
                             </div>
                           ) : (
                             <MarkdownMessage content={msg.content} latexEnabled={latexEnabled} />
