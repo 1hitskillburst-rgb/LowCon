@@ -2341,6 +2341,7 @@ export async function loadLocalGgufModel(params: {
   gpuLayers?: number;
   llamaServerPath?: string;
   forceReload?: boolean;
+  signal?: AbortSignal;
 }): Promise<
   | {
       ok: true;
@@ -2355,10 +2356,12 @@ export async function loadLocalGgufModel(params: {
   | { ok: false; error: string }
 > {
   try {
+    const { signal, ...bodyParams } = params;
     const resp = await fetch('/api/local-gguf/load', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      body: JSON.stringify(bodyParams),
+      signal,
     });
     const data = (await resp.json().catch(() => null)) as {
       ok?: boolean;
@@ -2389,12 +2392,58 @@ export async function loadLocalGgufModel(params: {
   }
 }
 
-export async function unloadLocalGgufModel(): Promise<{ ok: boolean; error?: string }> {
+export async function ensureLocalServerContext(params: {
+  endpoint: string;
+  model: string;
+  targetContextLength: number;
+  forceReload?: boolean;
+  signal?: AbortSignal;
+}): Promise<{ ok: boolean; reloaded?: boolean; modelToUse?: string; error?: string }> {
+  const normalized = normalizeApiEndpoint(params.endpoint);
+  if (!isLocalEndpoint(normalized)) {
+    return {
+      ok: false,
+      error: `LowCon privacy boundary: Remote endpoint '${normalized}' rejected.`,
+    };
+  }
+  try {
+    const resp = await fetch('/api/local-llm/ensure-context', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: normalized,
+        model: params.model,
+        target_context_length: params.targetContextLength,
+        force_reload: Boolean(params.forceReload),
+      }),
+      signal: params.signal,
+    });
+    const data = (await resp.json().catch(() => null)) as {
+      ok?: boolean;
+      reloaded?: boolean;
+      modelToUse?: string;
+      error?: string;
+    } | null;
+    if (!resp.ok || !data?.ok) {
+      return { ok: false, error: data?.error ?? `HTTP ${resp.status}` };
+    }
+    return {
+      ok: true,
+      reloaded: data.reloaded,
+      modelToUse: data.modelToUse,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function unloadLocalGgufModel(signal?: AbortSignal): Promise<{ ok: boolean; error?: string }> {
   try {
     const resp = await fetch('/api/local-gguf/unload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
+      signal,
     });
     const data = (await resp.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
     if (!resp.ok) {
@@ -2491,7 +2540,7 @@ export async function fetchLocalLmStudioModels(
 export async function unloadLocalLmModels(
   rawEndpoint: string,
   models: string[],
-  options: { beacon?: boolean; logger?: DiagnosticLogger; backendType?: BackendType } = {},
+  options: { beacon?: boolean; logger?: DiagnosticLogger; backendType?: BackendType; signal?: AbortSignal } = {},
 ): Promise<{ ok: boolean; unloaded?: string[]; error?: string }> {
   const normalized = rawEndpoint.trim() ? normalizeApiEndpoint(rawEndpoint) : '';
   if (normalized && !isLocalEndpoint(normalized)) {
@@ -2534,6 +2583,7 @@ export async function unloadLocalLmModels(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: payload,
+      signal: options.signal,
     });
     const data = (await resp.json().catch(() => ({}))) as {
       ok?: boolean;
@@ -2573,6 +2623,7 @@ export class InferenceController {
   private status: WorkerStatus = { state: 'unloaded' };
   private loadedModel: ModelProfile | null = null;
   private activeAbort: AbortController | null = null;
+  private auxiliaryAbort: AbortController | null = null;
   private logger: DiagnosticLogger;
   private onStatusChange: (status: WorkerStatus) => void;
 
@@ -2641,6 +2692,74 @@ export class InferenceController {
     if (this.activeAbort) {
       this.activeAbort.abort();
       this.activeAbort = null;
+    }
+    if (this.auxiliaryAbort) {
+      this.auxiliaryAbort.abort();
+      this.auxiliaryAbort = null;
+    }
+  }
+
+  /**
+   * Executes a single isolated inference step against `modelOverride` (used by
+   * sequential Swarm workers) without overwriting `loadedModel` or persistent state.
+   */
+  async runAuxiliaryGeneration(
+    modelOverride: ModelProfile,
+    params: GenerationParams,
+    externalSignal: AbortSignal | undefined,
+    callbacks: StreamCallbacks,
+  ): Promise<void> {
+    const contextLimit = modelOverride.contextOverride ?? modelOverride.contextLimit;
+    const renderedTokens = estimateTokensConservative(params.exactRenderedPrompt);
+    const toolsTokens =
+      params.tools && params.tools.length > 0
+        ? estimateTokensConservative(JSON.stringify(params.tools))
+        : 0;
+    const promptTokens = renderedTokens + toolsTokens;
+    const effectiveMaxAllowed =
+      params.tools && params.tools.length > 0 ? Math.ceil(contextLimit * 1.15) : contextLimit;
+    if (renderedTokens > contextLimit || promptTokens > effectiveMaxAllowed) {
+      const msg = `Worker prompt token estimate (${promptTokens}) exceeds worker context limit (${contextLimit}).`;
+      this.logger.error('worker', msg);
+      callbacks.onError(msg);
+      return;
+    }
+
+    if (this.auxiliaryAbort) {
+      this.auxiliaryAbort.abort();
+    }
+    const abortController = new AbortController();
+    this.auxiliaryAbort = abortController;
+    const onExternalAbort = () => abortController.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        abortController.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+
+    try {
+      if (isInProcessTestProfile(modelOverride)) {
+        await this.streamFromMock(params, abortController.signal, callbacks);
+      } else {
+        await this.streamFromLmStudio(modelOverride, params, abortController.signal, callbacks);
+      }
+    } catch (err) {
+      if (abortController.signal.aborted) {
+        callbacks.onCancelled();
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logger.error('worker', `Swarm worker inference error: ${msg}`);
+        callbacks.onError(msg);
+      }
+    } finally {
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+      if (this.auxiliaryAbort === abortController) {
+        this.auxiliaryAbort = null;
+      }
     }
   }
 

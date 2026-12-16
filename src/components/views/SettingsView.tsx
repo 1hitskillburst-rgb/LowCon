@@ -25,6 +25,7 @@ import { calculateBudgetPartition } from '../../core/context';
 import type { LocalGgufRuntimeStatus } from '../../core/inference';
 import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
 import { discoverMcpToolsApi, validateProjectDirectory } from '../../core/localTools';
+import { isSwappableBackend, listAvailableSwarmWorkers } from '../../core/swarm';
 import {
   getCanonicalModelKey,
   getDefaultModelDisplayName,
@@ -410,6 +411,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     rootDir: '',
     runCheckEnabled: false,
   };
+  const swarmCfg = settings.swarm ?? {
+    enabled: false,
+    workerModelId: '',
+    maxWorkersPerBatch: 4,
+    maxWorkerToolRounds: 6,
+  };
+  const swarmWorkerOptions = listAvailableSwarmWorkers(settings, models);
+  const swarmBackendSwappable = isSwappableBackend(activeModel?.backendType ?? settings.activeBackendType);
   const mcpServers = settings.mcpServers ?? [];
   const hasDesktopPicker =
     typeof window !== 'undefined' && typeof window.lowconDesktop?.pickDirectory === 'function';
@@ -2315,6 +2324,122 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               })
                             }
                           />
+                        }
+                      />
+                    </div>
+                  </section>
+
+                  <section data-testid="settings-swarm-section" className="py-6">
+                    <SectionHeading
+                      icon={Sparkles}
+                      title="Sequential Local Swarm"
+                      description="Let the active Agent model delegate batches of small subtasks to a smaller local worker model. LowCon unloads the planner, loads the worker into GPU VRAM, runs all subtasks in order, then reloads the planner to review."
+                    />
+
+                    {!swarmBackendSwappable && (
+                      <p className="mb-3 rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 py-2 text-[12px] text-[var(--lc-warn)]">
+                        Active backend ({getLocalProviderMeta(activeModel?.backendType ?? settings.activeBackendType).name}) cannot swap models automatically. Switch to LowCon Runner, LM Studio, or Ollama to use Sequential Swarm.
+                      </p>
+                    )}
+
+                    <div className="divide-y divide-[var(--lc-line-soft)]/60">
+                      <SettingRow
+                        title="Enable Sequential Swarm (swarm tool)"
+                        description="Exposes the swarm tool in Agent mode when a small worker model is selected below."
+                        control={
+                          <SettingSwitch
+                            checked={swarmCfg.enabled}
+                            testId="toggle-swarm-enabled"
+                            ariaLabel="Enable Sequential Swarm"
+                            onToggle={() =>
+                              onUpdateSettings({
+                                swarm: { ...swarmCfg, enabled: !swarmCfg.enabled },
+                              })
+                            }
+                          />
+                        }
+                      />
+
+                      <SettingRow
+                        htmlFor="swarm-worker-model-select"
+                        title="Small Worker Model"
+                        description="Runs sequentially in freed GPU VRAM for delegated subtasks. Pick a smaller/faster local model than your planner."
+                      >
+                        <select
+                          id="swarm-worker-model-select"
+                          data-testid="swarm-worker-model-select"
+                          value={swarmCfg.workerModelId}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              swarm: { ...swarmCfg, workerModelId: e.target.value },
+                            })
+                          }
+                          className={`${INPUT_CLASS} w-full max-w-md`}
+                        >
+                          <option value="">
+                            {swarmWorkerOptions.length > 0
+                              ? 'Select a small worker model...'
+                              : 'No local GGUF or connected server models found yet'}
+                          </option>
+                          {swarmWorkerOptions.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label} ({opt.detail})
+                            </option>
+                          ))}
+                        </select>
+                      </SettingRow>
+
+                      <SettingRow
+                        htmlFor="swarm-max-batch-select"
+                        title="Tasks per Swap & Steps per Task"
+                        description="Tasks/swap caps how many subtasks run back-to-back while the worker is loaded. Tool steps/task caps how many tool calls (reads, edits, checks) the worker can take on each subtask."
+                        control={
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="text-[11.5px] text-[var(--lc-mute)]">
+                              Tasks/swap
+                              <select
+                                id="swarm-max-batch-select"
+                                value={swarmCfg.maxWorkersPerBatch ?? 4}
+                                onChange={(e) =>
+                                  onUpdateSettings({
+                                    swarm: {
+                                      ...swarmCfg,
+                                      maxWorkersPerBatch: Number(e.target.value),
+                                    },
+                                  })
+                                }
+                                className={`${INPUT_CLASS} ml-1.5 w-16`}
+                              >
+                                {[1, 2, 3, 4, 6, 8].map((n) => (
+                                  <option key={n} value={n}>
+                                    {n}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="text-[11.5px] text-[var(--lc-mute)]">
+                              Tool steps/task
+                              <select
+                                aria-label="Max tool steps per Swarm subtask"
+                                value={swarmCfg.maxWorkerToolRounds ?? 6}
+                                onChange={(e) =>
+                                  onUpdateSettings({
+                                    swarm: {
+                                      ...swarmCfg,
+                                      maxWorkerToolRounds: Number(e.target.value),
+                                    },
+                                  })
+                                }
+                                className={`${INPUT_CLASS} ml-1.5 w-16`}
+                              >
+                                {[2, 4, 6, 8, 10, 12].map((n) => (
+                                  <option key={n} value={n}>
+                                    {n}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
                         }
                       />
                     </div>

@@ -890,3 +890,15 @@ test('ggufModelSync unifies Native GGUF display names, symbols, legacy key clean
   assert.ok(html.includes(`data-testid="gguf-row-icon-${ggufProfile.id}"`));
   assert.ok(html.includes(`data-testid="gguf-customize-btn-${ggufProfile.id}"`));
 });
+
+test('lmStudioContext exports queryNvidiaFreeVramBytes for localGgufRunner VRAM sizing', async () => {
+  const lmStudioContext = require('../desktop/lmStudioContext.cjs') as {
+    queryNvidiaFreeVramBytes?: () => Promise<{ freeBytes: number; totalBytes: number } | null>;
+  };
+  assert.equal(typeof lmStudioContext.queryNvidiaFreeVramBytes, 'function');
+  const result = await lmStudioContext.queryNvidiaFreeVramBytes!();
+  assert.ok(
+    result === null ||
+      (typeof result.freeBytes === 'number' && typeof result.totalBytes === 'number'),
+  );
+});

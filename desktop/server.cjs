@@ -1173,7 +1173,11 @@ async function handleChatProxy(req, res) {
       return;
     }
 
-    const pipeDesktopStreamWithWatchdog = async (candidateUpstream, attemptAc) => {
+    const pipeDesktopStreamWithWatchdog = async (
+      candidateUpstream,
+      attemptAc,
+      chunkTimeoutMs = firstChunkTimeoutMs,
+    ) => {
       const reader = candidateUpstream.body.getReader();
       let headersFlushed = false;
       const flushSseHeaders = () => {
@@ -1219,7 +1223,7 @@ async function handleChatProxy(req, res) {
             await reader.cancel().catch(() => {});
             return headersFlushed ? 'streamed' : 'aborted';
           }
-          const readRes = await readWithTimeout(headersFlushed ? idleTimeoutMs : firstChunkTimeoutMs);
+          const readRes = await readWithTimeout(headersFlushed ? idleTimeoutMs : chunkTimeoutMs);
           if (readRes.timedOut) {
             await reader.cancel().catch(() => {});
             if (!headersFlushed) {
@@ -1259,6 +1263,7 @@ async function handleChatProxy(req, res) {
     try {
       let streamOutcome = await pipeDesktopStreamWithWatchdog(upstream, attemptController);
       controller.signal.removeEventListener('abort', linkAbort);
+      let reportedTimeoutMs = firstChunkTimeoutMs;
 
       if (streamOutcome === 'stalled' && !controller.signal.aborted) {
         let recovered = false;
@@ -1294,7 +1299,13 @@ async function handleChatProxy(req, res) {
               if (!retryUpstream) {
                 return;
               }
-              streamOutcome = await pipeDesktopStreamWithWatchdog(retryUpstream, attemptController);
+              const retryChunkTimeoutMs = Math.min(180000, Math.max(120000, firstChunkTimeoutMs * 2));
+              reportedTimeoutMs = retryChunkTimeoutMs;
+              streamOutcome = await pipeDesktopStreamWithWatchdog(
+                retryUpstream,
+                attemptController,
+                retryChunkTimeoutMs,
+              );
               recovered = streamOutcome !== 'stalled';
             } finally {
               controller.signal.removeEventListener('abort', linkRetryAbort);
@@ -1304,7 +1315,7 @@ async function handleChatProxy(req, res) {
         if (!recovered && streamOutcome === 'stalled') {
           if (!res.headersSent && !res.destroyed) {
             sendJson(res, 504, {
-              error: `LM Studio stalled during prompt processing (no tokens emitted after ${Math.round(firstChunkTimeoutMs / 1000)}s). Try lowering Working Context Cap in Settings or switching to a smaller model/quant.`,
+              error: `LM Studio stalled during prompt processing (no tokens emitted after ${Math.round(reportedTimeoutMs / 1000)}s). Try lowering Working Context Cap in Settings or switching to a smaller model/quant.`,
             });
           }
           return;

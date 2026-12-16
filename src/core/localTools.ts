@@ -1,5 +1,6 @@
 import type { AgentExecutionProfile } from './agentPolicy';
 import { isLocalEndpoint } from './privacy';
+import { canEnableSwarmTool, SWARM_TOOL_DEFINITION, SWARM_TOOL_NAME } from './swarm';
 import { parseToolArgumentsJson } from './tools';
 import type {
   AgentPlanStep,
@@ -722,6 +723,28 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
       },
       required: ['steps'],
     };
+  } else if (def.function.name === SWARM_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              instructions: { type: 'string' },
+              target_files: { type: 'array', items: { type: 'string' } },
+              mode: { type: 'string', enum: ['read_only', 'edit'] },
+            },
+            required: ['title', 'instructions'],
+          },
+        },
+        review_focus: { type: 'string' },
+      },
+      required: ['tasks'],
+    };
   }
 
   return {
@@ -735,11 +758,13 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
 }
 
 export function selectOptInLocalAndMcpTools(
-  settings: Pick<AppSettings, 'projectTools' | 'mcpServers'>,
+  settings: Pick<AppSettings, 'projectTools' | 'mcpServers'> &
+    Partial<Pick<AppSettings, 'swarm' | 'activeBackendType'>>,
   sessionKind: 'chat' | 'agent' = 'chat',
   options?: {
     profile?: AgentExecutionProfile;
     modelContextLimit?: number;
+    includeSwarm?: boolean;
   },
 ): {
   definitions: ToolDefinition[];
@@ -814,6 +839,18 @@ export function selectOptInLocalAndMcpTools(
   }
   if (sessionKind === 'agent' && includeUpdatePlan) {
     definitions.push(UPDATE_PLAN_TOOL_DEFINITION);
+  }
+  const includeSwarm =
+    sessionKind === 'agent' &&
+    hasScopedFolder &&
+    (ctxLimit === undefined || ctxLimit >= 2048) &&
+    (options?.includeSwarm ??
+      canEnableSwarmTool({
+        swarm: settings.swarm,
+        activeBackendType: settings.activeBackendType ?? 'lm_studio',
+      }));
+  if (includeSwarm) {
+    definitions.push(SWARM_TOOL_DEFINITION);
   }
   if (includeRunCheck) {
     definitions.push(RUN_CHECK_TOOL_DEFINITION);
@@ -891,6 +928,7 @@ export function buildLocalToolsPolicySection(
   hasScopedFolderTools = Boolean(projectTools?.enabled && projectTools?.rootDir?.trim()),
   hasUpdatePlan = false,
   compact = false,
+  hasSwarm = false,
 ): string {
   const sections: string[] = [];
 
@@ -925,6 +963,15 @@ Root folder: ${projectTools.rootDir.trim()}
         ? `[Checks] run_check: finite one-shot tests/builds only.`
         : `[Command / Test Runner]
 - \`run_check\`: Propose a finite, one-shot compiler, build, or test command (waits for user Allow confirmation unless auto-approved). Always prefer commands that exit automatically (e.g. \`pytest\`, \`python -c "from app import app; ..."\`, \`node --test\`, \`npm test\`, \`npm run build\`) instead of blocking dev servers or \`--watch\` modes.`,
+    );
+  }
+
+  if (hasSwarm) {
+    sections.push(
+      compact
+        ? `[Swarm] ${SWARM_TOOL_NAME}: ONLY for explicit user request or 3+ repetitive multi-file subtasks; handle normal/single-file work directly.`
+        : `[Sequential Local Swarm (Use Sparingly)]
+- \`${SWARM_TOOL_NAME}\`: High-latency model-swap batch tool (unloads you, loads the small worker into VRAM, runs subtasks, then reloads you). Do NOT call \`${SWARM_TOOL_NAME}\` for ordinary questions, quick lookups, or 1–2 file edits—handle those directly. ONLY use \`${SWARM_TOOL_NAME}\` when explicitly requested by the user or when a large task obviously breaks into 3+ independent, repetitive subtasks across multiple files.`,
     );
   }
 

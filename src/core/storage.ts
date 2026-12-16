@@ -37,6 +37,7 @@ import type {
   PromptEffortPrompts,
   Session,
   SessionKind,
+  SwarmSettings,
   ThemePresetId,
   ThemeSettings,
   VoiceDictationMode,
@@ -482,6 +483,12 @@ export function createDefaultSettings(): AppSettings {
       modelsDir: '',
       llamaServerPath: '',
     },
+    swarm: {
+      enabled: false,
+      workerModelId: '',
+      maxWorkersPerBatch: 4,
+      maxWorkerToolRounds: 6,
+    },
     voiceDictation: {
       mode: 'auto',
       whisperCliPath: '',
@@ -653,7 +660,21 @@ function sanitizeLoadedSettings(
         ? { gpuLayers: Math.max(0, Math.min(999, Math.floor(rawSettings.localGguf.gpuLayers))) }
         : {}),
     },
+    swarm: sanitizeSwarmSettings(rawSettings?.swarm),
     voiceDictation: sanitizeVoiceDictationSettings(rawSettings?.voiceDictation),
+  };
+}
+
+function sanitizeSwarmSettings(raw?: Partial<SwarmSettings>): SwarmSettings {
+  const clampInt = (val: unknown, min: number, max: number, fallback: number): number =>
+    typeof val === 'number' && Number.isFinite(val)
+      ? Math.max(min, Math.min(max, Math.floor(val)))
+      : fallback;
+  return {
+    enabled: raw?.enabled === true,
+    workerModelId: typeof raw?.workerModelId === 'string' ? raw.workerModelId.trim().slice(0, 512) : '',
+    maxWorkersPerBatch: clampInt(raw?.maxWorkersPerBatch, 1, 8, 4),
+    maxWorkerToolRounds: clampInt(raw?.maxWorkerToolRounds, 2, 12, 6),
   };
 }
 

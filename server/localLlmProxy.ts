@@ -1322,6 +1322,7 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
 
       const pipeStreamWithFirstChunkWatchdog = async (
         incoming: http.IncomingMessage,
+        chunkTimeoutMs = firstChunkTimeoutMs,
       ): Promise<'streamed' | 'stalled' | 'aborted'> => {
         return new Promise<'streamed' | 'stalled' | 'aborted'>((resolve) => {
           let headersFlushed = false;
@@ -1390,7 +1391,7 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
               incoming.destroy();
             }
             finish('stalled');
-          }, firstChunkTimeoutMs);
+          }, chunkTimeoutMs);
 
           incoming.on('data', (chunk: Buffer) => {
             if (settled) return;
@@ -1430,6 +1431,7 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
       };
 
       let streamResult = await pipeStreamWithFirstChunkWatchdog(upstreamRes);
+      let reportedTimeoutMs = firstChunkTimeoutMs;
       if (streamResult === 'stalled' && !controller.signal.aborted) {
         let recovered = false;
         if (!isManagedLowconLocal && !loadedCpuKv) {
@@ -1460,14 +1462,19 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
               return;
             }
             upstreamRes = retryRes;
-            streamResult = await pipeStreamWithFirstChunkWatchdog(upstreamRes);
+            const retryChunkTimeoutMs =
+              typeof options.firstChunkTimeoutMs === 'number' && options.firstChunkTimeoutMs > 0
+                ? options.firstChunkTimeoutMs
+                : Math.min(180000, Math.max(120000, firstChunkTimeoutMs * 2));
+            reportedTimeoutMs = retryChunkTimeoutMs;
+            streamResult = await pipeStreamWithFirstChunkWatchdog(upstreamRes, retryChunkTimeoutMs);
             recovered = streamResult !== 'stalled';
           }
         }
         if (!recovered && streamResult === 'stalled') {
           if (!res.headersSent && !res.destroyed) {
             res.status(504).json({
-              error: `LM Studio stalled during prompt processing (no tokens emitted after ${Math.round(firstChunkTimeoutMs / 1000)}s). Try lowering Working Context Cap in Settings or switching to a smaller model/quant.`,
+              error: `LM Studio stalled during prompt processing (no tokens emitted after ${Math.round(reportedTimeoutMs / 1000)}s). Try lowering Working Context Cap in Settings or switching to a smaller model/quant.`,
             });
           }
           return;

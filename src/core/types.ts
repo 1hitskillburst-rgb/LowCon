@@ -228,6 +228,41 @@ export interface MessageFileChange {
   contentPreview?: string;
 }
 
+export interface SwarmRunSubtaskRecord {
+  id: string;
+  title: string;
+  mode: 'read_only' | 'edit';
+  instructions: string;
+  targetFiles: string[];
+  status: 'pending' | 'running' | 'ok' | 'failed' | 'cancelled';
+  startedAt?: number;
+  durationMs?: number;
+  workerThinking?: string;
+  summary: string;
+  filesModified: string[];
+  actionEntries: AgentActionEntry[];
+  error?: string;
+}
+
+export interface SwarmRunRecord {
+  id: string;
+  workerModelId: string;
+  workerDisplayName: string;
+  backendType: BackendType;
+  phase:
+    | 'unloading_planner'
+    | 'loading_worker'
+    | 'running_tasks'
+    | 'reloading_planner'
+    | 'done'
+    | 'failed'
+    | 'cancelled';
+  phaseLabel: string;
+  startedAt: number;
+  durationMs?: number;
+  subtasks: SwarmRunSubtaskRecord[];
+}
+
 export interface ChatMessage {
   id: string;
   role: MessageRole;
@@ -252,6 +287,7 @@ export interface ChatMessage {
   toolActivity?: string[];
   actionEntries?: AgentActionEntry[];
   fileChanges?: MessageFileChange[];
+  swarmRuns?: SwarmRunRecord[];
   planSteps?: AgentPlanStep[];
   isError?: boolean;
   tokenCount?: number;
@@ -359,6 +395,13 @@ export interface LocalGgufSettings {
   gpuLayers?: number;
 }
 
+export interface SwarmSettings {
+  enabled: boolean;
+  workerModelId: string;
+  maxWorkersPerBatch?: number;
+  maxWorkerToolRounds?: number;
+}
+
 export type VoiceDictationMode = 'auto' | 'local_whisper' | 'browser';
 
 export interface VoiceDictationSettings {
@@ -461,6 +504,7 @@ export interface AppSettings {
   userProfile?: UserProfileSettings;
   projectTools?: ProjectToolsSettings;
   localGguf?: LocalGgufSettings;
+  swarm?: SwarmSettings;
   voiceDictation?: VoiceDictationSettings;
   mcpServers?: McpServerConfig[];
 }

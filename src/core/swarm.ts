@@ -1,0 +1,486 @@
+import type { AgentExecutionProfile } from './agentPolicy';
+import { getCanonicalModelKey, LOWCON_GGUF_PROFILE_PREFIX, resolveProfileDisplayName } from './ggufModelSync';
+import { getEndpointForProvider, getLocalProviderMeta } from './localProviders';
+import { isInProcessTestProfile } from './localProviders';
+import { isEmbeddingOrUtilityModelId, resolveModelDisplayName } from './modelNames';
+import { parseToolArgumentsJson } from './tools';
+import {
+  getEffectiveContextLimit,
+  type AppSettings,
+  type BackendType,
+  type ModelProfile,
+  type ToolDefinition,
+} from './types';
+
+export const SWARM_TOOL_NAME = 'swarm';
+
+export type SwarmTaskMode = 'read_only' | 'edit';
+
+export interface SwarmSubtaskSpec {
+  id: string;
+  title: string;
+  instructions: string;
+  targetFiles: string[];
+  mode: SwarmTaskMode;
+}
+
+export interface ParsedSwarmArgs {
+  tasks: SwarmSubtaskSpec[];
+  reviewFocus?: string;
+}
+
+export interface SwarmWorkerOption {
+  id: string;
+  label: string;
+  backendType: BackendType;
+  detail: string;
+  fileSizeBytes?: number;
+}
+
+export interface SwarmWorkerTarget {
+  id: string;
+  modelProfile: ModelProfile;
+  lmModelName: string;
+  displayName: string;
+  backendType: BackendType;
+  endpoint: string;
+  effectiveContextLimit: number;
+}
+
+export interface SwarmSubtaskResult {
+  id: string;
+  title: string;
+  status: 'ok' | 'failed' | 'cancelled';
+  summary: string;
+  filesModified: string[];
+  toolActions: string[];
+  error?: string;
+}
+
+export const SWARM_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: SWARM_TOOL_NAME,
+    description:
+      'HIGH-OVERHEAD LAST-RESORT BATCH TOOL. Swapping models unloads you from VRAM and clears your cache. ONLY call swarm when the user explicitly asks for swarm/worker delegation, OR the task obviously splits into 3+ independent, repetitive multi-file subtasks (bulk edits, multi-file audits, batch test generation) that you cannot finish directly in a few tool calls. NEVER call swarm for normal questions, single-file reads/edits, quick lookups, or small fixes—handle those yourself.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          description: 'Ordered list of self-contained subtasks for the small worker model.',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              instructions: { type: 'string' },
+              target_files: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+              mode: {
+                type: 'string',
+                enum: ['read_only', 'edit'],
+              },
+            },
+            required: ['title', 'instructions'],
+          },
+        },
+        review_focus: {
+          type: 'string',
+          description: 'Optional focus note for what the worker summaries should highlight.',
+        },
+      },
+      required: ['tasks'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export function isSwappableBackend(backendType: BackendType | string | undefined): boolean {
+  return (
+    backendType === 'lowcon_local' ||
+    backendType === 'lm_studio' ||
+    backendType === 'ollama'
+  );
+}
+
+const EXPLICIT_SWARM_REQUEST_RE = /\b(swarm|sub-?agents?|worker\s*model|delegate\s+to\s+worker)\b/i;
+
+export function hasExplicitSwarmRequest(rawUserText: string): boolean {
+  return EXPLICIT_SWARM_REQUEST_RE.test(rawUserText || '');
+}
+
+export function canEnableSwarmTool(
+  settings: Pick<AppSettings, 'swarm' | 'activeBackendType'>,
+  activeModel?: Pick<ModelProfile, 'backendType' | 'filePath'> | null,
+): boolean {
+  if (!settings.swarm?.enabled || !settings.swarm.workerModelId?.trim()) {
+    return false;
+  }
+  if (isInProcessTestProfile(activeModel)) {
+    return true;
+  }
+  const activeBackend = activeModel?.backendType ?? settings.activeBackendType;
+  return isSwappableBackend(activeBackend);
+}
+
+export function parseSwarmToolArgs(
+  rawArgs: string,
+  maxTasks = 4,
+): { ok: true; args: ParsedSwarmArgs } | { ok: false; error: string } {
+  const parsed = parseToolArgumentsJson(rawArgs);
+  if (!parsed) {
+    return { ok: false, error: 'swarm requires a valid JSON object with a "tasks" array.' };
+  }
+  if (!Array.isArray(parsed.tasks) || parsed.tasks.length === 0) {
+    return { ok: false, error: 'swarm requires a non-empty "tasks" array.' };
+  }
+
+  const limit = Math.max(1, Math.min(8, Math.floor(maxTasks)));
+  const tasks: SwarmSubtaskSpec[] = [];
+  for (let i = 0; i < Math.min(parsed.tasks.length, limit); i += 1) {
+    const rawTask = parsed.tasks[i];
+    if (!rawTask || typeof rawTask !== 'object' || Array.isArray(rawTask)) {
+      return { ok: false, error: `tasks[${i}] must be an object with title and instructions.` };
+    }
+    const rec = rawTask as Record<string, unknown>;
+    const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+    const instructions = typeof rec.instructions === 'string' ? rec.instructions.trim() : '';
+    if (!title || !instructions) {
+      return {
+        ok: false,
+        error: `tasks[${i}] requires non-empty "title" and "instructions" strings.`,
+      };
+    }
+    const rawId = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const rawMode = typeof rec.mode === 'string' ? rec.mode.trim().toLowerCase() : '';
+    const mode: SwarmTaskMode = rawMode === 'read_only' ? 'read_only' : 'edit';
+    const rawFiles = Array.isArray(rec.target_files)
+      ? rec.target_files
+      : Array.isArray(rec.targetFiles)
+        ? rec.targetFiles
+        : [];
+    const targetFiles = rawFiles
+      .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      .map((f) => f.trim())
+      .slice(0, 12);
+
+    tasks.push({
+      id: rawId || `t${i + 1}`,
+      title: title.slice(0, 120),
+      instructions: instructions.slice(0, 4000),
+      targetFiles,
+      mode,
+    });
+  }
+
+  const reviewFocus =
+    typeof parsed.review_focus === 'string' && parsed.review_focus.trim()
+      ? parsed.review_focus.trim().slice(0, 400)
+      : undefined;
+
+  return {
+    ok: true,
+    args: {
+      tasks,
+      ...(reviewFocus ? { reviewFocus } : {}),
+    },
+  };
+}
+
+/**
+ * Lists selectable small worker models from scanned LowCon GGUF profiles and
+ * connected swappable server models (LM Studio / Ollama).
+ */
+export function listAvailableSwarmWorkers(
+  settings: Pick<
+    AppSettings,
+    | 'activeBackendType'
+    | 'connectedLmModels'
+    | 'hiddenModels'
+    | 'modelDisplayAliases'
+    | 'lmStudioEndpoint'
+    | 'providerEndpoints'
+  >,
+  models: ModelProfile[],
+): SwarmWorkerOption[] {
+  const options: SwarmWorkerOption[] = [];
+  const seenIds = new Set<string>();
+  const hiddenSet = new Set(settings.hiddenModels ?? []);
+
+  // 1. Scanned local GGUF profiles (can always be swapped in via LowCon Runner)
+  for (const m of models) {
+    if (m.backendType !== 'lowcon_local' || !m.localFilePath) continue;
+    const canonical = getCanonicalModelKey(m);
+    if (hiddenSet.has(canonical) || hiddenSet.has(m.id)) continue;
+    if (isEmbeddingOrUtilityModelId(canonical) || isEmbeddingOrUtilityModelId(m.name)) continue;
+    if (seenIds.has(m.id)) continue;
+    seenIds.add(m.id);
+    const label = resolveProfileDisplayName(m, settings.modelDisplayAliases);
+    const sizeGb =
+      m.fileSizeBytes > 0 ? `${(m.fileSizeBytes / 1024 ** 3).toFixed(1)} GiB` : 'GGUF';
+    options.push({
+      id: m.id,
+      label,
+      backendType: 'lowcon_local',
+      detail: `LowCon Runner · ${sizeGb}`,
+      fileSizeBytes: m.fileSizeBytes,
+    });
+  }
+
+  // 2. Connected server models on swappable server backends (LM Studio / Ollama)
+  const activeBackend = settings.activeBackendType;
+  if (activeBackend === 'lm_studio' || activeBackend === 'ollama') {
+    const providerName = getLocalProviderMeta(activeBackend).shortName;
+    for (const modelId of settings.connectedLmModels ?? []) {
+      const trimmed = modelId.trim();
+      if (!trimmed || hiddenSet.has(trimmed)) continue;
+      if (isEmbeddingOrUtilityModelId(trimmed)) continue;
+      if (seenIds.has(trimmed)) continue;
+      seenIds.add(trimmed);
+      options.push({
+        id: trimmed,
+        label: resolveModelDisplayName(trimmed, settings.modelDisplayAliases),
+        backendType: activeBackend,
+        detail: providerName,
+      });
+    }
+  }
+
+  return options;
+}
+
+/**
+ * Resolves the configured worker target for a Swarm batch, verifying backend
+ * hot-swap support and preventing invalid endpoint targets.
+ */
+export function resolveSwarmWorkerTarget(
+  settings: AppSettings,
+  models: ModelProfile[],
+  activeModel?: ModelProfile,
+): { ok: true; target: SwarmWorkerTarget } | { ok: false; error: string } {
+  const activeBackend = activeModel?.backendType ?? settings.activeBackendType;
+  if (!isInProcessTestProfile(activeModel) && !isSwappableBackend(activeBackend)) {
+    const label = getLocalProviderMeta(activeBackend).name;
+    return {
+      ok: false,
+      error: `Swarm model swapping requires LowCon Runner, LM Studio, or Ollama (active backend "${label}" cannot unload/reload models via API).`,
+    };
+  }
+
+  const workerId = settings.swarm?.workerModelId?.trim() ?? '';
+  if (!workerId) {
+    return {
+      ok: false,
+      error: 'No Swarm worker model is selected. Choose a small worker model in Settings -> Files & Tools -> Sequential Swarm.',
+    };
+  }
+
+  // Match explicit ModelProfile (e.g., lowcon_gguf_* or in-process test profile)
+  const matchedProfile = models.find(
+    (m) =>
+      m.id === workerId ||
+      getCanonicalModelKey(m) === getCanonicalModelKey(workerId),
+  );
+  if (matchedProfile && (matchedProfile.backendType === 'lowcon_local' || isInProcessTestProfile(matchedProfile))) {
+    const endpoint =
+      matchedProfile.backendType === 'lowcon_local'
+        ? getEndpointForProvider(settings, 'lowcon_local')
+        : matchedProfile.filePath;
+    const lmModelName = matchedProfile.id.startsWith(LOWCON_GGUF_PROFILE_PREFIX)
+      ? matchedProfile.id.slice(LOWCON_GGUF_PROFILE_PREFIX.length)
+      : matchedProfile.name;
+    return {
+      ok: true,
+      target: {
+        id: matchedProfile.id,
+        modelProfile: { ...matchedProfile, filePath: endpoint },
+        lmModelName,
+        displayName: resolveProfileDisplayName(matchedProfile, settings.modelDisplayAliases),
+        backendType: matchedProfile.backendType,
+        endpoint,
+        effectiveContextLimit: getEffectiveContextLimit(
+          matchedProfile,
+          settings.contextLimitOverride,
+        ),
+      },
+    };
+  }
+
+  // Match connected LM Studio / Ollama model ID
+  if (activeBackend === 'lm_studio' || activeBackend === 'ollama') {
+    const serverProfile =
+      models.find((m) => m.backendType === activeBackend) ?? activeModel;
+    const endpoint = getEndpointForProvider(settings, activeBackend);
+    const modelProfile: ModelProfile = serverProfile
+      ? {
+          ...serverProfile,
+          id: `swarm_${activeBackend}_${workerId}`,
+          name: resolveModelDisplayName(workerId, settings.modelDisplayAliases),
+          filePath: endpoint,
+          backendType: activeBackend,
+        }
+      : {
+          id: `swarm_${activeBackend}_${workerId}`,
+          name: resolveModelDisplayName(workerId, settings.modelDisplayAliases),
+          filePath: endpoint,
+          backendType: activeBackend,
+          architecture: 'openai-compatible',
+          quantization: 'Server-managed',
+          contextLimit: settings.contextLimitOverride,
+          chatTemplate: 'ChatML',
+          fileSizeBytes: 0,
+        };
+
+    return {
+      ok: true,
+      target: {
+        id: workerId,
+        modelProfile,
+        lmModelName: workerId,
+        displayName: resolveModelDisplayName(workerId, settings.modelDisplayAliases),
+        backendType: activeBackend,
+        endpoint,
+        effectiveContextLimit: getEffectiveContextLimit(
+          modelProfile,
+          settings.contextLimitOverride,
+        ),
+      },
+    };
+  }
+
+  return {
+    ok: false,
+    error: `Configured Swarm worker "${workerId}" was not found among local GGUF models or connected ${getLocalProviderMeta(activeBackend).name} models.`,
+  };
+}
+
+const READ_ONLY_WORKER_TOOL_ALLOWLIST = new Set([
+  'list_files',
+  'find_files',
+  'file_outline',
+  'read_file_lines',
+  'read_files_batch',
+  'search_in_files',
+  'git_status',
+  'git_diff',
+  'git_log',
+  'inspect_media',
+  'calculate',
+  'search_memory',
+  'list_workspace_files',
+  'read_attached_chunk',
+  'search_attached_file',
+  'query_table',
+  'compare_files',
+]);
+
+/**
+ * Filters planner-level tools down to the safe subset a Swarm worker may call
+ * (always excludes `swarm` and `update_plan`, and enforces `read_only` mode).
+ */
+export function selectSwarmWorkerTools(
+  plannerTools: ToolDefinition[],
+  mode: SwarmTaskMode,
+): ToolDefinition[] {
+  return plannerTools.filter((tool) => {
+    const name = tool.function.name;
+    if (name === SWARM_TOOL_NAME || name === 'update_plan') {
+      return false;
+    }
+    if (mode === 'read_only') {
+      return READ_ONLY_WORKER_TOOL_ALLOWLIST.has(name);
+    }
+    return true;
+  });
+}
+
+export function buildSwarmWorkerSystemPrompt(params: {
+  task: SwarmSubtaskSpec;
+  profile: AgentExecutionProfile;
+  projectRootDir?: string;
+  workerTools: ToolDefinition[];
+  promptToolsBlock?: string;
+}): string {
+  const { task, profile, projectRootDir, workerTools, promptToolsBlock } = params;
+  const toolNames = workerTools.map((t) => t.function.name).join(', ');
+  const scopeNote = projectRootDir?.trim()
+    ? `Project root: ${projectRootDir.trim()}`
+    : 'Sandbox mode (session files only).';
+  const modeNote =
+    task.mode === 'read_only'
+      ? 'Read-only research task: inspect and report findings only; do not modify files.'
+      : 'Focused edit/implementation task: inspect target lines first, make minimal accurate edits, and verify if needed.';
+
+  const header =
+    profile.promptStyle === 'micro'
+      ? `You are a focused LowCon Swarm worker executing one subtask.\n${scopeNote}\n${modeNote}\nTools: ${toolNames || 'none'}.\nFinish with a short factual summary of exact paths and changes/findings.`
+      : `You are a focused LowCon Swarm worker model executing a single bounded subtask delegated by the planner.\n- ${scopeNote}\n- ${modeNote}\n- Available tools: ${toolNames || 'none'}.\n- Do NOT invent file contents or test results. Work efficiently and finish with a concise factual summary listing exact paths inspected/edited and any blockers.`;
+
+  return promptToolsBlock ? `${header}\n\n${promptToolsBlock}` : header;
+}
+
+export function buildSwarmWorkerTaskPrompt(
+  task: SwarmSubtaskSpec,
+  reviewFocus?: string,
+): string {
+  const lines: string[] = [
+    `Subtask [${task.id}]: ${task.title}`,
+    '',
+    'Instructions:',
+    task.instructions,
+  ];
+  if (task.targetFiles.length > 0) {
+    lines.push('', `Target files: ${task.targetFiles.join(', ')}`);
+  }
+  if (reviewFocus) {
+    lines.push('', `Reviewer focus: ${reviewFocus}`);
+  }
+  return lines.join('\n');
+}
+
+export function formatSwarmBatchResultForPlanner(params: {
+  workerDisplayName: string;
+  backendType: BackendType;
+  tasks: SwarmSubtaskResult[];
+  durationMs: number;
+}): string {
+  const { workerDisplayName, backendType, tasks, durationMs } = params;
+  const completedCount = tasks.filter((t) => t.status === 'ok').length;
+  const failedCount = tasks.filter((t) => t.status === 'failed').length;
+  const cancelledCount = tasks.filter((t) => t.status === 'cancelled').length;
+  const overallStatus =
+    completedCount === tasks.length
+      ? 'ok'
+      : completedCount > 0
+        ? 'partial'
+        : 'error';
+
+  const allModified = Array.from(new Set(tasks.flatMap((t) => t.filesModified)));
+
+  return JSON.stringify({
+    status: overallStatus,
+    worker_model: workerDisplayName,
+    backend: backendType,
+    completed_count: completedCount,
+    failed_count: failedCount,
+    cancelled_count: cancelledCount,
+    duration_ms: Math.max(0, Math.round(durationMs)),
+    files_modified: allModified,
+    tasks: tasks.map((t) => ({
+      id: t.id,
+      title: t.title,
+      status: t.status,
+      summary: t.summary.slice(0, 1200),
+      files_modified: t.filesModified,
+      tool_actions: t.toolActions.slice(0, 10),
+      ...(t.error ? { error: t.error } : {}),
+    })),
+    next_step:
+      allModified.length > 0
+        ? 'Review the worker summaries and changed files (e.g. git_diff, read_file_lines, or run_check) before wrapping up.'
+        : 'Review the worker findings above and synthesize or continue your plan.',
+  });
+}

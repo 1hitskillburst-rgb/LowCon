@@ -261,8 +261,8 @@ function computeFirstChunkTimeoutMs(messages, tools) {
   if (Array.isArray(tools) && tools.length > 0) {
     totalChars += JSON.stringify(tools).length;
   }
-  // 45s baseline for normal prompts, scaling up to 180s for massive 64K-128K prompts or images
-  return Math.max(45000, Math.min(180000, 45000 + Math.floor(totalChars / 4) + imageCount * 15000));
+  // 45s baseline for small prompts, scaling faster (~1.5ms/char) up to 180s for large multi-round prompts or images
+  return Math.max(45000, Math.min(180000, 45000 + Math.floor(totalChars * 1.5) + imageCount * 15000));
 }
 
 function findLmsExecutable() {
@@ -1174,6 +1174,7 @@ module.exports = {
   invalidateVramCache,
   parseExceedContextError,
   parseLmsEstimateOutput,
+  queryNvidiaFreeVramBytes,
   sanitizeMessagesForUpstream,
   selectGpuSafeContextPlan,
 };

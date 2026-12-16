@@ -13,6 +13,7 @@ import {
   Clock,
   Code2,
   Copy,
+  Cpu,
   Download,
   Eye,
   FilePenLine,
@@ -22,6 +23,7 @@ import {
   GitCompareArrows,
   Globe,
   Image,
+  Loader2,
   Lock,
   Mic,
   MicOff,
@@ -105,6 +107,7 @@ import {
   type ModelSortOrder,
   type PendingToolApproval,
   type Session,
+  type SwarmRunRecord,
   type VoiceDictationSettings,
   type WorkerStatus,
   type WorkspaceFile,
@@ -613,6 +616,50 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
   );
 };
 
+const SwarmSubagentRows: React.FC<{
+  messageId: string;
+  runs: SwarmRunRecord[];
+  onOpenRun: (messageId: string, runId: string) => void;
+}> = ({ messageId, runs, onOpenRun }) => {
+  if (!runs || runs.length === 0) return null;
+  return (
+    <div className="space-y-1 pl-1">
+      {runs.map((run) => {
+        const isLive =
+          run.phase === 'unloading_planner' ||
+          run.phase === 'loading_worker' ||
+          run.phase === 'running_tasks' ||
+          run.phase === 'reloading_planner';
+        const okCount = run.subtasks.filter((s) => s.status === 'ok').length;
+        const activeSub = run.subtasks.find((s) => s.status === 'running');
+        const label = isLive
+          ? `Subagent working... ${activeSub ? `(${activeSub.title})` : `(${run.phaseLabel})`}`
+          : `Subagent · ${run.workerDisplayName} (${okCount}/${run.subtasks.length} ${run.subtasks.length === 1 ? 'task' : 'tasks'})`;
+
+        return (
+          <button
+            key={run.id}
+            type="button"
+            data-testid={`swarm-subagent-trigger-${messageId}-${run.id}`}
+            onClick={() => onOpenRun(messageId, run.id)}
+            className="group inline-flex max-w-full items-center gap-1.5 rounded-[7px] px-1.5 py-0.5 text-left text-[12.5px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)]/70 hover:text-[var(--lc-ink)]"
+          >
+            {isLive ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--lc-accent)]" />
+            ) : (
+              <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] group-hover:text-[var(--lc-accent)]" />
+            )}
+            <span className={isLive ? 'lowcon-streaming-glow truncate text-[var(--lc-ink)]' : 'truncate'}>
+              {label}
+            </span>
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] group-hover:text-[var(--lc-ink)]" />
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
 interface ChatViewProps {
   mode?: 'chat' | 'agent';
   username?: string;
@@ -679,6 +726,7 @@ interface ChatViewProps {
   onSaveAsNote: (content: string, messageId: string) => void;
   activePreviewFileId?: string | null;
   onOpenFilePreview: (file: GeneratedFileArtifact) => void;
+  onOpenSwarmInspector?: (messageId: string, runId?: string) => void;
   onOpenProjectFileByPath?: (relPath: string) => void;
   onOpenDiffReview?: (changes: MessageFileChange[], initialPath?: string) => void;
   workspaceFilenames?: Set<string>;
@@ -761,6 +809,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSaveAsNote,
   activePreviewFileId,
   onOpenFilePreview,
+  onOpenSwarmInspector,
   onOpenProjectFileByPath,
   onOpenDiffReview,
   workspaceFilenames,
@@ -1910,20 +1959,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                           if (mergeToolUseAndThinking && (hasTools || hasThinking)) {
                             return (
-                              <MergedToolThinkingBox
-                                messageId={msg.id}
-                                thinkingContent={msg.thinkingContent ?? ''}
-                                thinkingDurationMs={msg.thinkingDurationMs}
-                                thinkingStartedAt={msg.thinkingStartedAt}
-                                actionEntries={resolvedActions}
-                                isExpanded={isThinkingExpanded}
-                                isThinkingActive={isThinkingActive}
-                                isStreaming={isMsgStreaming}
-                                latexEnabled={latexEnabled}
-                                onToggle={toggleExpanded}
-                                onOpenProjectFile={onOpenProjectFileByPath}
-                                onOpenFileDiff={handleOpenDiff}
-                              />
+                              <div className="space-y-1">
+                                <MergedToolThinkingBox
+                                  messageId={msg.id}
+                                  thinkingContent={msg.thinkingContent ?? ''}
+                                  thinkingDurationMs={msg.thinkingDurationMs}
+                                  thinkingStartedAt={msg.thinkingStartedAt}
+                                  actionEntries={resolvedActions}
+                                  isExpanded={isThinkingExpanded}
+                                  isThinkingActive={isThinkingActive}
+                                  isStreaming={isMsgStreaming}
+                                  latexEnabled={latexEnabled}
+                                  onToggle={toggleExpanded}
+                                  onOpenProjectFile={onOpenProjectFileByPath}
+                                  onOpenFileDiff={handleOpenDiff}
+                                />
+                                {msg.swarmRuns && msg.swarmRuns.length > 0 && onOpenSwarmInspector && (
+                                  <SwarmSubagentRows
+                                    messageId={msg.id}
+                                    runs={msg.swarmRuns}
+                                    onOpenRun={onOpenSwarmInspector}
+                                  />
+                                )}
+                              </div>
                             );
                           }
 
@@ -1937,6 +1995,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                   isStreaming={isMsgStreaming}
                                   onOpenProjectFile={onOpenProjectFileByPath}
                                   onOpenFileDiff={handleOpenDiff}
+                                />
+                              )}
+
+                              {msg.swarmRuns && msg.swarmRuns.length > 0 && onOpenSwarmInspector && (
+                                <SwarmSubagentRows
+                                  messageId={msg.id}
+                                  runs={msg.swarmRuns}
+                                  onOpenRun={onOpenSwarmInspector}
                                 />
                               )}
 

@@ -486,7 +486,7 @@ function renderBlocks(
   });
 }
 
-export const PromptMathText: React.FC<{ content: string; latexEnabled?: boolean }> = ({
+export const PromptMathText: React.FC<{ content: string; latexEnabled?: boolean }> = React.memo(({
   content,
   latexEnabled = true,
 }) => {
@@ -522,9 +522,9 @@ export const PromptMathText: React.FC<{ content: string; latexEnabled?: boolean 
       })}
     </>
   );
-};
+});
 
-export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({
+export const MarkdownMessage: React.FC<MarkdownMessageProps> = React.memo(({
   content,
   compact,
   latexEnabled = true,
@@ -547,4 +547,4 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({
       {renderBlocks(blocks, 'md', compact, parseOptions)}
     </div>
   );
-};
+});

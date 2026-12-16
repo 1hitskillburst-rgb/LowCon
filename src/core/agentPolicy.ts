@@ -279,9 +279,11 @@ export function buildAgentCoreSystemInstruction(params: {
   hasEditProjectFile: boolean;
   hasRunCheck: boolean;
   hasUpdatePlan: boolean;
+  hasSwarm?: boolean;
   sizeTier?: ModelSizeTier;
 }): string {
-  const { hasScopedFolder, promptStyle, hasEditProjectFile, hasRunCheck, hasUpdatePlan } = params;
+  const { hasScopedFolder, promptStyle, hasEditProjectFile, hasRunCheck, hasUpdatePlan, hasSwarm } =
+    params;
 
   if (promptStyle === 'micro') {
     if (hasScopedFolder) {
@@ -309,7 +311,7 @@ export function buildAgentCoreSystemInstruction(params: {
 - Inspect before editing: use \`list_files\`, \`file_outline\` (for large files to jump straight to target line numbers), \`search_in_files\`, and \`read_file_lines\`.
 - ${hasUpdatePlan ? 'For multi-step tasks, call `update_plan` first with 3-6 short imperative steps, execute every step automatically in order without pausing to ask the user to continue between steps, and update statuses as each step finishes (never skip unfinished steps).' : 'Break multi-step tasks into clear sequential steps and complete them continuously.'}
 - ${hasEditProjectFile ? 'Prefer `edit_project_file` for surgical edits (`old_text`/`new_text`, `edits`, or `start_line`/`end_line`); use `write_project_file` for new files or full rewrites.' : 'Use `write_project_file` to create or update files.'}
-- ${hasRunCheck ? 'Verify edits with finite one-shot `run_check` commands (never blocking dev servers or `--watch`; for web APIs prefer `pytest`, `app.test_client()`, or a short script that exits).' : 'Double-check your edits before wrapping up.'}
+- ${hasRunCheck ? 'Verify edits with finite one-shot `run_check` commands (never blocking dev servers or `--watch`; for web APIs prefer `pytest`, `app.test_client()`, or a short script that exits).' : 'Double-check your edits before wrapping up.'}${hasSwarm ? '\n- Do NOT call `swarm` for ordinary questions, quick lookups, or 1–2 file edits—do those directly. ONLY use `swarm` when explicitly requested or when a large task obviously breaks into 3+ independent bulk subtasks.' : ''}
 - Cite exact relative paths/lines, never fabricate unseen content or command output, and keep final summaries concise.`;
   }
 
@@ -570,6 +572,29 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
         total_count: parsed.total_count,
         current_step: parsed.current_step ?? null,
         next_pending_step: parsed.next_pending_step ?? null,
+      });
+    }
+
+    if (tool === 'swarm') {
+      const tasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+      return JSON.stringify({
+        status,
+        worker_model: parsed.worker_model,
+        completed_count: parsed.completed_count,
+        failed_count: parsed.failed_count,
+        files_modified: Array.isArray(parsed.files_modified)
+          ? parsed.files_modified.slice(0, 8)
+          : [],
+        tasks: tasks.slice(0, aggressive ? 3 : 6).map((t) =>
+          t && typeof t === 'object'
+            ? {
+                id: (t as { id?: unknown }).id,
+                title: (t as { title?: unknown }).title,
+                status: (t as { status?: unknown }).status,
+              }
+            : t,
+        ),
+        note: 'Older swarm output compacted.',
       });
     }
 
