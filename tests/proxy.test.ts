@@ -1054,3 +1054,87 @@ test('HTTP integration: /api/local-llm/models hides embedding models and support
     await closeServer(ollamaOnlyTagsServer.server);
   }
 });
+
+test('HTTP integration: /api/local-llm/chat forwards repetition penalties and drops them cleanly on 422 rejection', async () => {
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  let rejectRepeatPenalty = false;
+
+  const upstream = await listenServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        capturedBodies.push(parsed);
+        if (rejectRepeatPenalty && 'repeat_penalty' in parsed) {
+          res.writeHead(422, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ detail: 'extra_forbidden: repeat_penalty' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write('data: {"choices":[{"delta":{"content":"Clean reply"}}]}\n\n');
+        res.write('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n');
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/local-llm', createLocalLlmProxyRouter());
+  const proxy = await listenServer(app);
+
+  try {
+    // 1. Forwards clamped repetition/frequency/presence penalties
+    const okResp = await fetch(`${proxy.baseUrl}/api/local-llm/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: upstream.baseUrl,
+        model: 'qwen3-4b',
+        temperature: 0.3,
+        top_p: 0.9,
+        frequency_penalty: 0.22,
+        presence_penalty: 0.3,
+        repeat_penalty: 1.15,
+        messages: [{ role: 'user', content: 'Hi' }],
+      }),
+    });
+    assert.equal(okResp.status, 200);
+    await okResp.text();
+    assert.equal(capturedBodies[0]?.frequency_penalty, 0.22);
+    assert.equal(capturedBodies[0]?.presence_penalty, 0.3);
+    assert.equal(capturedBodies[0]?.repeat_penalty, 1.15);
+
+    // 2. Retries cleanly without penalty extensions if strict server rejects them with 422
+    rejectRepeatPenalty = true;
+    const retryResp = await fetch(`${proxy.baseUrl}/api/local-llm/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: upstream.baseUrl,
+        model: 'strict-openai',
+        temperature: 0.3,
+        top_p: 0.9,
+        frequency_penalty: 0.22,
+        presence_penalty: 0.3,
+        repeat_penalty: 1.15,
+        messages: [{ role: 'user', content: 'Hi again' }],
+      }),
+    });
+    assert.equal(retryResp.status, 200);
+    const sse = await retryResp.text();
+    assert.ok(sse.includes('Clean reply'));
+    assert.equal(capturedBodies.length, 3);
+    assert.equal('repeat_penalty' in (capturedBodies[2] ?? {}), false);
+    assert.equal('frequency_penalty' in (capturedBodies[2] ?? {}), false);
+    assert.equal('presence_penalty' in (capturedBodies[2] ?? {}), false);
+  } finally {
+    await closeServer(proxy.server);
+    await closeServer(upstream.server);
+  }
+});
+

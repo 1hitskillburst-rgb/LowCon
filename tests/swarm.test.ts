@@ -9,13 +9,22 @@ import {
   compactOlderAgentToolTurns,
   resolveAgentExecutionProfile,
 } from '../src/core/agentPolicy.ts';
+import { buildReadToolSignature } from '../src/core/continuation.ts';
 import { InferenceController } from '../src/core/inference.ts';
 import { selectOptInLocalAndMcpTools } from '../src/core/localTools.ts';
 import { DiagnosticLogger } from '../src/core/privacy.ts';
+import {
+  createLiveRepetitionMonitor,
+  detectVerbatimRepetition,
+  stripTrailingRepetition,
+} from '../src/core/repetitionGuard.ts';
 import { createDefaultSettings } from '../src/core/storage.ts';
 import {
+  buildSwarmRepetitionRecoveryPrompt,
+  buildSwarmWorkerRoundSignature,
   buildSwarmWorkerSystemPrompt,
   buildSwarmWorkerTaskPrompt,
+  buildSwarmWrapUpPrompt,
   canEnableSwarmTool,
   formatSwarmBatchResultForPlanner,
   formatSwarmTriggerDisplay,
@@ -23,6 +32,7 @@ import {
   isSwarmRunActive,
   listAvailableSwarmWorkers,
   parseSwarmToolArgs,
+  resolveSwarmWorkerSampling,
   resolveSwarmWorkerTarget,
   selectSwarmWorkerTools,
   splitMessageContentForSwarmRuns,
@@ -585,3 +595,163 @@ test('ChatView interleaves pre-swarm text, glowing Subagent working trigger, and
   assert.match(inspectorHtml, /swarm-roster-item-t1/);
   assert.match(inspectorHtml, /swarm-roster-item-t2/);
 });
+
+test('repetitionGuard catches verbatim sentence, paragraph, short-phrase, and numbered-line loops with clean boundary preservation', () => {
+  // 1. Medium sentence loop with prefix-bleed "." and trailing partial copy (max_tokens cut)
+  const mediumLoop =
+    'Done. I need to inspect the config file first. I need to inspect the config file first. I need to inspect the config file first. I need to inspect the config file first. I need to ins';
+  const mediumMatch = detectVerbatimRepetition(mediumLoop);
+  assert.ok(mediumMatch);
+  assert.equal(mediumMatch.kind, 'exact_tail_cycle');
+  const mediumClean = stripTrailingRepetition(mediumLoop);
+  assert.equal(mediumClean.cleaned, 'Done. I need to inspect the config file first.');
+
+  // 2. Long paragraph (>= 60 chars) repeated 3x verbatim
+  const para =
+    'Let me verify the camera movement vector and yaw calculation inside playerController.ts before making any edits.';
+  const paraLoop = `Analysis:\n${para}\n${para}\n${para}`;
+  const paraMatch = detectVerbatimRepetition(paraLoop);
+  assert.ok(paraMatch);
+  assert.ok(paraMatch.repeats >= 3);
+  assert.equal(stripTrailingRepetition(paraLoop).cleaned, `Analysis:\n${para}`);
+
+  // 3. Numbered/bulleted identical consecutive lines with incrementing prefix + trailing partial
+  const numberedLoop =
+    'Steps:\n1. Inspect src/core/swarm.ts for worker loop checks.\n2. Inspect src/core/swarm.ts for worker loop checks.\n3. Inspect src/core/swarm.ts for worker loop checks.\n4. Inspect src/core/swarm.ts for worker loop checks.\n5. Inspect src/core';
+  const numberedMatch = detectVerbatimRepetition(numberedLoop);
+  assert.ok(numberedMatch);
+  assert.equal(numberedMatch.kind, 'consecutive_lines');
+  assert.equal(
+    stripTrailingRepetition(numberedLoop).cleaned,
+    'Steps:\n1. Inspect src/core/swarm.ts for worker loop checks.',
+  );
+
+  // 4. Short repeated phrase loop (8+ repeats)
+  const shortPhrase = 'Let me check. '.repeat(9);
+  assert.ok(detectVerbatimRepetition(shortPhrase));
+  assert.equal(stripTrailingRepetition(shortPhrase).cleaned, 'Let me check.');
+});
+
+test('repetitionGuard never false-positives on valid TypeScript, JSX, Markdown tables, JSON, or 2x emphasis', () => {
+  const validCode = [
+    '```tsx',
+    'export function List() {',
+    '  return (',
+    '    <div>',
+    '      <div><span>Item</span></div>',
+    '      <div><span>Item</span></div>',
+    '      <div><span>Item</span></div>',
+    '    </div>',
+    '  );',
+    '}',
+    '```',
+  ].join('\n');
+  assert.equal(detectVerbatimRepetition(validCode), null);
+
+  const validMarkdown = [
+    '| Column A | Column B | Column C |',
+    '| --- | --- | --- |',
+    '| row 1 | ok | pass |',
+    '| row 2 | ok | pass |',
+    '',
+    '------------------------------------------------------------------------',
+  ].join('\n');
+  assert.equal(detectVerbatimRepetition(validMarkdown), null);
+
+  const validJsonArray = JSON.stringify(
+    Array.from({ length: 6 }, (_, i) => ({ id: i, name: 'worker', status: 'ok' })),
+    null,
+    2,
+  );
+  assert.equal(detectVerbatimRepetition(validJsonArray), null);
+
+  const validTwoTimes = 'Verified src/App.tsx compiles cleanly. Verified src/App.tsx compiles cleanly.';
+  assert.equal(detectVerbatimRepetition(validTwoTimes), null);
+});
+
+test('createLiveRepetitionMonitor trips immediately during streaming when a verbatim loop develops', () => {
+  const monitor = createLiveRepetitionMonitor(20);
+  let buf = 'First I read src/core/swarm.ts.\n';
+  const repeatedUnit = 'Now checking whether the worker temperature setting is high enough.\n';
+  const streamText = buf + repeatedUnit.repeat(5);
+
+  let trippedAt = -1;
+  for (let i = 0; i < streamText.length; i += 8) {
+    buf = streamText.slice(0, Math.min(streamText.length, i + 8));
+    if (monitor.check(buf)) {
+      trippedAt = buf.length;
+      break;
+    }
+  }
+
+  assert.ok(trippedAt > 0 && trippedAt < streamText.length);
+  assert.equal(monitor.getState().tripped, true);
+  assert.equal(
+    stripTrailingRepetition(buf).cleaned,
+    'First I read src/core/swarm.ts.\nNow checking whether the worker temperature setting is high enough.',
+  );
+});
+
+test('Swarm worker sampling, prompts, round signature, and read-tool caching prevent greedy/duplicate loops', () => {
+  const profile = resolveAgentExecutionProfile(4096, {
+    id: 'tiny-worker',
+    name: 'qwen3-1.7b',
+    architecture: 'qwen3',
+    quantization: 'Q4_K_M',
+    contextLimit: 4096,
+    chatTemplate: 'ChatML',
+    backendType: 'lowcon_local',
+    filePath: 'http://127.0.0.1:41740/v1',
+    fileSizeBytes: 1.2 * 1024 ** 3,
+  });
+
+  const initialSampling = resolveSwarmWorkerSampling(profile, 0);
+  const retry1Sampling = resolveSwarmWorkerSampling(profile, 1);
+  const retry2Sampling = resolveSwarmWorkerSampling(profile, 2);
+  assert.ok(initialSampling.temperature >= 0.28);
+  assert.ok(initialSampling.repeatPenalty > 1.0 && initialSampling.presencePenalty > 0);
+  assert.ok(retry1Sampling.temperature > initialSampling.temperature);
+  assert.ok(retry1Sampling.repeatPenalty > initialSampling.repeatPenalty);
+  assert.ok(retry2Sampling.repeatPenalty >= retry1Sampling.repeatPenalty);
+
+  const prompt = buildSwarmWorkerSystemPrompt({
+    task: {
+      id: 't1',
+      title: 'Check file',
+      instructions: 'Inspect swarm.ts',
+      targetFiles: ['src/core/swarm.ts'],
+      mode: 'read_only',
+    },
+    profile,
+    workerTools: [],
+  });
+  assert.match(prompt, /Never repeat/i);
+
+  const recovery = buildSwarmRepetitionRecoveryPrompt({
+    hasPriorActions: true,
+    cleanedPartial: 'Inspected swarm.ts.',
+    channel: 'thinking',
+  });
+  assert.match(recovery, /Do NOT re-open <think>/i);
+  assert.match(buildSwarmWrapUpPrompt(), /Stop calling tools now/i);
+
+  const sig1 = buildSwarmWorkerRoundSignature(
+    [{ function: { name: 'find_files', arguments: '{"subdir":"src","pattern":"*.ts"}' } }],
+    'Searching files',
+  );
+  const sig2 = buildSwarmWorkerRoundSignature(
+    [{ function: { name: 'find_files', arguments: '{"pattern": "*.ts", "subdir": "src"}' } }],
+    'Searching   files',
+  );
+  assert.equal(sig1, sig2);
+
+  assert.equal(
+    buildReadToolSignature('find_files', '{"pattern":" *.ts ","subdir":"src"}'),
+    buildReadToolSignature('find_files', '{"subdir":"src","pattern":"*.ts"}'),
+  );
+  assert.equal(
+    buildReadToolSignature('read_files_batch', '{"paths":[" src/a.ts ","src/b.ts"]}'),
+    buildReadToolSignature('read_files_batch', '{"paths":["src/a.ts","src/b.ts"]}'),
+  );
+});
+

@@ -4,7 +4,7 @@ import { getEndpointForProvider, getLocalProviderMeta } from './localProviders';
 import { isInProcessTestProfile } from './localProviders';
 import { isEmbeddingOrUtilityModelId, resolveModelDisplayName } from './modelNames';
 import { formatThinkingDuration } from './privacy';
-import { parseToolArgumentsJson } from './tools';
+import { normalizeToolArgumentsJsonString, parseToolArgumentsJson } from './tools';
 import {
   getEffectiveContextLimit,
   type AppSettings,
@@ -399,6 +399,50 @@ export function selectSwarmWorkerTools(
   });
 }
 
+export interface SwarmWorkerSampling {
+  temperature: number;
+  topP: number;
+  frequencyPenalty: number;
+  presencePenalty: number;
+  repeatPenalty: number;
+}
+
+/**
+ * Resolves bounded worker sampling parameters that stay focused without collapsing into
+ * greedy token repetition loops, escalating penalties if a retry was triggered.
+ */
+export function resolveSwarmWorkerSampling(
+  profile: AgentExecutionProfile,
+  retryAttempt = 0,
+): SwarmWorkerSampling {
+  const attempt = Math.max(0, Math.floor(retryAttempt));
+  if (attempt === 0) {
+    return {
+      temperature: Math.max(profile.toolTemperature, 0.28),
+      topP: 0.9,
+      frequencyPenalty: 0.12,
+      presencePenalty: 0.15,
+      repeatPenalty: 1.08,
+    };
+  }
+  if (attempt === 1) {
+    return {
+      temperature: Math.max(profile.toolTemperature, 0.5),
+      topP: 0.92,
+      frequencyPenalty: 0.22,
+      presencePenalty: 0.3,
+      repeatPenalty: 1.15,
+    };
+  }
+  return {
+    temperature: Math.max(profile.toolTemperature, 0.58),
+    topP: 0.94,
+    frequencyPenalty: 0.28,
+    presencePenalty: 0.35,
+    repeatPenalty: 1.18,
+  };
+}
+
 export function buildSwarmWorkerSystemPrompt(params: {
   task: SwarmSubtaskSpec;
   profile: AgentExecutionProfile;
@@ -418,10 +462,72 @@ export function buildSwarmWorkerSystemPrompt(params: {
 
   const header =
     profile.promptStyle === 'micro'
-      ? `You are a focused LowCon Swarm worker executing one subtask.\n${scopeNote}\n${modeNote}\nTools: ${toolNames || 'none'}.\nFinish with a short factual summary of exact paths and changes/findings.`
-      : `You are a focused LowCon Swarm worker model executing a single bounded subtask delegated by the planner.\n- ${scopeNote}\n- ${modeNote}\n- Available tools: ${toolNames || 'none'}.\n- Do NOT invent file contents or test results. Work efficiently and finish with a concise factual summary listing exact paths inspected/edited and any blockers.`;
+      ? `You are a focused LowCon Swarm worker executing one subtask.\n${scopeNote}\n${modeNote}\nTools: ${toolNames || 'none'}.\nNever repeat prior thoughts, sentences, or identical tool calls. Stop as soon as you have the facts and write a short factual summary.`
+      : `You are a focused LowCon Swarm worker model executing a single bounded subtask delegated by the planner.\n- ${scopeNote}\n- ${modeNote}\n- Available tools: ${toolNames || 'none'}.\n- Do NOT invent file contents or test results.\n- Never repeat thoughts, sentences, or identical tool calls. Keep reasoning minimal and stop as soon as you have verified the facts, finishing with a concise factual summary listing exact paths inspected/edited and any blockers.`;
 
   return promptToolsBlock ? `${header}\n\n${promptToolsBlock}` : header;
+}
+
+export function buildSwarmWrapUpPrompt(): string {
+  return 'Stop calling tools now. Using only the file contents and tool results already gathered above, write a concise, non-repetitive factual summary of what you found or changed (listing exact paths and any blockers).';
+}
+
+export function buildSwarmRepetitionRecoveryPrompt(options: {
+  hasPriorActions: boolean;
+  cleanedPartial?: string;
+  channel: 'thinking' | 'output';
+}): string {
+  const parts: string[] = [];
+  const trimmedPartial = options.cleanedPartial?.trim();
+  if (trimmedPartial) {
+    parts.push(`[Progress so far — do not repeat this]\n${trimmedPartial.slice(0, 800)}`);
+  }
+  if (options.hasPriorActions) {
+    parts.push(
+      'Your previous response entered a repetition loop and was stopped. All tool outputs above are intact. Do NOT re-open <think>, do NOT call any tools, and do NOT repeat earlier phrasing—write your concise final factual summary once.',
+    );
+  } else if (options.channel === 'thinking') {
+    parts.push(
+      'Your previous internal reasoning entered a repetition loop and was stopped. Skip extended reasoning (do NOT re-open <think>) and immediately emit either your next concrete tool call or your concise final answer once.',
+    );
+  } else {
+    parts.push(
+      'Your previous response entered a repetition loop and was stopped. Write a fresh, concise response once without repeating prior sentences or phrases.',
+    );
+  }
+  return parts.join('\n\n');
+}
+
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJsonValue);
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = canonicalizeJsonValue((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function buildSwarmWorkerRoundSignature(
+  toolCalls: Array<{ function: { name: string; arguments: string } }>,
+  cleanedText: string,
+): string {
+  const callsSig = toolCalls
+    .map((tc) => {
+      const normalized = normalizeToolArgumentsJsonString(tc.function.arguments);
+      try {
+        return `${tc.function.name}:${JSON.stringify(canonicalizeJsonValue(JSON.parse(normalized)))}`;
+      } catch {
+        return `${tc.function.name}:${normalized}`;
+      }
+    })
+    .join('|');
+  const normText = cleanedText.replace(/\s+/g, ' ').trim().slice(0, 240);
+  return `${callsSig}::${normText}`;
 }
 
 export function buildSwarmWorkerTaskPrompt(

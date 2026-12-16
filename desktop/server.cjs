@@ -1013,6 +1013,19 @@ async function handleChatProxy(req, res) {
       ? body.stop.filter((s) => typeof s === 'string' && s.length > 0).slice(0, 8)
       : undefined;
 
+    const frequencyPenalty =
+      typeof body.frequency_penalty === 'number' && Number.isFinite(body.frequency_penalty)
+        ? Math.min(2, Math.max(-2, body.frequency_penalty))
+        : undefined;
+    const presencePenalty =
+      typeof body.presence_penalty === 'number' && Number.isFinite(body.presence_penalty)
+        ? Math.min(2, Math.max(-2, body.presence_penalty))
+        : undefined;
+    const repeatPenalty =
+      typeof body.repeat_penalty === 'number' && Number.isFinite(body.repeat_penalty)
+        ? Math.min(2, Math.max(0.5, body.repeat_penalty))
+        : undefined;
+
     let activeOverrides = {};
     const dispatchUpstream = (requestModel, overrides = {}, attemptSignal = controller.signal) => {
       activeOverrides = overrides;
@@ -1021,6 +1034,7 @@ async function handleChatProxy(req, res) {
       const effStop = !overrides.omitStop && stop && stop.length > 0 ? stop : undefined;
       const effReasoningEffort = !overrides.omitReasoningEffort ? reasoningEffort : undefined;
       const effToolChoice = !overrides.omitToolChoice ? toolChoice : undefined;
+      const includePenalties = !overrides.omitRepetitionPenalties;
       return fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1035,6 +1049,15 @@ async function handleChatProxy(req, res) {
             typeof body.top_p === 'number' && Number.isFinite(body.top_p)
               ? Math.min(1, Math.max(0.01, body.top_p))
               : 0.9,
+          ...(includePenalties && frequencyPenalty !== undefined
+            ? { frequency_penalty: frequencyPenalty }
+            : {}),
+          ...(includePenalties && presencePenalty !== undefined
+            ? { presence_penalty: presencePenalty }
+            : {}),
+          ...(includePenalties && repeatPenalty !== undefined
+            ? { repeat_penalty: repeatPenalty }
+            : {}),
           max_tokens:
             typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
               ? Math.min(131072, Math.max(16, Math.floor(body.max_tokens)))
@@ -1103,10 +1126,15 @@ async function handleChatProxy(req, res) {
         ) {
           const lowerErr = text.toLowerCase();
           const hasOptionalExt = Boolean(
-            reasoningEffort || (stop && stop.length > 0) || toolChoice !== undefined,
+            reasoningEffort ||
+              (stop && stop.length > 0) ||
+              toolChoice !== undefined ||
+              frequencyPenalty !== undefined ||
+              presencePenalty !== undefined ||
+              repeatPenalty !== undefined,
           );
           const mentionsOptionalParam =
-            /reasoning[_ -]?effort|tool_choice|\bstop\b|extra_forbidden|unrecognized|unknown field|invalid value|unexpected keyword/i.test(
+            /reasoning[_ -]?effort|tool_choice|\bstop\b|repeat[_ -]?penalty|frequency[_ -]?penalty|presence[_ -]?penalty|extra_forbidden|unrecognized|unknown field|invalid value|unexpected keyword/i.test(
               lowerErr,
             );
           if (hasOptionalExt && (mentionsOptionalParam || candidate.status === 422)) {
@@ -1116,6 +1144,10 @@ async function handleChatProxy(req, res) {
                 omitReasoningEffort: true,
                 omitStop: true,
                 omitToolChoice: /tool_choice/i.test(lowerErr) || candidate.status === 422,
+                omitRepetitionPenalties:
+                  /repeat[_ -]?penalty|frequency[_ -]?penalty|presence[_ -]?penalty|extra_forbidden|unrecognized|unknown field|unexpected keyword/i.test(
+                    lowerErr,
+                  ) || candidate.status === 422,
               },
               attemptSignal,
             );

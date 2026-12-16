@@ -64,9 +64,15 @@ export function buildThinkingHandoffInstruction(
 
 const READ_ONLY_TOOL_NAMES = new Set([
   'list_files',
+  'find_files',
   'file_outline',
   'read_file_lines',
+  'read_files_batch',
   'search_in_files',
+  'git_status',
+  'git_diff',
+  'git_log',
+  'list_workspace_files',
   'read_attached_chunk',
   'search_attached_file',
   'search_memory',
@@ -162,6 +168,35 @@ export function buildReadToolSignature(toolName: string, rawArguments: string): 
       startLine: typeof parsed.start_line === 'number' ? parsed.start_line : 1,
       endLine: typeof parsed.end_line === 'number' ? parsed.end_line : null,
     })}`;
+  }
+  if (toolName === 'find_files') {
+    return `${toolName}:${JSON.stringify({
+      pattern: typeof parsed.pattern === 'string' ? parsed.pattern.trim() : '',
+      subdir: typeof parsed.subdir === 'string' ? parsed.subdir.trim() : '',
+      maxResults: typeof parsed.max_results === 'number' ? parsed.max_results : null,
+    })}`;
+  }
+  if (toolName === 'read_files_batch') {
+    const rawPaths = Array.isArray(parsed.paths)
+      ? parsed.paths.filter((p): p is string => typeof p === 'string').map((p) => p.trim())
+      : Array.isArray(parsed.files)
+        ? parsed.files
+            .map((entry) =>
+              entry && typeof entry === 'object'
+                ? JSON.stringify(entry)
+                : typeof entry === 'string'
+                  ? entry.trim()
+                  : '',
+            )
+            .filter(Boolean)
+        : [];
+    return `${toolName}:${JSON.stringify({ paths: rawPaths })}`;
+  }
+  if (toolName === 'git_status' || toolName === 'git_diff' || toolName === 'git_log') {
+    return `${toolName}:${JSON.stringify(parsed)}`;
+  }
+  if (toolName === 'list_workspace_files') {
+    return `${toolName}:{}`;
   }
   return `${toolName}:${JSON.stringify({
     query: typeof parsed.query === 'string' ? parsed.query.trim() : '',

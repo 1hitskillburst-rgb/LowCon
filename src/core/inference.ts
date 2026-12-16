@@ -107,6 +107,9 @@ export interface GenerationParams {
   contextLength?: number;
   temperature: number;
   topP: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  repeatPenalty?: number;
   stopSequences: string[];
   lmStudioEndpoint?: string;
   selectedLmModel?: string;
@@ -2971,6 +2974,15 @@ export class InferenceController {
         messages: toUpstreamOpenAiMessages(params.structuredMessages),
         temperature: params.temperature,
         top_p: params.topP,
+        ...(typeof params.frequencyPenalty === 'number' && Number.isFinite(params.frequencyPenalty)
+          ? { frequency_penalty: params.frequencyPenalty }
+          : {}),
+        ...(typeof params.presencePenalty === 'number' && Number.isFinite(params.presencePenalty)
+          ? { presence_penalty: params.presencePenalty }
+          : {}),
+        ...(typeof params.repeatPenalty === 'number' && Number.isFinite(params.repeatPenalty)
+          ? { repeat_penalty: params.repeatPenalty }
+          : {}),
         max_tokens: params.maxTokens,
         stop: params.stopSequences,
         ...(targetContextLength ? { target_context_length: targetContextLength } : {}),
