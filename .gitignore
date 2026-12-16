@@ -15,6 +15,9 @@ rebuild-exe.ps1
 # Temporary browser verification artifacts
 .playwright-cli/
 
+# AI Studio pasted/submitted images (never publish to repo)
+public/assets/aistudio/
+
 # Private LowCon model training, datasets, weights, and scripts (closed source)
 datasets/
 models/
