@@ -1147,9 +1147,10 @@ test('ChatView renders microphone voice dictation button next to Send and Profil
 
   const micIdx = chatHtml.indexOf('data-testid="voice-dictation-button"');
   const permissionsIdx = chatHtml.indexOf('data-testid="local-permissions-trigger"');
-  const sendIdx = chatHtml.lastIndexOf('>Send<');
+  const sendIdx = chatHtml.indexOf('data-testid="composer-send-button"');
   assert.ok(micIdx > permissionsIdx);
   assert.ok(micIdx < sendIdx);
+  assert.ok(chatHtml.includes('aria-label="Send message"'));
 
   const profileHtml = renderToStaticMarkup(
     React.createElement(ProfileView, {

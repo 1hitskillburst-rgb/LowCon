@@ -12,6 +12,7 @@ import { VoiceDictationSettingsSection } from '../src/components/views/VoiceDict
 import {
   cleanVoiceTranscript,
   composeLiveVoiceText,
+  computeVoiceSampleAmplitude,
   createLiveVoiceSession,
   downsampleMonoPcm,
   encodeWavFromChunks,
@@ -23,10 +24,12 @@ import {
   mergeFloat32Chunks,
   mergeVoiceTranscript,
   normalizePcmForSpeech,
+  pushVoiceTimelineSample,
   resolveEffectiveVoiceStrategy,
   transcribeOfflineWav,
   UNSUPPORTED_VOICE_DICTATION_MESSAGE,
   VOICE_TARGET_SAMPLE_RATE,
+  VOICE_TIMELINE_BAR_COUNT,
   VOICE_WAVEFORM_BAR_COUNT,
   type BrowserSpeechRecognitionInstance,
 } from '../src/core/voiceDictation.ts';
@@ -845,4 +848,25 @@ test('/api/voice/status blocks cross-site requests and VoiceDictationSettingsSec
   assert.match(emptyHtml, /Lightweight Setup Guide/);
   assert.match(emptyHtml, /0 MB bundled/);
 });
+
+test('computeVoiceSampleAmplitude and pushVoiceTimelineSample maintain fixed scrolling timeline', () => {
+  assert.equal(computeVoiceSampleAmplitude([]), 0);
+  assert.equal(computeVoiceSampleAmplitude([0, 0.01, 0.02, 0]), 0);
+
+  const speechAmp = computeVoiceSampleAmplitude([0.2, 0.8, 0.5, 0.4]);
+  assert.ok(speechAmp > 0.6 && speechAmp <= 1);
+
+  let timeline = new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0);
+  timeline = pushVoiceTimelineSample(timeline, 0.42);
+  timeline = pushVoiceTimelineSample(timeline, 0.88);
+  assert.equal(timeline.length, VOICE_TIMELINE_BAR_COUNT);
+  assert.equal(timeline[timeline.length - 2], 0.42);
+  assert.equal(timeline[timeline.length - 1], 0.88);
+  assert.equal(timeline[0], 0);
+
+  // Handles shorter history cleanly by zero-padding on the left
+  const padded = pushVoiceTimelineSample([0.3], 0.7, 5);
+  assert.deepEqual(padded, [0, 0, 0, 0.3, 0.7]);
+});
+
 

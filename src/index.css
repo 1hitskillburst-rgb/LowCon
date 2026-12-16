@@ -246,6 +246,23 @@
   animation: lowcon-flyout-left 170ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes lowcon-voice-expand-left {
+  0% {
+    opacity: 0.25;
+    clip-path: inset(0 0 0 calc(100% - 76px) round 9999px);
+    transform: translateX(6px);
+  }
+  100% {
+    opacity: 1;
+    clip-path: inset(0 0 0 0% round 9999px);
+    transform: translateX(0);
+  }
+}
+
+.lowcon-voice-expand-left {
+  animation: lowcon-voice-expand-left 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 @keyframes lowcon-start-rise {
   from {
     opacity: 0;
@@ -265,6 +282,7 @@
   .lowcon-overlay-panel,
   .lowcon-flyout-right,
   .lowcon-flyout-left,
+  .lowcon-voice-expand-left,
   .lowcon-start-rise {
     animation: none;
   }

@@ -2,6 +2,7 @@ import type { VoiceDictationMode, VoiceDictationSettings } from './types';
 
 export const VOICE_TARGET_SAMPLE_RATE = 16000;
 export const VOICE_WAVEFORM_BAR_COUNT = 16;
+export const VOICE_TIMELINE_BAR_COUNT = 72;
 
 export const UNSUPPORTED_VOICE_DICTATION_MESSAGE =
   'Voice dictation requires microphone access (navigator.mediaDevices.getUserMedia) and Web Audio API or browser SpeechRecognition support.';
@@ -663,6 +664,44 @@ export function getAudioLevelBars(
   }
 
   return bars;
+}
+
+/**
+ * Collapses instantaneous frequency/time level bars into a single normalized
+ * `[0, 1]` amplitude sample suitable for a scrolling timeline waveform.
+ */
+export function computeVoiceSampleAmplitude(levels: readonly number[] | null | undefined): number {
+  if (!levels || levels.length === 0) return 0;
+  let peak = 0;
+  let sum = 0;
+  for (let i = 0; i < levels.length; i += 1) {
+    const v = Math.max(0, Math.min(1, Number.isFinite(levels[i]) ? levels[i] : 0));
+    if (v > peak) peak = v;
+    sum += v;
+  }
+  const avg = sum / levels.length;
+  const combined = peak * 0.65 + avg * 0.35;
+  return combined <= 0.04 ? 0 : Math.min(1, combined);
+}
+
+/**
+ * Appends a new normalized amplitude sample onto the right edge of a fixed-length
+ * scrolling voice waveform history buffer.
+ */
+export function pushVoiceTimelineSample(
+  history: readonly number[],
+  sample: number,
+  barCount = VOICE_TIMELINE_BAR_COUNT,
+): number[] {
+  const safeCount = Math.max(1, Math.floor(barCount));
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(sample) ? sample : 0));
+  const normalizedHistory =
+    history.length === safeCount
+      ? history
+      : history.length > safeCount
+        ? history.slice(history.length - safeCount)
+        : [...new Array<number>(safeCount - history.length).fill(0), ...history];
+  return [...normalizedHistory.slice(1), clamped];
 }
 
 /**

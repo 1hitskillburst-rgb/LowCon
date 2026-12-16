@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUp,
   BookmarkPlus,
   Brain,
   Check,
@@ -73,14 +74,17 @@ import { getMessageTotalTokens } from '../../core/tokenUsage';
 import { getTpsColorVar } from '../../core/theme';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import {
+  computeVoiceSampleAmplitude,
   createLiveVoiceSession,
   fetchVoiceEngineStatus,
   formatVoiceDictationError,
   getSpeechRecognitionConstructor,
   isLocalAudioCaptureSupported,
   isVoiceDictationSupported,
+  pushVoiceTimelineSample,
   resolveEffectiveVoiceStrategy,
   UNSUPPORTED_VOICE_DICTATION_MESSAGE,
+  VOICE_TIMELINE_BAR_COUNT,
   VOICE_WAVEFORM_BAR_COUNT,
   type LiveVoiceSession,
   type VoiceEngineStatus,
@@ -803,8 +807,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [isVoiceTranscribing, setIsVoiceTranscribing] = useState(false);
   const [voiceWaveformBars, setVoiceWaveformBars] = useState<number[]>(() =>
-    new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0),
+    new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0),
   );
+  const voiceTimelineLastPushRef = useRef<number>(0);
+  const voiceTimelinePeakRef = useRef<number>(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isVoiceSupported, setIsVoiceSupported] = useState(true);
   const [voiceEngineStatus, setVoiceEngineStatus] = useState<VoiceEngineStatus | null>(null);
@@ -936,15 +942,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     setIsVoiceListening(false);
     setIsVoiceTranscribing(false);
-    setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
+    voiceTimelineLastPushRef.current = 0;
+    voiceTimelinePeakRef.current = 0;
+    setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
   };
 
   const stopAndTranscribeVoiceDictation = async () => {
     const session = voiceSessionRef.current;
     voiceSessionRef.current = null;
     setIsVoiceListening(false);
-    setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
-    if (!session) return;
+    voiceTimelineLastPushRef.current = 0;
+    voiceTimelinePeakRef.current = 0;
+    if (!session) {
+      setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
+      return;
+    }
 
     try {
       const result = await session.stop();
@@ -961,6 +973,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
     } finally {
       setIsVoiceTranscribing(false);
+      setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
     }
   };
 
@@ -1042,7 +1055,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     try {
       const baseText = composerTextRef.current;
       voiceBaseTextRef.current = baseText;
-      setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
+      voiceTimelineLastPushRef.current = 0;
+      voiceTimelinePeakRef.current = 0;
+      setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
       const language =
         voiceDictationSettings?.language?.trim() ||
         (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US');
@@ -1057,7 +1072,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
           scrollComposerToEnd();
         },
         onLevels: (bars) => {
-          setVoiceWaveformBars(bars);
+          const sample = computeVoiceSampleAmplitude(bars);
+          if (sample > voiceTimelinePeakRef.current) {
+            voiceTimelinePeakRef.current = sample;
+          }
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (voiceTimelineLastPushRef.current === 0 || now - voiceTimelineLastPushRef.current >= 55) {
+            const nextSample = voiceTimelinePeakRef.current;
+            voiceTimelineLastPushRef.current = now;
+            voiceTimelinePeakRef.current = 0;
+            setVoiceWaveformBars((prev) =>
+              pushVoiceTimelineSample(prev, nextSample, VOICE_TIMELINE_BAR_COUNT),
+            );
+          }
         },
         onStateChange: (state) => {
           if (state === 'listening') {
@@ -1069,14 +1096,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
           } else {
             setIsVoiceListening(false);
             setIsVoiceTranscribing(false);
-            setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
+            voiceTimelineLastPushRef.current = 0;
+            voiceTimelinePeakRef.current = 0;
+            setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
           }
         },
         onError: (msg) => {
           voiceSessionRef.current = null;
           setIsVoiceListening(false);
           setIsVoiceTranscribing(false);
-          setVoiceWaveformBars(new Array<number>(VOICE_WAVEFORM_BAR_COUNT).fill(0));
+          voiceTimelineLastPushRef.current = 0;
+          voiceTimelinePeakRef.current = 0;
+          setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
           if (msg) {
             setVoiceError(msg);
           }
@@ -2504,8 +2535,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className="w-full resize-none border-0 bg-transparent text-[length:calc(14.5px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none"
           />
 
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative mt-2 flex min-h-[36px] flex-wrap items-center justify-between gap-2">
+            <div
+              className={`flex flex-wrap items-center gap-1.5 transition-opacity duration-150 ${
+                isVoiceListening || isVoiceTranscribing
+                  ? 'pointer-events-none opacity-0'
+                  : 'opacity-100'
+              }`}
+              aria-hidden={isVoiceListening || isVoiceTranscribing ? true : undefined}
+            >
               <input
                 ref={fileInputRef}
                 data-testid="chat-file-upload-input"
@@ -2793,7 +2831,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div
+              className={`flex items-center gap-2 transition-opacity duration-150 ${
+                isVoiceListening || isVoiceTranscribing
+                  ? 'pointer-events-none opacity-0'
+                  : 'opacity-100'
+              }`}
+              aria-hidden={isVoiceListening || isVoiceTranscribing ? true : undefined}
+            >
               <div ref={permissionMenuRef} className="relative">
                 <button
                   type="button"
@@ -2874,123 +2919,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 )}
               </div>
 
-              {isVoiceListening ? (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  data-testid="voice-dictation-waveform-strip"
-                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[10px] border border-[var(--lc-accent)]/45 bg-[var(--lc-panel)] px-1.5 text-[var(--lc-surf-ink)]"
-                >
-                  <button
-                    type="button"
-                    data-testid="voice-dictation-cancel"
-                    onClick={() => void cancelVoiceDictation(true)}
-                    aria-label="Cancel voice recording"
-                    title="Cancel dictation and restore previous text"
-                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                  <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lc-accent)] animate-pulse"
-                  />
-                  <div
-                    data-testid="voice-waveform"
-                    aria-label="Live microphone waveform"
-                    className="flex h-5 items-center gap-[2px] px-0.5"
-                  >
-                    {voiceWaveformBars.map((level, idx) => {
-                      const clamped = Math.max(0, Math.min(1, level));
-                      const isQuiet = clamped <= 0.05;
-                      const heightPx = isQuiet ? 3 : Math.round(3 + clamped * 15);
-                      return (
-                        <span
-                          key={idx}
-                          data-testid="voice-waveform-bar"
-                          style={{ height: `${heightPx}px` }}
-                          className={`w-[2px] rounded-full transition-[height,background-color] duration-75 ${
-                            isQuiet
-                              ? 'bg-[var(--lc-surf-mute)]/45'
-                              : clamped >= 0.45
-                                ? 'bg-[var(--lc-accent)]'
-                                : 'bg-[var(--lc-surf-ink)]/85'
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="voice-dictation-button"
-                    onClick={() => void handleToggleVoiceDictation()}
-                    aria-pressed={true}
-                    aria-label="Finish voice dictation"
-                    title="Finish dictation"
-                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] transition-opacity hover:opacity-90"
-                  >
-                    <Check className="h-3 w-3" strokeWidth={2.6} />
-                  </button>
-                </div>
-              ) : isVoiceTranscribing ? (
-                <button
-                  type="button"
-                  data-testid="voice-dictation-button"
-                  disabled
-                  aria-busy={true}
-                  aria-label="Transcribing voice"
-                  title="Finalizing transcription..."
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-[9px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-accent)]"
-                >
-                  <svg
-                    viewBox="0 0 16 16"
-                    data-testid="voice-transcribing-spinner"
-                    aria-hidden="true"
-                    className="h-4 w-4 animate-spin"
-                    fill="none"
-                  >
-                    <circle
-                      cx="8"
-                      cy="8"
-                      r="5.75"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeDasharray="24 12"
-                    />
-                  </svg>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="voice-dictation-button"
-                  onClick={() => void handleToggleVoiceDictation()}
-                  aria-pressed={false}
-                  aria-label="Start live voice dictation"
-                  title={
-                    isVoiceSupported
-                      ? `Live voice dictation (${effectiveVoiceStrategy.engineLabel}${
-                          voiceEngineStatus?.hasWhisper && voiceEngineStatus.selectedModelLabel
-                            ? ` · ${voiceEngineStatus.selectedModelLabel}`
-                            : ''
-                        })`
-                      : 'Microphone access unavailable in this browser'
-                  }
-                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-[9px] border px-2.5 text-[12.5px] font-medium transition-colors ${
-                    isVoiceSupported
-                      ? 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]'
-                      : 'border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-mute)] opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  {isVoiceSupported ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid={isVoiceListening || isVoiceTranscribing ? undefined : 'voice-dictation-button'}
+                tabIndex={isVoiceListening || isVoiceTranscribing ? -1 : undefined}
+                onClick={() => void handleToggleVoiceDictation()}
+                aria-pressed={false}
+                aria-label="Start live voice dictation"
+                title={
+                  isVoiceSupported
+                    ? `Live voice dictation (${effectiveVoiceStrategy.engineLabel}${
+                        voiceEngineStatus?.hasWhisper && voiceEngineStatus.selectedModelLabel
+                          ? ` · ${voiceEngineStatus.selectedModelLabel}`
+                          : ''
+                      })`
+                    : 'Microphone access unavailable in this browser'
+                }
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)]/60 ${
+                  isVoiceSupported
+                    ? 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]'
+                    : 'text-[var(--lc-surf-mute)] opacity-60 hover:opacity-100'
+                }`}
+              >
+                {isVoiceSupported ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+              </button>
 
               {isGenerating ? (
                 <>
                   <button
                     type="button"
                     data-testid="queue-message-button"
+                    tabIndex={isVoiceListening || isVoiceTranscribing ? -1 : undefined}
                     onClick={handleTriggerSend}
                     disabled={
                       hasQueuedRequestAnywhere ||
@@ -3003,35 +2962,162 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         ? '1 request is already queued'
                         : 'Queue this message to run right after the current response'
                     }
-                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] font-semibold text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 text-[12.5px] font-semibold text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <Clock className="h-3.5 w-3.5" />
                     <span>{hasQueuedRequestAnywhere ? 'Queued (1/1)' : 'Queue'}</span>
                   </button>
                   <button
                     type="button"
+                    data-testid={isVoiceListening || isVoiceTranscribing ? undefined : 'composer-stop-button'}
+                    tabIndex={isVoiceListening || isVoiceTranscribing ? -1 : undefined}
                     onClick={onStopGeneration}
-                    className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--lc-danger)] px-3.5 py-1.5 text-[13px] font-semibold text-[var(--lc-danger-contrast)] hover:opacity-90"
+                    aria-label="Stop generating"
+                    title="Stop generating"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--lc-danger)] text-[var(--lc-danger-contrast)] transition-opacity hover:opacity-90"
                   >
                     <Square className="h-3 w-3 fill-current" />
-                    <span>Stop</span>
                   </button>
                 </>
               ) : (
                 <button
                   type="button"
+                  data-testid={isVoiceListening || isVoiceTranscribing ? undefined : 'composer-send-button'}
+                  tabIndex={isVoiceListening || isVoiceTranscribing ? -1 : undefined}
                   onClick={handleTriggerSend}
+                  aria-label="Send message"
+                  title="Send message"
                   disabled={
                     !composerText.trim() &&
                     resolvedAttachedFiles.length === 0 &&
                     attachedImages.length === 0
                   }
-                  className="rounded-[10px] bg-[var(--lc-accent)] px-4 py-1.5 text-[13px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] transition-all hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:bg-[var(--lc-surf-hover)] disabled:text-[var(--lc-surf-mute)] disabled:opacity-70"
                 >
-                  Send
+                  <ArrowUp className="h-4 w-4" strokeWidth={2.25} aria-hidden="true" />
                 </button>
               )}
             </div>
+
+            {(isVoiceListening || isVoiceTranscribing) && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="voice-dictation-waveform-strip"
+                className="lowcon-voice-expand-left absolute inset-0 z-10 flex items-center gap-3 bg-[var(--lc-surface)]"
+              >
+                <button
+                  type="button"
+                  data-testid="voice-dictation-cancel"
+                  onClick={() => void cancelVoiceDictation(true)}
+                  aria-label="Cancel voice recording"
+                  title="Cancel dictation and restore previous text"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--lc-surf-line)]/85 bg-[var(--lc-surf-hover)]/45 text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)]/60"
+                >
+                  <X className="h-4 w-4" strokeWidth={2} />
+                </button>
+
+                <div
+                  data-testid="voice-waveform"
+                  aria-label={isVoiceTranscribing ? 'Transcribing audio' : 'Live microphone waveform'}
+                  className={`flex h-8 min-w-0 flex-1 items-center justify-between gap-[2px] overflow-hidden px-1 [mask-image:linear-gradient(to_right,transparent,black_20px,black_calc(100%-16px),transparent)] ${
+                    isVoiceTranscribing ? 'opacity-55 animate-pulse' : ''
+                  }`}
+                >
+                  {voiceWaveformBars.map((level, idx) => {
+                    const clamped = Math.max(0, Math.min(1, level));
+                    const isQuiet = clamped <= 0.04;
+                    const heightPx = isQuiet ? 2 : Math.round(4 + clamped * 20);
+                    return (
+                      <span
+                        key={idx}
+                        data-testid="voice-waveform-bar"
+                        style={{ height: `${heightPx}px` }}
+                        className={`w-[2px] shrink-0 rounded-full transition-[height,background-color] duration-75 ${
+                          isQuiet
+                            ? 'bg-[var(--lc-surf-mute)]/45'
+                            : clamped >= 0.55
+                              ? 'bg-[var(--lc-surf-ink)]/90'
+                              : 'bg-[var(--lc-surf-ink2)]/75'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="voice-dictation-button"
+                    disabled={isVoiceTranscribing}
+                    aria-pressed={isVoiceListening}
+                    aria-busy={isVoiceTranscribing || undefined}
+                    onClick={() => void handleToggleVoiceDictation()}
+                    aria-label={
+                      isVoiceTranscribing ? 'Transcribing voice' : 'Finish voice dictation'
+                    }
+                    title={
+                      isVoiceTranscribing
+                        ? 'Finalizing transcription...'
+                        : 'Stop recording and keep text'
+                    }
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--lc-surf-line)]/85 bg-[var(--lc-surf-hover)]/70 text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)]/60 disabled:cursor-wait disabled:opacity-80"
+                  >
+                    {isVoiceTranscribing ? (
+                      <svg
+                        viewBox="0 0 16 16"
+                        data-testid="voice-transcribing-spinner"
+                        aria-hidden="true"
+                        className="h-4 w-4 animate-spin text-[var(--lc-surf-ink)]"
+                        fill="none"
+                      >
+                        <circle
+                          cx="8"
+                          cy="8"
+                          r="5.75"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeDasharray="24 12"
+                        />
+                      </svg>
+                    ) : (
+                      <Square className="h-3 w-3 fill-current" />
+                    )}
+                  </button>
+
+                  {isGenerating ? (
+                    <button
+                      type="button"
+                      data-testid="composer-stop-button"
+                      onClick={onStopGeneration}
+                      aria-label="Stop generating"
+                      title="Stop generating"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--lc-danger)] text-[var(--lc-danger-contrast)] transition-opacity hover:opacity-90"
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="composer-voice-send-button"
+                      onClick={handleTriggerSend}
+                      aria-label="Send dictated message"
+                      title="Send message"
+                      disabled={
+                        isVoiceTranscribing ||
+                        (!composerText.trim() &&
+                          resolvedAttachedFiles.length === 0 &&
+                          attachedImages.length === 0)
+                      }
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] transition-all hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:bg-[var(--lc-surf-hover)] disabled:text-[var(--lc-surf-mute)] disabled:opacity-70"
+                    >
+                      <ArrowUp className="h-4 w-4" strokeWidth={2.25} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
