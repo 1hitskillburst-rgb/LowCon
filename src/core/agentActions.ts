@@ -237,6 +237,7 @@ export function buildActionsSummaryLabel(
   let readCount = 0;
   let listSearchCount = 0;
   let commandCount = 0;
+  let webappCount = 0;
   let editWriteCount = 0;
   let memoryCalcMcpCount = 0;
   let failedCount = 0;
@@ -245,6 +246,7 @@ export function buildActionsSummaryLabel(
     if (e.kind === 'read') readCount += 1;
     else if (e.kind === 'list' || e.kind === 'search') listSearchCount += 1;
     else if (e.kind === 'command') commandCount += 1;
+    else if (e.kind === 'webapp') webappCount += 1;
     else if (e.kind === 'edit' || e.kind === 'write') editWriteCount += 1;
     else if (e.kind === 'memory' || e.kind === 'calc' || e.kind === 'mcp') memoryCalcMcpCount += 1;
     else if (e.kind === 'error' || e.kind === 'denied') failedCount += 1;
@@ -271,6 +273,9 @@ export function buildActionsSummaryLabel(
           ? 'edited a file'
           : 'edited files',
     );
+  }
+  if (webappCount > 0) {
+    parts.push(isStreaming ? 'launching preview' : 'launched live preview');
   }
   if (memoryCalcMcpCount > 0 && parts.length === 0) {
     parts.push(memoryCalcMcpCount === 1 ? 'ran 1 tool' : `ran ${memoryCalcMcpCount} tools`);

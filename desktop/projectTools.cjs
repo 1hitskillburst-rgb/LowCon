@@ -1,5 +1,7 @@
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -3613,6 +3615,865 @@ function revertProjectChanges({ rootDir, steps = 1, filePath = '', approved }) {
   };
 }
 
+const MAX_ACTIVE_WEBAPPS = 6;
+const DEFAULT_WEBAPP_STARTUP_TIMEOUT_MS = 18_000;
+const MAX_WEBAPP_STARTUP_TIMEOUT_MS = 35_000;
+const MAX_WEBAPP_LOG_LINES = 140;
+const activeWebApps = new Map();
+let webAppSeq = 0;
+
+const STATIC_MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.cjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+};
+
+function appendWebAppLog(instance, rawText, prefix = '') {
+  if (!rawText) return;
+  const lines = String(rawText).replace(/\r\n/g, '\n').split('\n');
+  for (const line of lines) {
+    const clean = line.trimEnd();
+    if (!clean) continue;
+    instance.logs.push(prefix ? `${prefix}${clean}` : clean);
+    if (instance.logs.length > MAX_WEBAPP_LOG_LINES) {
+      instance.logs.shift();
+    }
+  }
+}
+
+function normalizeWebAppEntryPath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return '/';
+  let clean = rawPath.trim().replace(/\\/g, '/');
+  if (/^https?:\/\//i.test(clean)) {
+    try {
+      const parsed = new URL(clean);
+      clean = `${parsed.pathname || '/'}${parsed.search || ''}${parsed.hash || ''}`;
+    } catch {
+      clean = '/';
+    }
+  }
+  clean = clean.replace(/^\/+/, '/');
+  if (!clean.startsWith('/')) clean = `/${clean}`;
+  if (clean.startsWith('//')) clean = `/${clean.replace(/^\/+/, '')}`;
+  return clean || '/';
+}
+
+function inferWebAppTitle({ title, entryPath, rootDir, command }) {
+  if (typeof title === 'string' && title.trim()) {
+    return title.trim().slice(0, 48);
+  }
+  if (entryPath && entryPath !== '/') {
+    const cleanBase = entryPath.split(/[?#]/)[0].split('/').filter(Boolean).pop();
+    if (cleanBase && cleanBase.toLowerCase() !== 'index.html') {
+      return cleanBase.replace(/\.[^.]+$/, '').slice(0, 36) || cleanBase.slice(0, 36);
+    }
+  }
+  if (typeof rootDir === 'string' && rootDir.trim()) {
+    const dirName = path.basename(rootDir.trim().replace(/[\\/]+$/, ''));
+    if (dirName) return dirName.slice(0, 36);
+  }
+  if (typeof command === 'string' && command.trim()) {
+    const first = command.trim().split(/\s+/).slice(0, 2).join(' ');
+    if (first) return first.slice(0, 36);
+  }
+  return 'Web App';
+}
+
+function sanitizeWebAppSandboxRelPath(rawName) {
+  const clean = String(rawName || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((s) => s && s !== '.' && s !== '..')
+    .map((s) => s.replace(/[\0<>:"|?*]/g, '_').trim())
+    .filter(Boolean);
+  return clean.length > 0 ? clean.join('/') : null;
+}
+
+function allocateFreeLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.on('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const addr = probe.address();
+      const port = addr && typeof addr === 'object' ? addr.port : 0;
+      probe.close(() => {
+        if (port > 0) resolve(port);
+        else reject(new Error('Failed to allocate a free localhost port.'));
+      });
+    });
+  });
+}
+
+function checkTcpConnect(host, port, timeoutMs = 280) {
+  return new Promise((resolve) => {
+    const sock = net.createConnection({ host, port });
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      try {
+        sock.destroy();
+      } catch {
+        // ignore
+      }
+      resolve(ok);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => finish(true));
+    sock.once('timeout', () => finish(false));
+    sock.once('error', () => finish(false));
+  });
+}
+
+async function probeLoopbackPort(port) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  if (await checkTcpConnect('127.0.0.1', port)) {
+    return { host: '127.0.0.1', port };
+  }
+  if (await checkTcpConnect('::1', port)) {
+    return { host: 'localhost', port };
+  }
+  return null;
+}
+
+function extractCandidatePortsFromOutput(text) {
+  const ports = [];
+  if (!text) return ports;
+  const urlRe = /https?:\/\/(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::\]|::1):(\d{2,5})/gi;
+  let match;
+  while ((match = urlRe.exec(text)) !== null) {
+    const p = Number(match[1]);
+    if (Number.isInteger(p) && p >= 1 && p <= 65535 && !ports.includes(p)) {
+      ports.push(p);
+    }
+  }
+  const portLineRe =
+    /(?:listening|running|serving|started|bound|ready|server)[^\r\n]{0,60}?(?:port\s*[:=]?\s*|:)(\d{2,5})\b/gi;
+  while ((match = portLineRe.exec(text)) !== null) {
+    const p = Number(match[1]);
+    if (Number.isInteger(p) && p >= 1024 && p <= 65535 && !ports.includes(p)) {
+      ports.push(p);
+    }
+  }
+  return ports;
+}
+
+function killChildProcessTree(child) {
+  if (!child) return;
+  const pid = child.pid;
+  if (process.platform === 'win32') {
+    if (typeof pid === 'number' && pid > 0) {
+      try {
+        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        killer.unref();
+      } catch {
+        // fallback below
+      }
+    }
+    try {
+      child.kill();
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  try {
+    if (typeof pid === 'number' && pid > 0) {
+      process.kill(-pid, 'SIGTERM');
+      setTimeout(() => {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          // already exited
+        }
+      }, 650).unref();
+    } else {
+      child.kill('SIGTERM');
+    }
+  } catch {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function killChildProcessTreeAndWait(child, timeoutMs = 1500) {
+  if (!child) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      } catch {
+        // ignore
+      }
+      try {
+        child.unref();
+      } catch {
+        // ignore
+      }
+      resolve();
+    };
+
+    if (child.exitCode !== null || child.killed) {
+      finish();
+      return;
+    }
+
+    child.once('close', finish);
+    timer = setTimeout(finish, timeoutMs);
+    timer.unref();
+
+    const pid = child.pid;
+    if (process.platform === 'win32') {
+      if (typeof pid === 'number' && pid > 0) {
+        try {
+          const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+          });
+          killer.once('close', () => {
+            // Give Windows handle cleanup a tiny tick before resolving if close already pending
+            setTimeout(finish, 30).unref();
+          });
+          killer.unref();
+        } catch {
+          try {
+            child.kill();
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    killChildProcessTree(child);
+  });
+}
+
+function killChildProcessTreeSync(child) {
+  if (!child) return;
+  const pid = child.pid;
+  if (typeof pid !== 'number' || pid <= 0) return;
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } catch {
+      // ignore
+    }
+    try {
+      child.kill();
+    } catch {
+      // ignore
+    }
+  } else {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function serializeWebAppInstance(instance) {
+  return {
+    id: instance.id,
+    title: instance.title,
+    command: instance.command,
+    rootDir: instance.rootDir,
+    port: instance.port,
+    host: instance.host,
+    entryPath: instance.entryPath,
+    baseUrl: instance.baseUrl,
+    url: instance.url,
+    status: instance.status,
+    startedAt: instance.startedAt,
+    exitCode: instance.exitCode,
+    error: instance.error,
+    logs: instance.logs.slice(-80),
+  };
+}
+
+async function stopWebAppInstance(instance) {
+  if (!instance) return { ok: false, error: 'Web app instance not found.' };
+  instance.manualStop = true;
+  if (instance.status === 'running' || instance.status === 'starting') {
+    instance.status = 'stopped';
+  }
+  if (instance.staticServer) {
+    await new Promise((resolve) => {
+      try {
+        if (typeof instance.staticServer.closeAllConnections === 'function') {
+          instance.staticServer.closeAllConnections();
+        }
+        instance.staticServer.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    instance.staticServer = null;
+  }
+  if (instance.child) {
+    const childToStop = instance.child;
+    instance.child = null;
+    await killChildProcessTreeAndWait(childToStop);
+  }
+  if (instance.tempDir) {
+    try {
+      fs.rmSync(instance.tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup error
+    }
+    instance.tempDir = null;
+  }
+  activeWebApps.delete(instance.id);
+  return { ok: true, id: instance.id, stopped: true };
+}
+
+async function stopWebAppPreview({ id }) {
+  if (typeof id !== 'string' || !id.trim()) {
+    return { ok: false, error: 'Web app id is required.' };
+  }
+  const instance = activeWebApps.get(id.trim());
+  if (!instance) {
+    return { ok: true, id: id.trim(), stopped: false, alreadyStopped: true };
+  }
+  return stopWebAppInstance(instance);
+}
+
+async function stopAllWebAppPreviews() {
+  const instances = [...activeWebApps.values()];
+  await Promise.all(instances.map((inst) => stopWebAppInstance(inst)));
+  return { ok: true, stoppedCount: instances.length };
+}
+
+function getWebAppPreviewStatus({ id }) {
+  if (typeof id !== 'string' || !id.trim()) {
+    return { ok: false, error: 'Web app id is required.' };
+  }
+  const instance = activeWebApps.get(id.trim());
+  if (!instance) {
+    return { ok: false, error: 'Web app preview session not found.' };
+  }
+  return { ok: true, app: serializeWebAppInstance(instance) };
+}
+
+function listWebAppPreviews() {
+  return {
+    ok: true,
+    apps: [...activeWebApps.values()].map(serializeWebAppInstance),
+  };
+}
+
+function cleanupWebAppsOnProcessExit() {
+  for (const instance of activeWebApps.values()) {
+    if (instance.staticServer) {
+      try {
+        instance.staticServer.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (instance.child) {
+      killChildProcessTreeSync(instance.child);
+    }
+    if (instance.tempDir) {
+      try {
+        fs.rmSync(instance.tempDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+  activeWebApps.clear();
+}
+
+process.once('exit', cleanupWebAppsOnProcessExit);
+
+function createStaticWebAppServer(realCwd, instance) {
+  const server = http.createServer((req, res) => {
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      let relPath = decodeURIComponent(reqUrl.pathname || '/');
+      if (relPath === '/' || !relPath) {
+        relPath = '/index.html';
+      }
+      const normalizedRel = relPath.replace(/^\/+/, '');
+      let targetPath = path.resolve(realCwd, normalizedRel);
+      if (!isInsideRoot(realCwd, targetPath)) {
+        res.statusCode = 403;
+        res.end('Forbidden');
+        appendWebAppLog(instance, `${req.method || 'GET'} ${reqUrl.pathname} 403`);
+        return;
+      }
+
+      if (fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()) {
+        const dirIndex = path.join(targetPath, 'index.html');
+        if (fs.existsSync(dirIndex) && isInsideRoot(realCwd, dirIndex)) {
+          targetPath = dirIndex;
+        }
+      }
+
+      if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+        res.statusCode = 404;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end('Not Found');
+        appendWebAppLog(instance, `${req.method || 'GET'} ${reqUrl.pathname} 404`);
+        return;
+      }
+
+      const ext = path.extname(targetPath).toLowerCase();
+      res.statusCode = 200;
+      res.setHeader('Content-Type', STATIC_MIME_TYPES[ext] || 'application/octet-stream');
+      res.setHeader('Cache-Control', 'no-store');
+      fs.createReadStream(targetPath).pipe(res);
+      appendWebAppLog(instance, `${req.method || 'GET'} ${reqUrl.pathname} 200`);
+    } catch (err) {
+      res.statusCode = 500;
+      res.end('Internal Server Error');
+      appendWebAppLog(instance, `Static server error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+  return server;
+}
+
+async function startWebAppPreview({
+  command = '',
+  rootDir = '',
+  sessionFiles = [],
+  port,
+  entryPath = '/',
+  title = '',
+  approved,
+  startupTimeoutMs = DEFAULT_WEBAPP_STARTUP_TIMEOUT_MS,
+}) {
+  if (approved !== true) {
+    return {
+      ok: false,
+      error: 'Explicit user Allow approval is required before launching a localhost web app preview.',
+    };
+  }
+
+  const trimmedCmd = typeof command === 'string' ? command.trim() : '';
+  if (trimmedCmd && (trimmedCmd.length > 500 || trimmedCmd.includes('\0') || /[\r\n]/.test(trimmedCmd))) {
+    return { ok: false, error: 'Invalid server command string for preview_webapp.' };
+  }
+
+  const requestedPort =
+    port !== undefined && port !== null && Number.isFinite(Number(port))
+      ? Math.floor(Number(port))
+      : null;
+  if (requestedPort !== null && (requestedPort < 1024 || requestedPort > 65535)) {
+    return { ok: false, error: 'Requested port must be between 1024 and 65535.' };
+  }
+
+  let cwd;
+  let tempDir = null;
+  let scopeLabel;
+
+  if (typeof rootDir === 'string' && rootDir.trim()) {
+    const rootCheck = validateProjectRoot(rootDir);
+    if (!rootCheck.ok) return rootCheck;
+    cwd = rootCheck.root;
+    scopeLabel = rootCheck.root;
+  } else {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-webapp-'));
+    cwd = tempDir;
+    scopeLabel = 'ephemeral-session-sandbox';
+    if (Array.isArray(sessionFiles)) {
+      for (const item of sessionFiles.slice(0, 48)) {
+        if (!item || typeof item.filename !== 'string' || typeof item.content !== 'string') continue;
+        const safeRel = sanitizeWebAppSandboxRelPath(item.filename);
+        if (!safeRel) continue;
+        if (Buffer.byteLength(item.content, 'utf8') > MAX_WRITE_BYTES) continue;
+        const targetFile = path.resolve(tempDir, safeRel);
+        if (!isInsideRoot(tempDir, targetFile)) continue;
+        try {
+          fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+          fs.writeFileSync(targetFile, item.content, 'utf8');
+        } catch {
+          // ignore individual file errors
+        }
+      }
+    }
+  }
+
+  const cleanupTempIfNeeded = () => {
+    if (tempDir) {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+      tempDir = null;
+    }
+  };
+
+  let normalizedEntryPath = normalizeWebAppEntryPath(entryPath);
+
+  // Stop any existing server for the exact same project root + command (or requestedPort) so restarts are clean
+  const existingToStop = [...activeWebApps.values()].filter(
+    (inst) =>
+      (inst.rootDir === cwd && inst.command === (trimmedCmd || 'static-server')) ||
+      (requestedPort !== null && inst.port === requestedPort),
+  );
+  if (existingToStop.length > 0) {
+    await Promise.all(existingToStop.map((inst) => stopWebAppInstance(inst)));
+  }
+
+  // Enforce bounded active webapps to prevent resource exhaustion
+  while (activeWebApps.size >= MAX_ACTIVE_WEBAPPS) {
+    const oldest = activeWebApps.values().next().value;
+    if (!oldest) break;
+    await stopWebAppInstance(oldest);
+  }
+
+  const appId = `webapp_${++webAppSeq}`;
+  const displayTitle = inferWebAppTitle({
+    title,
+    entryPath: normalizedEntryPath,
+    rootDir: typeof rootDir === 'string' && rootDir.trim() ? rootDir : '',
+    command: trimmedCmd,
+  });
+
+  // Mode A: Built-in static localhost server when no command is provided
+  if (!trimmedCmd) {
+    try {
+      const filesInCwd = fs.readdirSync(cwd);
+      const relEntry = normalizedEntryPath.replace(/^\/+/, '').split(/[?#]/)[0];
+      const absEntry = relEntry ? path.resolve(cwd, relEntry) : cwd;
+
+      if (relEntry && isInsideRoot(cwd, absEntry) && fs.existsSync(absEntry)) {
+        const entryStat = fs.statSync(absEntry);
+        if (entryStat.isDirectory()) {
+          const dirFiles = fs.readdirSync(absEntry);
+          const dirHtml = dirFiles.includes('index.html')
+            ? 'index.html'
+            : dirFiles.find((name) => /\.(html?|htm)$/i.test(name));
+          if (dirHtml) {
+            normalizedEntryPath = `/${relEntry.replace(/\/+$/, '')}/${dirHtml}`;
+          }
+        } else if (entryStat.isFile() && !/\.(html?|htm|svg)$/i.test(absEntry)) {
+          // If a model passed a backend script path like "/clicker-app/server.js" without `command`,
+          // prefer a sibling index.html / HTML entry in that folder instead of rendering raw JS/PY text.
+          const parentDir = path.dirname(absEntry);
+          const siblingFiles = fs.readdirSync(parentDir);
+          const siblingHtml = siblingFiles.includes('index.html')
+            ? 'index.html'
+            : siblingFiles.find((name) => /\.(html?|htm)$/i.test(name));
+          if (siblingHtml) {
+            const relParent = normalizeSlashes(path.relative(cwd, parentDir)).replace(/\/+$/, '');
+            normalizedEntryPath = relParent ? `/${relParent}/${siblingHtml}` : `/${siblingHtml}`;
+          }
+        }
+      }
+
+      const hasIndexHtml = fs.existsSync(path.join(cwd, 'index.html'));
+      if (normalizedEntryPath === '/' && !hasIndexHtml) {
+        const firstHtml = filesInCwd.find((name) => /\.(html?|htm)$/i.test(name));
+        if (firstHtml) {
+          normalizedEntryPath = `/${firstHtml}`;
+        } else if (filesInCwd.length === 0) {
+          cleanupTempIfNeeded();
+          return {
+            ok: false,
+            error: 'No files or server command found to preview.',
+          };
+        }
+      }
+    } catch (err) {
+      cleanupTempIfNeeded();
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const instance = {
+      id: appId,
+      title: displayTitle,
+      command: 'static-server',
+      rootDir: cwd,
+      tempDir,
+      port: 0,
+      host: '127.0.0.1',
+      entryPath: normalizedEntryPath,
+      baseUrl: '',
+      url: '',
+      child: null,
+      staticServer: null,
+      status: 'starting',
+      startedAt: Date.now(),
+      exitCode: null,
+      error: null,
+      manualStop: false,
+      logs: [`Serving static files from ${scopeLabel}`],
+    };
+
+    const staticServer = createStaticWebAppServer(cwd, instance);
+    instance.staticServer = staticServer;
+
+    try {
+      await new Promise((resolve, reject) => {
+        staticServer.once('error', reject);
+        staticServer.listen(0, '127.0.0.1', () => {
+          staticServer.removeListener('error', reject);
+          resolve();
+        });
+      });
+    } catch (err) {
+      cleanupTempIfNeeded();
+      return {
+        ok: false,
+        error: `Failed to start static preview server: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    const addr = staticServer.address();
+    const boundPort = addr && typeof addr === 'object' ? addr.port : 0;
+    instance.port = boundPort;
+    instance.baseUrl = `http://127.0.0.1:${boundPort}`;
+    instance.url = `${instance.baseUrl}${normalizedEntryPath}`;
+    instance.status = 'running';
+    appendWebAppLog(instance, `Listening at ${instance.url}`);
+    activeWebApps.set(instance.id, instance);
+
+    return {
+      ok: true,
+      app: serializeWebAppInstance(instance),
+    };
+  }
+
+  // Mode B: Launch agent-specified backend/dev server command
+  let assignedPort;
+  try {
+    assignedPort = requestedPort ?? (await allocateFreeLoopbackPort());
+  } catch (err) {
+    cleanupTempIfNeeded();
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const instance = {
+    id: appId,
+    title: displayTitle,
+    command: trimmedCmd,
+    rootDir: cwd,
+    tempDir,
+    port: assignedPort,
+    host: '127.0.0.1',
+    entryPath: normalizedEntryPath,
+    baseUrl: '',
+    url: '',
+    child: null,
+    staticServer: null,
+    status: 'starting',
+    startedAt: Date.now(),
+    exitCode: null,
+    error: null,
+    manualStop: false,
+    logs: [`$ ${trimmedCmd}`],
+  };
+
+  const useDetachedGroup = process.platform !== 'win32';
+  const child = spawn(trimmedCmd, {
+    cwd,
+    shell: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: useDetachedGroup,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PORT: String(assignedPort),
+      HOST: '127.0.0.1',
+      BROWSER: 'none',
+      CI: 'true',
+      NO_COLOR: '1',
+      FORCE_COLOR: '0',
+      PYTHONUNBUFFERED: '1',
+      PYTHONDONTWRITEBYTECODE: '1',
+    },
+  });
+  instance.child = child;
+
+  const detectedPorts = [];
+  const rawStartupTimeout = Math.max(
+    3000,
+    Math.min(
+      MAX_WEBAPP_STARTUP_TIMEOUT_MS,
+      Math.floor(Number(startupTimeoutMs) || DEFAULT_WEBAPP_STARTUP_TIMEOUT_MS),
+    ),
+  );
+
+  let exited = false;
+  let exitCode = null;
+  let spawnError = null;
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
+
+  const recordPortsFromChunk = (chunk) => {
+    const text = chunk.toString('utf8');
+    for (const p of extractCandidatePortsFromOutput(text)) {
+      if (!detectedPorts.includes(p)) {
+        detectedPorts.push(p);
+      }
+    }
+    return text;
+  };
+
+  child.stdout?.on('data', (chunk) => {
+    if (stdoutBytes < MAX_CHECK_CAPTURE_BYTES) {
+      const slice = chunk.subarray(0, MAX_CHECK_CAPTURE_BYTES - stdoutBytes);
+      stdoutChunks.push(slice);
+      stdoutBytes += slice.length;
+    }
+    const text = recordPortsFromChunk(chunk);
+    appendWebAppLog(instance, text);
+  });
+
+  child.stderr?.on('data', (chunk) => {
+    if (stderrBytes < MAX_CHECK_CAPTURE_BYTES) {
+      const slice = chunk.subarray(0, MAX_CHECK_CAPTURE_BYTES - stderrBytes);
+      stderrChunks.push(slice);
+      stderrBytes += slice.length;
+    }
+    const text = recordPortsFromChunk(chunk);
+    appendWebAppLog(instance, text);
+  });
+
+  child.on('error', (err) => {
+    spawnError = err.message;
+    appendWebAppLog(instance, `Process error: ${err.message}`);
+  });
+
+  child.on('close', (code) => {
+    exited = true;
+    exitCode = typeof code === 'number' ? code : 1;
+    instance.exitCode = exitCode;
+    if (!instance.manualStop && instance.status === 'running') {
+      instance.status = exitCode === 0 ? 'stopped' : 'error';
+      if (exitCode !== 0 && !instance.error) {
+        instance.error = `Server exited unexpectedly with code ${exitCode}.`;
+      }
+      appendWebAppLog(instance, `Server exited (code ${exitCode}).`);
+    }
+  });
+
+  const startedDeadline = Date.now() + rawStartupTimeout;
+  let readyEndpoint = null;
+
+  while (Date.now() < startedDeadline) {
+    if (exited) {
+      // Allow a brief moment for final buffered stdio chunks
+      await new Promise((r) => setTimeout(r, 80));
+      break;
+    }
+
+    const candidates = [...detectedPorts];
+    if (requestedPort !== null && !candidates.includes(requestedPort)) {
+      candidates.push(requestedPort);
+    }
+    if (!candidates.includes(assignedPort)) {
+      candidates.push(assignedPort);
+    }
+
+    for (const candidatePort of candidates) {
+      const hit = await probeLoopbackPort(candidatePort);
+      if (hit) {
+        readyEndpoint = hit;
+        break;
+      }
+    }
+    if (readyEndpoint) break;
+
+    await new Promise((r) => setTimeout(r, 160));
+  }
+
+  if (!readyEndpoint) {
+    await killChildProcessTreeAndWait(child);
+    instance.child = null;
+    cleanupTempIfNeeded();
+    const stdoutText = Buffer.concat(stdoutChunks).toString('utf8').trim();
+    const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim();
+    const reason = exited
+      ? `Server process exited before listening on a localhost port (exit code ${exitCode ?? 1}).`
+      : spawnError
+        ? `Failed to launch server process: ${spawnError}`
+        : `Timed out after ${Math.round(rawStartupTimeout / 1000)}s waiting for server to listen on localhost.`;
+    return {
+      ok: false,
+      error: reason,
+      exitCode,
+      stdout: truncateCheckOutput(stdoutText, 1800).text,
+      stderr: truncateCheckOutput(stderrText, 1800).text,
+    };
+  }
+
+  instance.port = readyEndpoint.port;
+  instance.host = readyEndpoint.host;
+  instance.baseUrl = `http://${readyEndpoint.host}:${readyEndpoint.port}`;
+  instance.url = `${instance.baseUrl}${normalizedEntryPath}`;
+  instance.status = 'running';
+  activeWebApps.set(instance.id, instance);
+
+  return {
+    ok: true,
+    app: serializeWebAppInstance(instance),
+  };
+}
+
 module.exports = {
   IGNORED_DIR_NAMES,
   MAX_READ_LINES,
@@ -3646,4 +4507,9 @@ module.exports = {
   getProjectGitLog,
   inspectProjectMedia,
   revertProjectChanges,
+  startWebAppPreview,
+  stopWebAppPreview,
+  stopAllWebAppPreviews,
+  getWebAppPreviewStatus,
+  listWebAppPreviews,
 };

@@ -194,6 +194,7 @@ export type AgentActionKind =
   | 'edit'
   | 'write'
   | 'command'
+  | 'webapp'
   | 'memory'
   | 'calc'
   | 'mcp'
@@ -215,7 +216,27 @@ export interface AgentActionEntry {
   cwd?: string;
   output?: string;
   exitCode?: number | null;
+  webappId?: string;
+  webappUrl?: string;
   status?: 'running' | 'ok' | 'failed' | 'denied';
+}
+
+export interface LiveWebAppSession {
+  id: string;
+  title: string;
+  command: string;
+  rootDir: string;
+  port: number;
+  host?: string;
+  entryPath: string;
+  baseUrl: string;
+  url: string;
+  status: 'starting' | 'running' | 'stopped' | 'error';
+  startedAt: number;
+  exitCode?: number | null;
+  error?: string | null;
+  logs: string[];
+  sessionId?: string;
 }
 
 export interface MessageFileChange {
@@ -445,6 +466,7 @@ export interface PendingToolApproval {
     | 'copy_project_file'
     | 'revert_project_changes'
     | 'run_check'
+    | 'preview_webapp'
     | 'mcp_tool';
   summary: string;
   targetLabel: string;

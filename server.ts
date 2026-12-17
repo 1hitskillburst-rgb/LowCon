@@ -55,6 +55,9 @@ const workspaceSync = require('./desktop/workspaceSync.cjs') as {
 const systemMetrics = require('./desktop/systemMetrics.cjs') as {
   collectSystemMetrics: () => Promise<unknown>;
 };
+const projectTools = require('./desktop/projectTools.cjs') as {
+  stopAllWebAppPreviews: () => Promise<unknown>;
+};
 const voiceTranscribe = require('./desktop/voiceTranscribe.cjs') as {
   MAX_VOICE_WAV_BYTES: number;
   isValidWavBuffer: (buf: Buffer) => boolean;
@@ -413,7 +416,13 @@ async function startServer() {
     if (shuttingDown) return;
     shuttingDown = true;
     const timeout = new Promise((resolve) => setTimeout(resolve, 2000));
-    Promise.race([unloadAllLocalModels().catch(() => {}), timeout]).finally(() => {
+    Promise.race([
+      Promise.all([
+        unloadAllLocalModels().catch(() => {}),
+        projectTools.stopAllWebAppPreviews().catch(() => {}),
+      ]),
+      timeout,
+    ]).finally(() => {
       server.close(() => process.exit(0));
       setTimeout(() => process.exit(0), 500).unref();
     });

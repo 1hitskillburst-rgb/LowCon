@@ -389,7 +389,7 @@ export function selectSwarmWorkerTools(
 ): ToolDefinition[] {
   return plannerTools.filter((tool) => {
     const name = tool.function.name;
-    if (name === SWARM_TOOL_NAME || name === 'update_plan') {
+    if (name === SWARM_TOOL_NAME || name === 'update_plan' || name === 'preview_webapp') {
       return false;
     }
     if (mode === 'read_only') {

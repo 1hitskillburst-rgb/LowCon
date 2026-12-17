@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   FolderSearch,
+  Globe,
   Loader2,
   Plug,
   Search,
@@ -34,6 +35,7 @@ interface AgentActionEntriesListProps {
   entries: AgentActionEntry[];
   onOpenProjectFile?: (path: string) => void;
   onOpenFileDiff?: (path: string) => void;
+  onOpenWebApp?: (webappId: string) => void;
   className?: string;
 }
 
@@ -42,6 +44,7 @@ export const AgentActionEntriesList: React.FC<AgentActionEntriesListProps> = ({
   entries,
   onOpenProjectFile,
   onOpenFileDiff,
+  onOpenWebApp,
   className,
 }) => {
   const [expandedCommandIds, setExpandedCommandIds] = useState<Record<string, boolean>>({});
@@ -150,7 +153,8 @@ export const AgentActionEntriesList: React.FC<AgentActionEntriesListProps> = ({
         const isEditableDiffClickable =
           (entry.kind === 'edit' || entry.kind === 'write') && entry.path && onOpenFileDiff;
         const isPreviewClickable = entry.kind === 'read' && entry.path && onOpenProjectFile;
-        const isInteractive = Boolean(isEditableDiffClickable || isPreviewClickable);
+        const isWebAppClickable = entry.kind === 'webapp' && entry.webappId && onOpenWebApp;
+        const isInteractive = Boolean(isEditableDiffClickable || isPreviewClickable || isWebAppClickable);
 
         const rowContent = (
           <>
@@ -158,6 +162,8 @@ export const AgentActionEntriesList: React.FC<AgentActionEntriesListProps> = ({
               <FolderSearch className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)]" />
             ) : entry.kind === 'search' ? (
               <Search className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)]" />
+            ) : entry.kind === 'webapp' ? (
+              <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />
             ) : entry.kind === 'mcp' ? (
               <Plug className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)]" />
             ) : null}
@@ -209,6 +215,8 @@ export const AgentActionEntriesList: React.FC<AgentActionEntriesListProps> = ({
                   onOpenFileDiff?.(entry.path);
                 } else if (isPreviewClickable && entry.path) {
                   onOpenProjectFile?.(entry.path);
+                } else if (isWebAppClickable && entry.webappId) {
+                  onOpenWebApp?.(entry.webappId);
                 }
               }}
               className="flex w-full items-center gap-1.5 rounded-[5px] px-1.5 py-0.5 text-left text-[12.5px] transition-colors hover:bg-[var(--lc-hover)]/70"
@@ -238,6 +246,7 @@ interface AgentActionsDropdownProps {
   isStreaming: boolean;
   onOpenProjectFile?: (path: string) => void;
   onOpenFileDiff?: (path: string) => void;
+  onOpenWebApp?: (webappId: string) => void;
 }
 
 export const AgentActionsDropdown: React.FC<AgentActionsDropdownProps> = ({
@@ -247,6 +256,7 @@ export const AgentActionsDropdown: React.FC<AgentActionsDropdownProps> = ({
   isStreaming,
   onOpenProjectFile,
   onOpenFileDiff,
+  onOpenWebApp,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
 
@@ -292,6 +302,7 @@ export const AgentActionsDropdown: React.FC<AgentActionsDropdownProps> = ({
             entries={entries}
             onOpenProjectFile={onOpenProjectFile}
             onOpenFileDiff={onOpenFileDiff}
+            onOpenWebApp={onOpenWebApp}
           />
         </div>
       )}

@@ -52,6 +52,14 @@ function getLocalGgufRunnerModule() {
   return localGgufRunnerModule;
 }
 
+let projectToolsModule = null;
+function getProjectToolsModule() {
+  if (!projectToolsModule) {
+    projectToolsModule = require('./projectTools.cjs');
+  }
+  return projectToolsModule;
+}
+
 let mainWindow = null;
 let embeddedServer = null;
 let isUnloadingOnQuit = false;
@@ -489,9 +497,11 @@ app.on('before-quit', (event) => {
   }
   const serverMod = desktopServerModule;
   const ggufRunner = getLocalGgufRunnerModule();
+  const projectToolsMod = getProjectToolsModule();
   const hasActiveGguf = Boolean(ggufRunner.getRuntimeStatus().pid);
   const hasLocalUsage = Boolean(serverMod && serverMod.hasTrackedLocalUsage());
-  if (!hasActiveGguf && !hasLocalUsage) {
+  const hasActiveWebApps = Boolean(projectToolsMod.listWebAppPreviews().apps?.length);
+  if (!hasActiveGguf && !hasLocalUsage && !hasActiveWebApps) {
     quitUnloadDone = true;
     closeEmbeddedServer();
     return;
@@ -501,7 +511,10 @@ app.on('before-quit', (event) => {
   isUnloadingOnQuit = true;
 
   const timeout = new Promise((resolve) => setTimeout(resolve, 4500));
-  const stopTasks = [ggufRunner.stopRunner().catch(() => {})];
+  const stopTasks = [
+    ggufRunner.stopRunner().catch(() => {}),
+    projectToolsMod.stopAllWebAppPreviews().catch(() => {}),
+  ];
   if (hasLocalUsage && serverMod) {
     stopTasks.push(serverMod.unloadAllLocalModels().catch(() => {}));
   }
@@ -514,6 +527,7 @@ app.on('before-quit', (event) => {
 
 app.on('will-quit', () => {
   void getLocalGgufRunnerModule().stopRunner().catch(() => {});
+  void getProjectToolsModule().stopAllWebAppPreviews().catch(() => {});
   closeEmbeddedServer();
 });
 

@@ -130,6 +130,7 @@ import {
   FILE_PREVIEW_MIN_WIDTH,
   LEFT_SIDEBAR_MIN,
   loadSidebarLayoutState,
+  RIGHT_SIDEBAR_MAX,
   RIGHT_SIDEBAR_MIN,
   saveSidebarLayoutState,
   type SidebarLayoutState,
@@ -273,6 +274,7 @@ import {
   inspectProjectMediaApi,
   LIST_FILES_TOOL_NAME,
   listProjectFilesApi,
+  listWebAppPreviewsApi,
   MOVE_PROJECT_FILE_TOOL_NAME,
   moveProjectFileApi,
   outlineProjectFileApi,
@@ -289,12 +291,14 @@ import {
   parseInspectMediaArgs,
   parseListFilesArgs,
   parseMoveProjectFileArgs,
+  parsePreviewWebAppArgs,
   parseReadFileLinesArgs,
   parseReadFilesBatchArgs,
   parseRevertProjectChangesArgs,
   parseRunCheckArgs,
   parseSearchInFilesArgs,
   parseWriteProjectFileArgs,
+  PREVIEW_WEBAPP_TOOL_NAME,
   previewProjectDiffApi,
   READ_FILE_LINES_TOOL_NAME,
   READ_FILES_BATCH_TOOL_NAME,
@@ -311,6 +315,8 @@ import {
   selectOptInLocalAndMcpTools,
   shouldAutoApproveToolAction,
   shouldNudgeIncompletePlan,
+  startWebAppPreviewApi,
+  stopWebAppPreviewApi,
   UPDATE_PLAN_TOOL_NAME,
   WRITE_PROJECT_FILE_TOOL_NAME,
   writeProjectFileApi,
@@ -352,6 +358,7 @@ import {
   type DiagnosticEntry,
   type EffortLevel,
   type GeneratedFileArtifact,
+  type LiveWebAppSession,
   type MemoryNote,
   type MessageFileChange,
   type ModelProfile,
@@ -422,6 +429,7 @@ export function buildEffectiveCoreInstruction(
     activeToolNames.has(UPDATE_PLAN_TOOL_NAME),
     Boolean(agentProfile?.useCompactToolSchemas) || (hasScopedFolder && activeTools.length >= 10),
     activeToolNames.has(SWARM_TOOL_NAME),
+    activeToolNames.has(PREVIEW_WEBAPP_TOOL_NAME),
   );
   if (localPolicy) parts.push(localPolicy);
   if (extraPromptToolsBlock) {
@@ -920,6 +928,10 @@ export const App: React.FC = () => {
     messageId: string;
     runId?: string;
   } | null>(null);
+  const [liveWebApps, setLiveWebApps] = useState<LiveWebAppSession[]>([]);
+  const [activeWebAppId, setActiveWebAppId] = useState<string | null>(null);
+  const liveWebAppsRef = useRef<LiveWebAppSession[]>([]);
+  liveWebAppsRef.current = liveWebApps;
   const [agentTreeRefreshSeq, setAgentTreeRefreshSeq] = useState(0);
   const [lastTurnInspection, setLastTurnInspection] = useState<PromptInspection | null>(null);
   const [workerStatus, setWorkerStatus] = useState<WorkerStatus>({ state: 'unloaded' });
@@ -1032,6 +1044,155 @@ export const App: React.FC = () => {
     }
   }, [currentTab]);
 
+  const openWebAppInSidebar = useCallback(
+    (app: LiveWebAppSession, autoOpen = true) => {
+      setLiveWebApps((prev) => {
+        const filtered = prev.filter(
+          (item) =>
+            item.id !== app.id &&
+            !(
+              item.rootDir === app.rootDir &&
+              item.command === app.command &&
+              item.status !== 'running'
+            ),
+        );
+        return [...filtered, app];
+      });
+      if (autoOpen) {
+        setActiveWebAppId(app.id);
+        setPreviewFile(null);
+        setActiveSwarmInspector(null);
+        setRightSidebarTab('webapp');
+        if (isCompactViewport) {
+          setMobileDrawer('right');
+        } else {
+          setSidebarLayout((prev) => ({
+            ...prev,
+            rightOpen: true,
+            rightWidth: prev.rightWidth < 460 ? Math.min(540, RIGHT_SIDEBAR_MAX) : prev.rightWidth,
+          }));
+        }
+      } else {
+        setActiveWebAppId((curr) => curr ?? app.id);
+      }
+    },
+    [isCompactViewport],
+  );
+  const openWebAppInSidebarRef = useRef(openWebAppInSidebar);
+  openWebAppInSidebarRef.current = openWebAppInSidebar;
+
+  const handleCloseWebApp = useCallback(
+    (id: string) => {
+      void stopWebAppPreviewApi(id).catch(() => {});
+      setLiveWebApps((prev) => {
+        const next = prev.filter((item) => item.id !== id);
+        if (activeWebAppId === id) {
+          const fallback = next[next.length - 1]?.id ?? null;
+          setActiveWebAppId(fallback);
+        }
+        if (next.length === 0) {
+          setRightSidebarTab((curr) =>
+            curr === 'webapp' ? (currentTab === 'agent' ? 'explorer' : 'context') : curr,
+          );
+        }
+        return next;
+      });
+    },
+    [activeWebAppId, currentTab],
+  );
+
+  const handleRestartWebApp = useCallback(
+    async (app: LiveWebAppSession) => {
+      const res = await startWebAppPreviewApi({
+        command: app.command === 'static-server' ? '' : app.command,
+        rootDir: app.rootDir && !app.rootDir.includes('lowcon-webapp-') ? app.rootDir : '',
+        entryPath: app.entryPath,
+        title: app.title,
+        approved: true,
+      });
+      if (res.ok && res.app) {
+        const restarted = res.app;
+        setLiveWebApps((prev) => {
+          const withoutOld = prev.filter((item) => item.id !== app.id && item.id !== restarted.id);
+          return [...withoutOld, restarted];
+        });
+        setActiveWebAppId(restarted.id);
+        setRightSidebarTab('webapp');
+      } else {
+        setBannerError(res.error || 'Could not restart web app server.');
+      }
+    },
+    [],
+  );
+
+  const handleOpenHtmlFileInLocalhost = useCallback(
+    async (file: GeneratedFileArtifact) => {
+      const ws = workspaceRef.current;
+      const rootDir =
+        previewFile?.explorerPath && ws.settings.projectTools?.rootDir?.trim()
+          ? ws.settings.projectTools.rootDir.trim()
+          : '';
+      const entryPath = previewFile?.explorerPath
+        ? `/${previewFile.explorerPath.replace(/^\/+/, '')}`
+        : `/${file.filename.replace(/^\/+/, '')}`;
+      const res = await startWebAppPreviewApi({
+        rootDir,
+        sessionFiles: rootDir ? [] : [{ filename: file.filename, content: file.content }],
+        entryPath,
+        title: file.title || file.filename,
+        approved: true,
+      });
+      if (res.ok && res.app) {
+        openWebAppInSidebar(res.app, true);
+      } else {
+        setBannerError(res.error || 'Could not start localhost preview server.');
+      }
+    },
+    [openWebAppInSidebar, previewFile],
+  );
+
+  const hasRunningWebApp = liveWebApps.some(
+    (app) => app.status === 'running' || app.status === 'starting',
+  );
+
+  useEffect(() => {
+    if (!hasRunningWebApp) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await listWebAppPreviewsApi();
+        if (cancelled || !res.ok || !Array.isArray(res.apps)) return;
+        const byId = new Map(res.apps.map((item) => [item.id, item]));
+        setLiveWebApps((prev) =>
+          prev.map((item) => {
+            const live = byId.get(item.id);
+            if (!live) {
+              return item.status === 'running' || item.status === 'starting'
+                ? { ...item, status: 'stopped' }
+                : item;
+            }
+            return {
+              ...item,
+              status: live.status,
+              exitCode: live.exitCode,
+              error: live.error,
+              logs: live.logs,
+            };
+          }),
+        );
+      } catch {
+        // Ignore transient status polling error
+      }
+    };
+    const timer = setInterval(() => {
+      void poll();
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hasRunningWebApp]);
+
   useEffect(() => {
     let unloadedForExit = false;
     const handleExitUnload = () => {
@@ -1061,6 +1222,18 @@ export const App: React.FC = () => {
           beacon: true,
           backendType: settings.activeBackendType,
         });
+      }
+      if (liveWebAppsRef.current.length > 0 && typeof fetch === 'function') {
+        try {
+          void fetch('/api/project/webapp/stop-all', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+            keepalive: true,
+          }).catch(() => {});
+        } catch {
+          // Ignore keepalive unload errors
+        }
       }
     };
 
@@ -2370,6 +2543,7 @@ function isStaleAutoGeneratedGgufName(
               profile: agentProfile,
               modelContextLimit: effectiveLimit,
               includeSwarm: canEnableSwarmTool(currentWs.settings, currentModel),
+              userMessage: rawInput,
             })
           : { definitions: [], mcpLookup: new Map() };
       const selectedTools = [...baseSelectedTools, ...optInLocal.definitions];
@@ -2381,7 +2555,10 @@ function isStaleAutoGeneratedGgufName(
         if (
           shouldAutoApproveToolAction(workspaceRef.current.settings.localPermissionMode, {
             kind: approval.kind,
-            command: approval.kind === 'run_check' ? approval.targetLabel : undefined,
+            command:
+              approval.kind === 'run_check' || approval.kind === 'preview_webapp'
+                ? approval.targetLabel
+                : undefined,
             mcpRequireApproval: true,
           })
         ) {
@@ -8636,6 +8813,250 @@ function isStaleAutoGeneratedGgufName(
               agentProfile.maxToolResultChars,
             ),
           });
+        } else if (tc.function.name === PREVIEW_WEBAPP_TOOL_NAME) {
+          const projectCfg = workspaceRef.current.settings.projectTools;
+          const previewAllowed =
+            sessionKind === 'agent' ||
+            Boolean(projectCfg?.runCheckEnabled) ||
+            Boolean(projectCfg?.enabled && projectCfg?.rootDir?.trim());
+          const parsedPreview = parsePreviewWebAppArgs(tc.function.arguments);
+          let toolJson = '';
+          let toolFailed = false;
+          if (!previewAllowed) {
+            toolFailed = true;
+            toolJson = JSON.stringify({
+              status: 'error',
+              error: 'Localhost Web App Preview is disabled in Settings.',
+            });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: 'preview_webapp: disabled in Settings',
+              status: 'failed',
+            });
+            toolActivityLabels.push('Failed preview_webapp: disabled in Settings');
+          } else if (!parsedPreview.ok) {
+            toolFailed = true;
+            toolJson = JSON.stringify({ status: 'error', error: parsedPreview.error });
+            pushActionEntry({
+              id: `act_${tc.id}`,
+              kind: 'error',
+              verb: 'Failed',
+              label: `preview_webapp: ${parsedPreview.error}`,
+              status: 'failed',
+            });
+            toolActivityLabels.push(`Failed preview_webapp: ${parsedPreview.error}`);
+          } else {
+            const targetRoot =
+              projectCfg?.rootDir?.trim() &&
+              (sessionKind === 'agent' || projectCfg.enabled)
+                ? projectCfg.rootDir.trim()
+                : '';
+            const sessionFiles = targetRoot
+              ? []
+              : [
+                  ...sessionAttachedFiles.map((f) => ({ filename: f.name, content: f.content })),
+                  ...getSessionGeneratedFiles().map((g) => ({
+                    filename: g.filename,
+                    content: g.content,
+                  })),
+                ];
+            const actionLabel = parsedPreview.command || 'Static localhost server';
+            updateAssistantMessage((m) => ({
+              ...m,
+              toolActivity: [
+                ...toolActivityLabels,
+                `Waiting for approval: ${safeTruncateChars(actionLabel, 44)}`,
+              ],
+              actionEntries: [
+                ...actionEntries,
+                {
+                  id: 'live_pending_action',
+                  kind: 'webapp',
+                  verb: 'Awaiting approval',
+                  label: actionLabel,
+                  command: parsedPreview.command || undefined,
+                  status: 'running',
+                },
+              ],
+            }));
+            const decision = await requestToolApproval({
+              id: tc.id,
+              toolName: PREVIEW_WEBAPP_TOOL_NAME,
+              kind: 'preview_webapp',
+              summary: parsedPreview.command
+                ? 'Allow LowCon to start this localhost web app server?'
+                : 'Allow LowCon to serve static project files on localhost?',
+              targetLabel: parsedPreview.command || `${targetRoot || 'Session files'} (${parsedPreview.entryPath})`,
+              detailPreview: targetRoot
+                ? `Working directory: ${targetRoot}\nEntry path: ${parsedPreview.entryPath}`
+                : `Working directory: Ephemeral sandbox with ${sessionFiles.length} session file(s)\nEntry path: ${parsedPreview.entryPath}`,
+            });
+            if (decision === 'cancel') {
+              cancelledDuringApproval = true;
+              break;
+            }
+            if (decision === 'deny') {
+              hadDeniedApproval = true;
+              toolJson = JSON.stringify({
+                status: 'denied',
+                command: parsedPreview.command,
+                message: 'User declined launching the localhost web app preview.',
+              });
+              pushActionEntry({
+                id: `act_${tc.id}`,
+                kind: 'denied',
+                verb: 'Denied preview',
+                label: actionLabel,
+                status: 'denied',
+              });
+              toolActivityLabels.push(`Denied preview: ${safeTruncateChars(actionLabel, 36)}`);
+            } else {
+              updateAssistantMessage((m) => ({
+                ...m,
+                toolActivity: [
+                  ...toolActivityLabels,
+                  `Starting preview: ${safeTruncateChars(actionLabel, 40)}`,
+                ],
+                actionEntries: [
+                  ...actionEntries,
+                  {
+                    id: 'live_pending_action',
+                    kind: 'webapp',
+                    verb: 'Launching',
+                    label: parsedPreview.title || actionLabel,
+                    command: parsedPreview.command || undefined,
+                    status: 'running',
+                  },
+                ],
+              }));
+              const checkAbortController = new AbortController();
+              activeRunCheckAbortRef.current = checkAbortController;
+              try {
+                const res = await startWebAppPreviewApi(
+                  {
+                    command: parsedPreview.command,
+                    rootDir: targetRoot,
+                    sessionFiles,
+                    port: parsedPreview.port,
+                    entryPath: parsedPreview.entryPath,
+                    title: parsedPreview.title,
+                    approved: true,
+                  },
+                  checkAbortController.signal,
+                );
+                if (checkAbortController.signal.aborted) {
+                  cancelledDuringApproval = true;
+                  break;
+                }
+                if (!res.ok || !res.app) {
+                  toolFailed = true;
+                  toolJson = JSON.stringify({
+                    status: 'error',
+                    error: res.error ?? 'Failed to start web app server.',
+                    ...(res.exitCode !== undefined ? { exit_code: res.exitCode } : {}),
+                    ...(res.stdout ? { stdout: res.stdout } : {}),
+                    ...(res.stderr ? { stderr: res.stderr } : {}),
+                  });
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'error',
+                    verb: 'Failed',
+                    label: `preview_webapp: ${res.error ?? 'startup failed'}`,
+                    status: 'failed',
+                  });
+                  toolActivityLabels.push(`Failed preview_webapp: ${res.error ?? 'startup failed'}`);
+                } else {
+                  hadUnresolvedToolError = false;
+                  executedReadSignatures.clear();
+                  const launchedApp: LiveWebAppSession = {
+                    ...res.app,
+                    sessionId: targetSessionId,
+                  };
+                  openWebAppInSidebarRef.current(launchedApp, parsedPreview.open);
+                  toolJson = JSON.stringify({
+                    status: 'running',
+                    id: launchedApp.id,
+                    title: launchedApp.title,
+                    url: launchedApp.url,
+                    port: launchedApp.port,
+                    opened_in_sidebar: parsedPreview.open,
+                    note: 'Localhost server is running in the right sidebar mini-tab until the user clicks X on the tab.',
+                  });
+                  pushActionEntry({
+                    id: `act_${tc.id}`,
+                    kind: 'webapp',
+                    verb: 'Launched',
+                    label: `${launchedApp.title} (:${launchedApp.port})`,
+                    command: launchedApp.command,
+                    webappId: launchedApp.id,
+                    webappUrl: launchedApp.url,
+                    status: 'ok',
+                  });
+                  toolActivityLabels.push(
+                    `Live preview: ${launchedApp.title} (${launchedApp.url})`,
+                  );
+                  recordToolActionInWorkingState(workingState, {
+                    kind: 'preview_webapp',
+                    title: launchedApp.title,
+                    url: launchedApp.url,
+                    port: launchedApp.port,
+                    command: launchedApp.command,
+                  });
+                  const reconciled = reconcilePlanStepsAfterToolAction(activePlanSteps, {
+                    toolName: PREVIEW_WEBAPP_TOOL_NAME,
+                    ok: true,
+                  });
+                  if (reconciled !== activePlanSteps) {
+                    applyPlanStepsUpdate(reconciled);
+                  }
+                }
+              } catch (err) {
+                const isAbortErr =
+                  checkAbortController.signal.aborted ||
+                  (err instanceof Error && err.name === 'AbortError');
+                if (isAbortErr) {
+                  cancelledDuringApproval = true;
+                  break;
+                }
+                toolFailed = true;
+                const msg = err instanceof Error ? err.message : String(err);
+                toolJson = JSON.stringify({ status: 'error', error: msg });
+                pushActionEntry({
+                  id: `act_${tc.id}`,
+                  kind: 'error',
+                  verb: 'Failed',
+                  label: `preview_webapp: ${msg}`,
+                  status: 'failed',
+                });
+                toolActivityLabels.push(`Failed preview_webapp: ${msg}`);
+              } finally {
+                if (activeRunCheckAbortRef.current === checkAbortController) {
+                  activeRunCheckAbortRef.current = null;
+                }
+              }
+            }
+          }
+          if (toolFailed) {
+            hadUnresolvedToolError = true;
+            const sig = `${tc.function.name}:${normalizeToolArgumentsJsonString(tc.function.arguments)}`;
+            const repeatCount = (failedCallCounts.get(sig) ?? 0) + 1;
+            failedCallCounts.set(sig, repeatCount);
+            if (repeatCount >= 2) forceFinalTextRound = true;
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: compactToolResultForPrompt(
+              tc.function.name,
+              toolJson,
+              agentProfile.maxToolResultChars,
+            ),
+          });
         } else if (optInMcpLookup.has(tc.function.name)) {
           const mcpEntry = optInMcpLookup.get(tc.function.name)!;
           const parsedMcpArgs = parseToolArgumentsJson(tc.function.arguments) ?? {};
@@ -9859,13 +10280,18 @@ function isStaleAutoGeneratedGgufName(
                 !hasActiveSwarm &&
                 Boolean(previewFile) &&
                 (previewFile!.sessionId === activeSession.id || Boolean(previewFile!.workspaceFileId));
+              const useFloatingRightSlot = Boolean(
+                workspace.settings.floatingRightSidebar && !isCompactViewport,
+              );
               const isFloatingRightWindow = Boolean(
-                workspace.settings.floatingRightSidebar &&
-                  !isCompactViewport &&
+                useFloatingRightSlot &&
                   !hasActivePreview &&
                   !hasActiveSwarm &&
                   effectiveRightOpen,
               );
+              const shouldKeepRightSidebarMounted = effectiveRightOpen || liveWebApps.length > 0;
+              const isRightSidebarVisuallyShown =
+                effectiveRightOpen && !hasActivePreview && !hasActiveSwarm;
               const compactPosition = resolveCompactSidebarPosition(
                 workspace.settings.compactSidebarPosition,
               );
@@ -9885,12 +10311,12 @@ function isStaleAutoGeneratedGgufName(
               );
               const rightPanelWidth = isCompactViewport
                 ? compactRightWidth
-                : isFloatingRightWindow
+                : useFloatingRightSlot
                   ? effectiveCompactWidth
                   : desktopRightWidth;
-              const rightSidebarElement = effectiveRightOpen ? (
+              const rightSidebarElement = shouldKeepRightSidebarMounted ? (
                 <RightSidebarPanel
-                  floatingWindow={Boolean(workspace.settings.floatingRightSidebar && !isCompactViewport)}
+                  floatingWindow={useFloatingRightSlot}
                   compactPosition={compactPosition}
                   mode={currentTab === 'agent' ? 'agent' : 'chat'}
                   activeTab={rightSidebarTab}
@@ -10007,25 +10433,30 @@ function isStaleAutoGeneratedGgufName(
                     }));
                     setActiveOverlay('settings');
                   }}
+                  webApps={liveWebApps}
+                  activeWebAppId={activeWebAppId}
+                  onSelectWebApp={setActiveWebAppId}
+                  onCloseWebApp={handleCloseWebApp}
+                  onRestartWebApp={(app) => void handleRestartWebApp(app)}
                   width={rightPanelWidth}
-                  maxWidth={isFloatingRightWindow ? maxCompactWidth : undefined}
-                  height={isFloatingRightWindow ? effectiveCompactHeight : undefined}
+                  maxWidth={useFloatingRightSlot ? maxCompactWidth : undefined}
+                  height={useFloatingRightSlot ? effectiveCompactHeight : undefined}
                   minHeight={COMPACT_SIDEBAR_MIN_HEIGHT}
-                  maxHeight={isFloatingRightWindow ? maxCompactHeight : undefined}
+                  maxHeight={useFloatingRightSlot ? maxCompactHeight : undefined}
                   onResizeWidth={
                     isCompactViewport
                       ? undefined
-                      : isFloatingRightWindow
+                      : useFloatingRightSlot
                         ? (w) => handleResizeCompactDimensions({ width: w })
                         : handleResizeRightSidebar
                   }
                   onResizeHeight={
-                    isFloatingRightWindow
+                    useFloatingRightSlot
                       ? (h) => handleResizeCompactDimensions({ height: h })
                       : undefined
                   }
                   onResizeDimensions={
-                    isFloatingRightWindow ? handleResizeCompactDimensions : undefined
+                    useFloatingRightSlot ? handleResizeCompactDimensions : undefined
                   }
                 />
               ) : null;
@@ -10191,6 +10622,12 @@ function isStaleAutoGeneratedGgufName(
                 onOpenProjectFileByPath={(relPath) =>
                   void handleOpenProjectFileByPath(relPath, activeSession.id)
                 }
+                onOpenWebApp={(webappId) => {
+                  const target = liveWebAppsRef.current.find((w) => w.id === webappId);
+                  if (target) {
+                    openWebAppInSidebar(target, true);
+                  }
+                }}
                 onOpenDiffReview={(changes, initialPath) =>
                   setActiveDiffReview({ changes, initialPath })
                 }
@@ -10230,17 +10667,21 @@ function isStaleAutoGeneratedGgufName(
                     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                       {chatPaneNode}
                     </div>
-                    {isFloatingRightWindow && rightSidebarElement && (
+                    {useFloatingRightSlot && rightSidebarElement && (
                       <div
                         data-testid="floating-right-window-slot"
                         data-compact-position={compactPosition}
-                        className={`flex h-full shrink-0 py-5 pr-5 pl-2 ${
-                          compactPosition === 'bottom-right'
-                            ? 'items-end'
-                            : compactPosition === 'middle-right'
-                              ? 'items-center'
-                              : 'items-start'
-                        }`}
+                        className={
+                          !isRightSidebarVisuallyShown
+                            ? 'hidden'
+                            : `lowcon-sidebar-slide-in-right flex h-full shrink-0 py-5 pr-5 pl-2 ${
+                                compactPosition === 'bottom-right'
+                                  ? 'items-end'
+                                  : compactPosition === 'middle-right'
+                                    ? 'items-center'
+                                    : 'items-start'
+                              }`
+                        }
                       >
                         {rightSidebarElement}
                       </div>
@@ -10335,6 +10776,7 @@ function isStaleAutoGeneratedGgufName(
                             ? () => handleSaveArtifactToWorkspaceFiles(displayedPreviewFile)
                             : undefined
                         }
+                        onOpenInLocalhostTab={(f) => void handleOpenHtmlFileInLocalhost(f)}
                       />
                     </Suspense>
                   );
@@ -10346,17 +10788,20 @@ function isStaleAutoGeneratedGgufName(
                     previewPanelNode
                   );
                 })()
-              ) : !isFloatingRightWindow && effectiveRightOpen && rightSidebarElement ? (
+              ) : null}
+              {!useFloatingRightSlot && rightSidebarElement && (
                 <div
                   className={
-                    isCompactViewport
-                      ? 'fixed inset-y-0 right-0 z-40 flex h-full shadow-2xl'
-                      : 'flex h-full shrink-0'
+                    !isRightSidebarVisuallyShown
+                      ? 'hidden'
+                      : isCompactViewport
+                        ? 'lowcon-sidebar-slide-in-right fixed inset-y-0 right-0 z-40 flex h-full shadow-2xl'
+                        : 'lowcon-sidebar-slide-in-right flex h-full shrink-0'
                   }
                 >
                   {rightSidebarElement}
                 </div>
-              ) : null}
+              )}
                 </>
               );
             })()}

@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   Eye,
+  Globe,
   Lock,
   LockOpen,
   WrapText,
@@ -38,6 +39,7 @@ interface FilePreviewPanelProps {
   onResizeWidth?: (width: number) => void;
   fullWidth?: boolean;
   latexEnabled?: boolean;
+  onOpenInLocalhostTab?: (file: GeneratedFileArtifact) => void;
 }
 
 export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
@@ -51,6 +53,7 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
   onResizeWidth,
   fullWidth = false,
   latexEnabled = true,
+  onOpenInLocalhostTab,
 }) => {
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -264,6 +267,19 @@ export const FilePreviewPanel: React.FC<FilePreviewPanelProps> = ({
                   )}
                 </button>
               )
+            )}
+
+            {previewKind === 'html' && onOpenInLocalhostTab && (
+              <button
+                type="button"
+                data-testid="file-preview-open-localhost"
+                onClick={() => onOpenInLocalhostTab(file)}
+                title="Open on localhost in right sidebar mini-tab"
+                className="inline-flex items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium text-[var(--lc-accent)] transition-colors hover:bg-[var(--lc-accent)]/12"
+              >
+                <Globe className="h-3.5 w-3.5" />
+                <span>Localhost</span>
+              </button>
             )}
 
             {isRichFormat && (

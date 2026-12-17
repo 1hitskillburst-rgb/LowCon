@@ -530,6 +530,7 @@ interface MergedToolThinkingBoxProps {
   onToggle: () => void;
   onOpenProjectFile?: (path: string) => void;
   onOpenFileDiff?: (path: string) => void;
+  onOpenWebApp?: (webappId: string) => void;
 }
 
 /** Codex-style unified collapsible "Worked for Xs >" summary merging thinking prose and tool actions. */
@@ -546,6 +547,7 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
   onToggle,
   onOpenProjectFile,
   onOpenFileDiff,
+  onOpenWebApp,
 }) => {
   const hasThinking = Boolean(thinkingContent.trim());
   const hasTools = actionEntries.length > 0;
@@ -611,6 +613,7 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
               entries={actionEntries}
               onOpenProjectFile={onOpenProjectFile}
               onOpenFileDiff={onOpenFileDiff}
+              onOpenWebApp={onOpenWebApp}
             />
           )}
         </div>
@@ -739,6 +742,7 @@ interface ChatViewProps {
   activeSwarmRunId?: string | null;
   onOpenSwarmInspector?: (messageId: string, runId?: string) => void;
   onOpenProjectFileByPath?: (relPath: string) => void;
+  onOpenWebApp?: (webappId: string) => void;
   onOpenDiffReview?: (changes: MessageFileChange[], initialPath?: string) => void;
   workspaceFilenames?: Set<string>;
   onSaveArtifactToWorkspaceFiles?: (file: GeneratedFileArtifact) => void;
@@ -823,6 +827,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   activeSwarmRunId,
   onOpenSwarmInspector,
   onOpenProjectFileByPath,
+  onOpenWebApp,
   onOpenDiffReview,
   workspaceFilenames,
   onSaveArtifactToWorkspaceFiles,
@@ -1984,6 +1989,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 onToggle={toggleExpanded}
                                 onOpenProjectFile={onOpenProjectFileByPath}
                                 onOpenFileDiff={handleOpenDiff}
+                                onOpenWebApp={onOpenWebApp}
                               />
                             );
                           }
@@ -1998,6 +2004,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                   isStreaming={isMsgStreaming}
                                   onOpenProjectFile={onOpenProjectFileByPath}
                                   onOpenFileDiff={handleOpenDiff}
+                                  onOpenWebApp={onOpenWebApp}
                                 />
                               )}
 
@@ -2381,6 +2388,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="flex min-w-0 flex-wrap items-center gap-2 text-[13px] font-semibold text-[var(--lc-surf-ink)]">
                 {pendingToolApproval.kind === 'run_check' ? (
                   <Terminal className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
+                ) : pendingToolApproval.kind === 'preview_webapp' ? (
+                  <Globe className="h-4 w-4 shrink-0 text-[var(--lc-accent)]" />
                 ) : pendingToolApproval.kind === 'mcp_tool' ? (
                   <Plug className="h-4 w-4 shrink-0 text-[var(--lc-warn)]" />
                 ) : pendingToolApproval.kind === 'delete_project_file' ||

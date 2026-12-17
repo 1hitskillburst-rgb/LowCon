@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import {
   RIGHT_SIDEBAR_DEFAULT,
   RIGHT_SIDEBAR_MAX,
@@ -13,6 +14,7 @@ import type {
   CompactSidebarPosition,
   ContextSegmentKey,
   ExcludedCandidate,
+  LiveWebAppSession,
   MemoryNote,
   TurnContextBudget,
   WorkspaceFile,
@@ -21,8 +23,9 @@ import { ProjectExplorerPanel } from '../agent/ProjectExplorerPanel';
 import { SidebarResizeHandle } from '../layout/SidebarToggleIcons';
 import { ContextPanel } from './ContextPanel';
 import { FilesPanel, type SessionFileItem } from './FilesPanel';
+import { WebAppPreviewPanel } from './WebAppPreviewPanel';
 
-export type RightSidebarTab = 'context' | 'files' | 'explorer';
+export type RightSidebarTab = 'context' | 'files' | 'explorer' | 'webapp';
 
 interface RightSidebarPanelProps {
   mode?: 'chat' | 'agent';
@@ -60,6 +63,12 @@ interface RightSidebarPanelProps {
   onPreviewSessionFile?: (item: SessionFileItem) => void;
   onSaveSessionFileToWorkspace?: (item: SessionFileItem) => void;
   onOpenFileSettings?: () => void;
+  // Live localhost web app mini-tabs
+  webApps?: LiveWebAppSession[];
+  activeWebAppId?: string | null;
+  onSelectWebApp?: (id: string) => void;
+  onCloseWebApp?: (id: string) => void;
+  onRestartWebApp?: (app: LiveWebAppSession) => void;
   // Layout & 2D resizing
   width?: number;
   maxWidth?: number;
@@ -108,6 +117,11 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
   onPreviewSessionFile,
   onSaveSessionFileToWorkspace,
   onOpenFileSettings,
+  webApps = [],
+  activeWebAppId = null,
+  onSelectWebApp,
+  onCloseWebApp,
+  onRestartWebApp,
   width = RIGHT_SIDEBAR_DEFAULT,
   maxWidth = RIGHT_SIDEBAR_MAX,
   height = null,
@@ -130,13 +144,17 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
   }, []);
 
   const effectiveTab: RightSidebarTab =
-    mode === 'agent'
-      ? activeTab === 'context'
-        ? 'context'
-        : 'explorer'
-      : activeTab === 'files'
-        ? 'files'
-        : 'context';
+    activeTab === 'webapp' && webApps.length > 0
+      ? 'webapp'
+      : mode === 'agent'
+        ? activeTab === 'context'
+          ? 'context'
+          : 'explorer'
+        : activeTab === 'files'
+          ? 'files'
+          : 'context';
+  const activeWebApp =
+    webApps.find((w) => w.id === activeWebAppId) ?? webApps[webApps.length - 1] ?? null;
 
   const filesTabCount = workspaceFiles.length + sessionFiles.length;
   const canResizeTop =
@@ -266,9 +284,14 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
           height: `${height}px`,
           maxHeight: `${maxHeight}px`,
         }
-      : floatingWindow && maxHeight !== COMPACT_SIDEBAR_MAX_HEIGHT
-        ? { maxHeight: `${Math.min(560, maxHeight)}px` }
-        : {}),
+      : floatingWindow && effectiveTab === 'webapp'
+        ? {
+            height: `${Math.min(560, maxHeight)}px`,
+            maxHeight: `${maxHeight}px`,
+          }
+        : floatingWindow && maxHeight !== COMPACT_SIDEBAR_MAX_HEIGHT
+          ? { maxHeight: `${Math.min(560, maxHeight)}px` }
+          : {}),
   };
 
   return (
@@ -372,9 +395,89 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
             </>
           )}
         </div>
+
+        {webApps.length > 0 && (
+          <div
+            role="tablist"
+            aria-label="Live web app previews"
+            data-testid="right-sidebar-webapp-tabs"
+            className="mt-1.5 flex items-center gap-1 overflow-x-auto"
+          >
+            {webApps.map((app) => {
+              const isAppActive = effectiveTab === 'webapp' && activeWebApp?.id === app.id;
+              return (
+                <div
+                  key={app.id}
+                  role="tab"
+                  aria-selected={isAppActive}
+                  data-testid={`webapp-mini-tab-${app.id}`}
+                  className={`group inline-flex h-[24px] max-w-[148px] shrink-0 items-center gap-1 rounded-[6px] pl-1.5 pr-0.5 text-[11px] font-medium transition-colors ${
+                    isAppActive
+                      ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)] shadow-2xs'
+                      : 'border border-[var(--lc-surf-line)]/80 bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:border-[var(--lc-panel-line)] hover:text-[var(--lc-surf-ink)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectWebApp?.(app.id);
+                      onSelectTab('webapp');
+                    }}
+                    title={`${app.title} (${app.url})`}
+                    className="flex min-w-0 flex-1 items-center gap-1 py-0.5 text-left"
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        app.status === 'running'
+                          ? 'bg-[var(--lc-success)]'
+                          : app.status === 'starting'
+                            ? 'bg-[var(--lc-warn)] animate-pulse'
+                            : 'bg-[var(--lc-danger)]'
+                      }`}
+                    />
+                    <span className="truncate">{app.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`webapp-mini-tab-close-${app.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseWebApp?.(app.id);
+                    }}
+                    title={`Close ${app.title} and stop server`}
+                    aria-label={`Close ${app.title} and stop server`}
+                    className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] transition-colors ${
+                      isAppActive
+                        ? 'text-[var(--lc-surf-active-fg)]/75 hover:bg-white/18 hover:text-[var(--lc-surf-active-fg)]'
+                        : 'text-[var(--lc-surf-mute)] hover:bg-[var(--lc-danger)]/14 hover:text-[var(--lc-danger)]'
+                    }`}
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {effectiveTab === 'explorer' ? (
+      {webApps.map((app) => {
+        const isShown = effectiveTab === 'webapp' && activeWebApp?.id === app.id;
+        return (
+          <div
+            key={app.id}
+            className={isShown ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
+          >
+            <WebAppPreviewPanel
+              app={app}
+              onRestart={onRestartWebApp}
+              onClose={onCloseWebApp}
+            />
+          </div>
+        );
+      })}
+
+      {effectiveTab === 'webapp' ? null : effectiveTab === 'explorer' ? (
         <ProjectExplorerPanel
           rootDir={projectRootDir}
           refreshSeq={projectTreeRefreshSeq}

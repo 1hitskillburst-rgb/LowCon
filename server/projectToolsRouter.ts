@@ -136,6 +136,20 @@ const projectTools = require('../desktop/projectTools.cjs') as {
     filePath?: string;
     approved: boolean;
   }) => Record<string, unknown>;
+  startWebAppPreview: (params: {
+    command?: string;
+    rootDir?: string;
+    sessionFiles?: Array<{ filename: string; content: string }>;
+    port?: number;
+    entryPath?: string;
+    title?: string;
+    approved: boolean;
+    startupTimeoutMs?: number;
+  }) => Promise<Record<string, unknown>>;
+  stopWebAppPreview: (params: { id: string }) => Promise<Record<string, unknown>>;
+  stopAllWebAppPreviews: () => Promise<Record<string, unknown>>;
+  getWebAppPreviewStatus: (params: { id: string }) => Record<string, unknown>;
+  listWebAppPreviews: () => Record<string, unknown>;
 };
 
 function requireSameOriginJson(req: Request, res: Response): boolean {
@@ -675,6 +689,89 @@ export function createProjectToolsRouter(): Router {
       return;
     }
     res.status(200).json(result);
+  });
+
+  router.post('/webapp/start', async (req: Request, res: Response) => {
+    try {
+      const body = getBodyObject(req.body);
+      if (!body) {
+        res.status(400).json({ ok: false, error: 'Request JSON object is required.' });
+        return;
+      }
+      const sessionFiles = Array.isArray(body.sessionFiles)
+        ? body.sessionFiles.filter(
+            (f): f is { filename: string; content: string } =>
+              Boolean(f) &&
+              typeof f === 'object' &&
+              typeof (f as { filename?: unknown }).filename === 'string' &&
+              typeof (f as { content?: unknown }).content === 'string',
+          )
+        : [];
+      const result = await projectTools.startWebAppPreview({
+        command: typeof body.command === 'string' ? body.command : '',
+        rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+        sessionFiles,
+        port: typeof body.port === 'number' ? body.port : undefined,
+        entryPath: typeof body.entryPath === 'string' ? body.entryPath : '/',
+        title: typeof body.title === 'string' ? body.title : '',
+        approved: body.approved === true,
+        startupTimeoutMs:
+          typeof body.startupTimeoutMs === 'number' ? body.startupTimeoutMs : undefined,
+      });
+      if (!result.ok) {
+        res.status(statusFromProjectError(String(result.error ?? ''))).json(result);
+        return;
+      }
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  router.post('/webapp/stop', async (req: Request, res: Response) => {
+    try {
+      const body = getBodyObject(req.body);
+      if (!body || typeof body.id !== 'string') {
+        res.status(400).json({ ok: false, error: 'id string is required.' });
+        return;
+      }
+      const result = await projectTools.stopWebAppPreview({ id: body.id });
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  router.post('/webapp/stop-all', async (_req: Request, res: Response) => {
+    try {
+      const result = await projectTools.stopAllWebAppPreviews();
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  router.post('/webapp/status', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.id !== 'string') {
+      res.status(400).json({ ok: false, error: 'id string is required.' });
+      return;
+    }
+    const result = projectTools.getWebAppPreviewStatus({ id: body.id });
+    res.status(result.ok ? 200 : 404).json(result);
+  });
+
+  router.post('/webapp/list', (_req: Request, res: Response) => {
+    res.status(200).json(projectTools.listWebAppPreviews());
   });
 
   return router;

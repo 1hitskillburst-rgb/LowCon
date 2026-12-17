@@ -6,6 +6,7 @@ import type {
   AgentPlanStep,
   AgentPlanStepStatus,
   AppSettings,
+  LiveWebAppSession,
   LocalPermissionMode,
   McpServerConfig,
   McpToolDescriptor,
@@ -32,6 +33,7 @@ export const GIT_LOG_TOOL_NAME = 'git_log';
 export const INSPECT_MEDIA_TOOL_NAME = 'inspect_media';
 export const REVERT_PROJECT_CHANGES_TOOL_NAME = 'revert_project_changes';
 export const RUN_CHECK_TOOL_NAME = 'run_check';
+export const PREVIEW_WEBAPP_TOOL_NAME = 'preview_webapp';
 export const UPDATE_PLAN_TOOL_NAME = 'update_plan';
 
 export const SCOPED_FOLDER_TOOL_NAMES = new Set([
@@ -432,6 +434,32 @@ export const RUN_CHECK_TOOL_DEFINITION: ToolDefinition = {
   },
 };
 
+export const PREVIEW_WEBAPP_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: PREVIEW_WEBAPP_TOOL_NAME,
+    description:
+      'Launch a web app or game on an isolated localhost port and open its live preview mini-tab in the right sidebar. Pass `command` to run a backend or dev server (e.g. "node server.js", "python app.py", "npm run dev"; PORT env var is provided automatically), or omit `command` to serve static HTML/CSS/JS files. Keeps running until the user clicks X on the mini-tab.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: {
+          type: 'string',
+          description: 'Shell command to start the backend/dev server (e.g. "node clicker-app/server.js" or "python app.py"). Omit only for static HTML.',
+        },
+        port: { type: 'integer', minimum: 1024, maximum: 65535 },
+        path: {
+          type: 'string',
+          description: 'Browser URL path to open (e.g. "/" or "/index.html" or "/clicker-app/index.html"). Never put server.js here.',
+        },
+        title: { type: 'string' },
+        open: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+};
+
 export const UPDATE_PLAN_TOOL_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
@@ -582,6 +610,7 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
     [INSPECT_MEDIA_TOOL_NAME]: 'InspectMedia',
     [REVERT_PROJECT_CHANGES_TOOL_NAME]: 'Revert',
     [RUN_CHECK_TOOL_NAME]: 'Check',
+    [PREVIEW_WEBAPP_TOOL_NAME]: 'Live localhost preview',
     [UPDATE_PLAN_TOOL_NAME]: 'Plan steps sequentially; mark each done.',
   };
   const compactDesc =
@@ -702,6 +731,16 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
       },
       required: ['command'],
     };
+  } else if (def.function.name === PREVIEW_WEBAPP_TOOL_NAME) {
+    compactParams = {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        path: { type: 'string' },
+        title: { type: 'string' },
+        open: { type: 'boolean' },
+      },
+    };
   } else if (def.function.name === UPDATE_PLAN_TOOL_NAME) {
     compactParams = {
       type: 'object',
@@ -757,6 +796,14 @@ function compactToolDefinition(def: ToolDefinition, micro = false): ToolDefiniti
   };
 }
 
+const WEBAPP_PREVIEW_INTENT_RE =
+  /\b(web\s*app|webapp|website|web\s*page|webpage|html|frontend|full[-\s]?stack|game|canvas|localhost|preview|serve|server|react|vite|flask|fastapi|express|streamlit|interactive|play|launch|open\s+(?:the\s+)?(?:app|site|game|page))\b/i;
+
+export function hasExplicitWebAppPreviewIntent(userMessage?: string): boolean {
+  if (typeof userMessage !== 'string' || !userMessage.trim()) return false;
+  return WEBAPP_PREVIEW_INTENT_RE.test(userMessage);
+}
+
 export function selectOptInLocalAndMcpTools(
   settings: Pick<AppSettings, 'projectTools' | 'mcpServers'> &
     Partial<Pick<AppSettings, 'swarm' | 'activeBackendType'>>,
@@ -765,6 +812,7 @@ export function selectOptInLocalAndMcpTools(
     profile?: AgentExecutionProfile;
     modelContextLimit?: number;
     includeSwarm?: boolean;
+    userMessage?: string;
   },
 ): {
   definitions: ToolDefinition[];
@@ -789,6 +837,10 @@ export function selectOptInLocalAndMcpTools(
   const includeRunCheck =
     (sessionKind === 'agent' || Boolean(project?.runCheckEnabled)) &&
     (profile ? profile.includeRunCheck : ctxLimit === undefined || ctxLimit >= 1536);
+  const includePreviewWebApp =
+    (sessionKind === 'agent' || Boolean(project?.runCheckEnabled) || hasScopedFolder) &&
+    (profile ? profile.includeRunCheck : ctxLimit === undefined || ctxLimit >= 1536) &&
+    (includeExtraLifecycleTools || hasExplicitWebAppPreviewIntent(options?.userMessage));
   const maxMcpTools = profile
     ? profile.maxMcpTools
     : ctxLimit !== undefined && ctxLimit < 2048
@@ -855,6 +907,9 @@ export function selectOptInLocalAndMcpTools(
   if (includeRunCheck) {
     definitions.push(RUN_CHECK_TOOL_DEFINITION);
   }
+  if (includePreviewWebApp) {
+    definitions.push(PREVIEW_WEBAPP_TOOL_DEFINITION);
+  }
 
   const mcp = buildMcpToolRegistry(settings.mcpServers ?? [], maxMcpTools);
   definitions.push(...mcp.definitions);
@@ -882,6 +937,7 @@ export function shouldAutoApproveToolAction(
       | 'copy_project_file'
       | 'revert_project_changes'
       | 'run_check'
+      | 'preview_webapp'
       | 'mcp_tool';
     command?: string;
     mcpRequireApproval?: boolean;
@@ -903,6 +959,9 @@ export function shouldAutoApproveToolAction(
     return false;
   }
   if (effectiveMode === 'default') {
+    if (action.kind === 'preview_webapp' && !(action.command && action.command.trim())) {
+      return true;
+    }
     return action.kind === 'mcp_tool' && action.mcpRequireApproval === false;
   }
   // 'auto': auto-approve scoped folder writes/edits/dirs/moves/copies/reverts and non-destructive check/test commands
@@ -917,6 +976,9 @@ export function shouldAutoApproveToolAction(
   ) {
     return true;
   }
+  if (action.kind === 'preview_webapp' && !(action.command && action.command.trim())) {
+    return true;
+  }
   const cmd = action.command?.trim() ?? '';
   return cmd.length > 0 && !DESTRUCTIVE_OR_RISKY_CMD_PATTERN.test(cmd);
 }
@@ -929,6 +991,7 @@ export function buildLocalToolsPolicySection(
   hasUpdatePlan = false,
   compact = false,
   hasSwarm = false,
+  hasPreviewWebApp = false,
 ): string {
   const sections: string[] = [];
 
@@ -963,6 +1026,15 @@ Root folder: ${projectTools.rootDir.trim()}
         ? `[Checks] run_check: finite one-shot tests/builds only.`
         : `[Command / Test Runner]
 - \`run_check\`: Propose a finite, one-shot compiler, build, or test command (waits for user Allow confirmation unless auto-approved). Always prefer commands that exit automatically (e.g. \`pytest\`, \`python -c "from app import app; ..."\`, \`node --test\`, \`npm test\`, \`npm run build\`) instead of blocking dev servers or \`--watch\` modes.`,
+    );
+  }
+
+  if (hasPreviewWebApp) {
+    sections.push(
+      compact
+        ? `[WebApp] preview_webapp: launch & preview localhost web app/game in sidebar.`
+        : `[Live Localhost Web App Preview]
+- \`preview_webapp\`: Launch a web app or game server (e.g. \`node server.js\`, \`python app.py\`, \`npm run dev\`) or serve static HTML/CSS/JS files, and automatically open it in the right sidebar mini-tab. \`PORT\` is injected automatically—bind \`process.env.PORT\` or \`os.environ.get("PORT")\` on \`127.0.0.1\`. Use \`preview_webapp\` instead of \`run_check\` when launching interactive web apps or games so the server stays running until the user closes the tab.`,
     );
   }
 
@@ -1193,13 +1265,17 @@ export function reconcilePlanStepsAfterToolAction(
         }
       }
     }
-  } else if (action.toolName === RUN_CHECK_TOOL_NAME) {
-    // Only mark a verify/test/build step done when it is already active/failed OR
+  } else if (action.toolName === RUN_CHECK_TOOL_NAME || action.toolName === PREVIEW_WEBAPP_TOOL_NAME) {
+    // Only mark a verify/test/build/preview step done when it is already active/failed OR
     // all earlier non-verify implementation steps are already done/skipped.
     // This prevents an early baseline test from prematurely checking off the final verify step.
     const candidateIdx = findPrioritizedPlanStepIndex(
       steps,
-      (s) => isReconcilablePlanStatus(s.status) && PLAN_VERIFY_STEP_RE.test(s.title),
+      (s) =>
+        isReconcilablePlanStatus(s.status) &&
+        (PLAN_VERIFY_STEP_RE.test(s.title) ||
+          (action.toolName === PREVIEW_WEBAPP_TOOL_NAME &&
+            /\b(preview|launch|start|serve|open)\b/i.test(s.title))),
     );
     if (candidateIdx >= 0) {
       const candidate = steps[candidateIdx];
@@ -2222,6 +2298,36 @@ export function parseRunCheckArgs(rawArgs: string):
   return { ok: true, command: cmd, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
 }
 
+export function parsePreviewWebAppArgs(rawArgs: string):
+  | {
+      ok: true;
+      command: string;
+      port?: number;
+      entryPath: string;
+      title: string;
+      open: boolean;
+    }
+  | { ok: false; error: string } {
+  const parsed = rawArgs.trim() ? parseToolArgumentsJson(rawArgs) : {};
+  if (!parsed) {
+    return { ok: false, error: 'Invalid JSON arguments for preview_webapp.' };
+  }
+  const command = pickFirstString(parsed, ['command', 'cmd', 'script', 'start_command', 'shell_command']);
+  const port = parseFiniteInt(parsed.port ?? parsed.server_port);
+  const rawPath = pickFirstString(parsed, ['path', 'entry_path', 'entryPath', 'route', 'entry', 'url']);
+  const title = pickFirstString(parsed, ['title', 'name', 'label', 'app_name']);
+  const openRaw = parsed.open ?? parsed.auto_open ?? parsed.autoOpen;
+  const open = openRaw === false || openRaw === 'false' ? false : true;
+  return {
+    ok: true,
+    command,
+    ...(port !== undefined ? { port } : {}),
+    entryPath: rawPath || '/',
+    title,
+    open,
+  };
+}
+
 export function parseGitStatusArgs(rawArgs: string): { subdir: string } {
   const parsed = rawArgs.trim() ? parseToolArgumentsJson(rawArgs) : {};
   if (!parsed) return { subdir: '' };
@@ -2722,6 +2828,55 @@ export async function runProjectCheckApi(
     hint?: string;
     error?: string;
   }>('/api/project/run-check', params, signal);
+}
+
+export async function startWebAppPreviewApi(
+  params: {
+    command?: string;
+    rootDir?: string;
+    sessionFiles?: Array<{ filename: string; content: string }>;
+    port?: number;
+    entryPath?: string;
+    title?: string;
+    approved: boolean;
+    startupTimeoutMs?: number;
+  },
+  signal?: AbortSignal,
+) {
+  return postJsonApi<{
+    ok: boolean;
+    app?: LiveWebAppSession;
+    stdout?: string;
+    stderr?: string;
+    exitCode?: number | null;
+    error?: string;
+  }>('/api/project/webapp/start', params, signal);
+}
+
+export async function stopWebAppPreviewApi(id: string) {
+  return postJsonApi<{
+    ok: boolean;
+    id?: string;
+    stopped?: boolean;
+    alreadyStopped?: boolean;
+    error?: string;
+  }>('/api/project/webapp/stop', { id });
+}
+
+export async function stopAllWebAppPreviewsApi() {
+  return postJsonApi<{
+    ok: boolean;
+    stoppedCount?: number;
+    error?: string;
+  }>('/api/project/webapp/stop-all', {});
+}
+
+export async function listWebAppPreviewsApi() {
+  return postJsonApi<{
+    ok: boolean;
+    apps?: LiveWebAppSession[];
+    error?: string;
+  }>('/api/project/webapp/list', {});
 }
 
 export async function discoverMcpToolsApi(endpoint: string): Promise<{

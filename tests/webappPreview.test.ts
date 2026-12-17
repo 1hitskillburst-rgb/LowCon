@@ -1,0 +1,428 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createApiApp } from '../server.ts';
+import { FilePreviewPanel } from '../src/components/chat/FilePreviewPanel.tsx';
+import { RightSidebarPanel } from '../src/components/chat/RightSidebarPanel.tsx';
+import { WebAppPreviewPanel } from '../src/components/chat/WebAppPreviewPanel.tsx';
+import { assembleContext, buildTurnContextBudget } from '../src/core/context.ts';
+import {
+  parsePreviewWebAppArgs,
+  PREVIEW_WEBAPP_TOOL_NAME,
+  selectOptInLocalAndMcpTools,
+  shouldAutoApproveToolAction,
+} from '../src/core/localTools.ts';
+import { createDefaultSettings, createDefaultWorkspace } from '../src/core/storage.ts';
+import type { LiveWebAppSession } from '../src/core/types.ts';
+
+const require = createRequire(import.meta.url);
+const projectTools = require('../desktop/projectTools.cjs') as {
+  startWebAppPreview: (params: {
+    command?: string;
+    rootDir?: string;
+    sessionFiles?: Array<{ filename: string; content: string }>;
+    port?: number;
+    entryPath?: string;
+    title?: string;
+    approved: boolean;
+    startupTimeoutMs?: number;
+  }) => Promise<{
+    ok: boolean;
+    app?: LiveWebAppSession;
+    error?: string;
+    stdout?: string;
+    stderr?: string;
+    exitCode?: number | null;
+  }>;
+  stopWebAppPreview: (params: { id: string }) => Promise<{ ok: boolean; stopped?: boolean }>;
+  stopAllWebAppPreviews: () => Promise<{ ok: boolean; stoppedCount?: number }>;
+  getWebAppPreviewStatus: (params: { id: string }) => { ok: boolean; app?: LiveWebAppSession; error?: string };
+  listWebAppPreviews: () => { ok: boolean; apps?: LiveWebAppSession[] };
+};
+
+test('parsePreviewWebAppArgs handles defaults, aliases, open=false, and invalid JSON', () => {
+  const empty = parsePreviewWebAppArgs('');
+  assert.equal(empty.ok, true);
+  if (empty.ok) {
+    assert.equal(empty.command, '');
+    assert.equal(empty.entryPath, '/');
+    assert.equal(empty.open, true);
+  }
+
+  const aliased = parsePreviewWebAppArgs(
+    JSON.stringify({
+      cmd: 'node server.js',
+      port: '4321',
+      route: '/game.html',
+      name: 'Arcade',
+      auto_open: false,
+    }),
+  );
+  assert.equal(aliased.ok, true);
+  if (aliased.ok) {
+    assert.equal(aliased.command, 'node server.js');
+    assert.equal(aliased.port, 4321);
+    assert.equal(aliased.entryPath, '/game.html');
+    assert.equal(aliased.title, 'Arcade');
+    assert.equal(aliased.open, false);
+  }
+
+  const bad = parsePreviewWebAppArgs('{not valid');
+  assert.equal(bad.ok, false);
+});
+
+test('selectOptInLocalAndMcpTools and shouldAutoApproveToolAction govern preview_webapp', () => {
+  const settings = createDefaultSettings();
+  const agentTools16k = selectOptInLocalAndMcpTools(settings, 'agent', {
+    modelContextLimit: 16384,
+  }).definitions;
+  assert.equal(
+    agentTools16k.some((t) => t.function.name === PREVIEW_WEBAPP_TOOL_NAME),
+    true,
+  );
+
+  const agentTools8kGeneric = selectOptInLocalAndMcpTools(settings, 'agent', {
+    modelContextLimit: 8192,
+    userMessage: 'Fix the inventory API in app.py.',
+  }).definitions;
+  assert.equal(
+    agentTools8kGeneric.some((t) => t.function.name === PREVIEW_WEBAPP_TOOL_NAME),
+    false,
+  );
+
+  const agentTools8kWebApp = selectOptInLocalAndMcpTools(settings, 'agent', {
+    modelContextLimit: 8192,
+    userMessage: 'Build a snake game and open it in preview.',
+  }).definitions;
+  assert.equal(
+    agentTools8kWebApp.some((t) => t.function.name === PREVIEW_WEBAPP_TOOL_NAME),
+    true,
+  );
+
+  const chatToolsOff = selectOptInLocalAndMcpTools(settings, 'chat', {
+    modelContextLimit: 16384,
+  }).definitions;
+  assert.equal(
+    chatToolsOff.some((t) => t.function.name === PREVIEW_WEBAPP_TOOL_NAME),
+    false,
+  );
+
+  // Default permission mode: static preview auto-approves, command server asks Allow/Deny
+  assert.equal(
+    shouldAutoApproveToolAction('default', { kind: 'preview_webapp', command: '' }),
+    true,
+  );
+  assert.equal(
+    shouldAutoApproveToolAction('default', { kind: 'preview_webapp', command: 'node server.js' }),
+    false,
+  );
+  // Auto mode: safe server commands auto-approve, destructive ones still ask
+  assert.equal(
+    shouldAutoApproveToolAction('auto', { kind: 'preview_webapp', command: 'node server.js' }),
+    true,
+  );
+  assert.equal(
+    shouldAutoApproveToolAction('auto', { kind: 'preview_webapp', command: 'rm -rf / && node s.js' }),
+    false,
+  );
+  assert.equal(
+    shouldAutoApproveToolAction('request_review', { kind: 'preview_webapp', command: '' }),
+    false,
+  );
+});
+
+test('projectTools static and backend webapp preview servers start, serve HTTP, and stop cleanly', async () => {
+  // Approval enforcement
+  const unapproved = await projectTools.startWebAppPreview({
+    command: '',
+    sessionFiles: [{ filename: 'index.html', content: '<h1>Hi</h1>' }],
+    approved: false,
+  });
+  assert.equal(unapproved.ok, false);
+
+  // Static sandbox preview
+  const staticStart = await projectTools.startWebAppPreview({
+    sessionFiles: [
+      { filename: 'index.html', content: '<!doctype html><html><body>Static Game</body></html>' },
+    ],
+    title: 'Static Game',
+    approved: true,
+  });
+  assert.equal(staticStart.ok, true);
+  assert.ok(staticStart.app?.id);
+  assert.ok(staticStart.app?.url.startsWith('http://127.0.0.1:'));
+
+  const staticBody = await fetch(staticStart.app!.url).then((r) => r.text());
+  assert.match(staticBody, /Static Game/);
+
+  const stopStatic = await projectTools.stopWebAppPreview({ id: staticStart.app!.id });
+  assert.equal(stopStatic.ok, true);
+  assert.equal(stopStatic.stopped, true);
+
+  // Real Node.js backend server using process.env.PORT
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-webapp-node-'));
+  try {
+    fs.writeFileSync(
+      path.join(tempRoot, 'server.cjs'),
+      `const http = require('node:http');
+const port = Number(process.env.PORT || 0);
+const server = http.createServer((req, res) => {
+  if (req.url === '/api/ping') {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ ok: true, pong: 42 }));
+    return;
+  }
+  res.setHeader('Content-Type', 'text/html');
+  res.end('<h1>Backend App</h1>');
+});
+server.listen(port, '127.0.0.1', () => {
+  console.log('Listening on http://127.0.0.1:' + server.address().port);
+});
+`,
+      'utf8',
+    );
+
+    const nodeStart = await projectTools.startWebAppPreview({
+      command: 'node server.cjs',
+      rootDir: tempRoot,
+      title: 'Backend App',
+      approved: true,
+      startupTimeoutMs: 10000,
+    });
+    assert.equal(nodeStart.ok, true, nodeStart.error);
+    assert.ok(nodeStart.app?.port);
+
+    const htmlRes = await fetch(nodeStart.app!.url).then((r) => r.text());
+    assert.match(htmlRes, /Backend App/);
+
+    const apiRes = (await fetch(`${nodeStart.app!.baseUrl}/api/ping`).then((r) => r.json())) as {
+      ok: boolean;
+      pong: number;
+    };
+    assert.equal(apiRes.ok, true);
+    assert.equal(apiRes.pong, 42);
+
+    const status = projectTools.getWebAppPreviewStatus({ id: nodeStart.app!.id });
+    assert.equal(status.ok, true);
+    assert.equal(status.app?.status, 'running');
+
+    await projectTools.stopWebAppPreview({ id: nodeStart.app!.id });
+
+    // Confirm port is closed after stop
+    await assert.rejects(() => fetch(nodeStart.app!.url));
+
+    // Static mode automatically resolves a non-HTML script path (e.g. /sub/server.js) to sibling index.html
+    const subDir = path.join(tempRoot, 'sub');
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.writeFileSync(path.join(subDir, 'index.html'), '<h1>Sub Index</h1>', 'utf8');
+    fs.writeFileSync(path.join(subDir, 'server.js'), 'console.log("server");', 'utf8');
+    const resolvedStatic = await projectTools.startWebAppPreview({
+      rootDir: tempRoot,
+      entryPath: '/sub/server.js',
+      title: 'Resolved Sub',
+      approved: true,
+    });
+    assert.equal(resolvedStatic.ok, true);
+    assert.equal(resolvedStatic.app?.entryPath, '/sub/index.html');
+    const subBody = await fetch(resolvedStatic.app!.url).then((r) => r.text());
+    assert.match(subBody, /Sub Index/);
+    await projectTools.stopWebAppPreview({ id: resolvedStatic.app!.id });
+
+    // Failing command returns stderr cleanly
+    const badStart = await projectTools.startWebAppPreview({
+      command: 'node -e "console.error(\'boom_err\'); process.exit(1)"',
+      rootDir: tempRoot,
+      approved: true,
+      startupTimeoutMs: 5000,
+    });
+    assert.equal(badStart.ok, false);
+    assert.match(badStart.stderr || '', /boom_err/);
+  } finally {
+    await projectTools.stopAllWebAppPreviews();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('Express /api/project/webapp/* routes enforce loopback origin and manage live apps', async () => {
+  const app = createApiApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const crossSiteRes = await fetch(`${baseUrl}/api/project/webapp/list`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Sec-Fetch-Site': 'cross-site',
+      },
+      body: '{}',
+    });
+    assert.equal(crossSiteRes.status, 403);
+
+    const startRes = await fetch(`${baseUrl}/api/project/webapp/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionFiles: [{ filename: 'index.html', content: '<p>Express WebApp</p>' }],
+        title: 'Route Test',
+        approved: true,
+      }),
+    });
+    assert.equal(startRes.status, 200);
+    const startJson = (await startRes.json()) as { ok: boolean; app: LiveWebAppSession };
+    assert.equal(startJson.ok, true);
+    assert.ok(startJson.app.id);
+
+    const listRes = await fetch(`${baseUrl}/api/project/webapp/list`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const listJson = (await listRes.json()) as { ok: boolean; apps: LiveWebAppSession[] };
+    assert.equal(listJson.apps.some((a) => a.id === startJson.app.id), true);
+
+    const stopRes = await fetch(`${baseUrl}/api/project/webapp/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: startJson.app.id }),
+    });
+    assert.equal(stopRes.status, 200);
+  } finally {
+    await projectTools.stopAllWebAppPreviews();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('RightSidebarPanel renders super-small mini-tabs, WebAppPreviewPanel, and FilePreviewPanel Localhost trigger', () => {
+  const ws = createDefaultWorkspace();
+  const assembled = assembleContext(
+    {
+      coreInstruction: 'Helpful assistant.',
+      pinnedFacts: [],
+      retrievedMemories: [],
+      summaries: [],
+      conversationTurns: [],
+      currentUserMessage: '',
+    },
+    {
+      modelContextLimit: 8192,
+      outputReservePct: 20,
+      safetyMarginPct: 5,
+      templateType: 'ChatML',
+      allowEmptyUserMessage: true,
+    },
+  );
+  assert.equal(assembled.ok, true);
+  if (!assembled.ok) return;
+  const budget = buildTurnContextBudget(assembled.inspection);
+
+  const sampleApp: LiveWebAppSession = {
+    id: 'webapp_1',
+    title: 'Snake Game',
+    command: 'node server.js',
+    rootDir: 'C:\\proj',
+    port: 41234,
+    host: '127.0.0.1',
+    entryPath: '/',
+    baseUrl: 'http://127.0.0.1:41234',
+    url: 'http://127.0.0.1:41234/',
+    status: 'running',
+    startedAt: Date.now(),
+    logs: ['Listening on :41234'],
+  };
+
+  // Without webApps: no mini-tab strip
+  const noAppsHtml = renderToStaticMarkup(
+    React.createElement(RightSidebarPanel, {
+      mode: 'agent',
+      activeTab: 'explorer',
+      onSelectTab: () => {},
+      budget,
+      onUpdateTaskGoal: () => {},
+      memoryNotes: [],
+      includedMemoryIds: [],
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onOpenPromptInspector: () => {},
+      workspaceFiles: ws.workspaceFiles,
+      allowAiFileEdits: false,
+      onUploadWorkspaceFiles: () => {},
+      onToggleWorkspaceFileLock: () => {},
+      onDeleteWorkspaceFile: () => {},
+      onPreviewWorkspaceFile: () => {},
+    }),
+  );
+  assert.equal(noAppsHtml.includes('data-testid="right-sidebar-webapp-tabs"'), false);
+
+  // With webApps: mini-tab strip + close X button + iframe rendered
+  const withAppHtml = renderToStaticMarkup(
+    React.createElement(RightSidebarPanel, {
+      mode: 'agent',
+      activeTab: 'webapp',
+      onSelectTab: () => {},
+      budget,
+      onUpdateTaskGoal: () => {},
+      memoryNotes: [],
+      includedMemoryIds: [],
+      memoryRetrievalEnabled: true,
+      onToggleMemoryRetrieval: () => {},
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onOpenPromptInspector: () => {},
+      workspaceFiles: ws.workspaceFiles,
+      allowAiFileEdits: false,
+      onUploadWorkspaceFiles: () => {},
+      onToggleWorkspaceFileLock: () => {},
+      onDeleteWorkspaceFile: () => {},
+      onPreviewWorkspaceFile: () => {},
+      webApps: [sampleApp],
+      activeWebAppId: 'webapp_1',
+      onSelectWebApp: () => {},
+      onCloseWebApp: () => {},
+    }),
+  );
+  assert.ok(withAppHtml.includes('data-testid="right-sidebar-webapp-tabs"'));
+  assert.ok(withAppHtml.includes('data-testid="webapp-mini-tab-webapp_1"'));
+  assert.ok(withAppHtml.includes('data-testid="webapp-mini-tab-close-webapp_1"'));
+  assert.ok(withAppHtml.includes('data-testid="webapp-preview-iframe-webapp_1"'));
+  assert.ok(withAppHtml.includes('Snake Game'));
+
+  // Stopped WebAppPreviewPanel shows Restart banner
+  const stoppedHtml = renderToStaticMarkup(
+    React.createElement(WebAppPreviewPanel, {
+      app: { ...sampleApp, status: 'error', error: 'Crashed with exit 1' },
+      onRestart: () => {},
+      onClose: () => {},
+    }),
+  );
+  assert.ok(stoppedHtml.includes('data-testid="webapp-preview-stopped-banner"'));
+  assert.ok(stoppedHtml.includes('data-testid="webapp-preview-restart"'));
+
+  // FilePreviewPanel shows Localhost button on HTML files
+  const filePreviewHtml = renderToStaticMarkup(
+    React.createElement(FilePreviewPanel, {
+      file: {
+        id: 'f1',
+        filename: 'index.html',
+        title: 'Index',
+        language: 'html',
+        content: '<h1>Hello</h1>',
+        createdAt: Date.now(),
+      },
+      onClose: () => {},
+      onOpenInLocalhostTab: () => {},
+    }),
+  );
+  assert.ok(filePreviewHtml.includes('data-testid="file-preview-open-localhost"'));
+});

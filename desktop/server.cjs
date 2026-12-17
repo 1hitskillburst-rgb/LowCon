@@ -2068,6 +2068,35 @@ async function handleProjectToolsRoute(req, res, urlPath) {
           approved: body.approved === true,
         });
         break;
+      case '/api/project/webapp/start':
+        result = await projectTools.startWebAppPreview({
+          command: typeof body.command === 'string' ? body.command : '',
+          rootDir: typeof body.rootDir === 'string' ? body.rootDir : '',
+          sessionFiles: Array.isArray(body.sessionFiles) ? body.sessionFiles : [],
+          port: typeof body.port === 'number' ? body.port : undefined,
+          entryPath: typeof body.entryPath === 'string' ? body.entryPath : '/',
+          title: typeof body.title === 'string' ? body.title : '',
+          approved: body.approved === true,
+          startupTimeoutMs:
+            typeof body.startupTimeoutMs === 'number' ? body.startupTimeoutMs : undefined,
+        });
+        break;
+      case '/api/project/webapp/stop':
+        result = await projectTools.stopWebAppPreview({
+          id: typeof body.id === 'string' ? body.id : '',
+        });
+        break;
+      case '/api/project/webapp/stop-all':
+        result = await projectTools.stopAllWebAppPreviews();
+        break;
+      case '/api/project/webapp/status':
+        result = projectTools.getWebAppPreviewStatus({
+          id: typeof body.id === 'string' ? body.id : '',
+        });
+        break;
+      case '/api/project/webapp/list':
+        result = projectTools.listWebAppPreviews();
+        break;
       default:
         sendJson(res, 404, { error: `API route not found: POST ${urlPath}` });
         return;

@@ -29,12 +29,20 @@ export interface LastCheckRecord {
   summary?: string;
 }
 
+export interface LivePreviewRecord {
+  title: string;
+  url: string;
+  port: number;
+  command: string;
+}
+
 export interface AgentWorkingState {
   listedDirs: string[];
   inspectedFiles: Record<string, InspectedFileRecord>;
   modifiedFiles: Record<string, ModifiedFileRecord>;
   searchQueries: string[];
   lastCheck: LastCheckRecord | null;
+  livePreview?: LivePreviewRecord | null;
 }
 
 export type WorkingStateEvent =
@@ -62,6 +70,13 @@ export type WorkingStateEvent =
       timedOut?: boolean;
       serverProbe?: boolean;
       summary?: string;
+    }
+  | {
+      kind: 'preview_webapp';
+      title: string;
+      url: string;
+      port: number;
+      command: string;
     };
 
 export function createEmptyWorkingState(): AgentWorkingState {
@@ -160,6 +175,15 @@ export function recordToolActionInWorkingState(
       };
       return state;
     }
+    case 'preview_webapp': {
+      state.livePreview = {
+        title: event.title.trim().slice(0, 48),
+        url: event.url.trim().slice(0, 96),
+        port: event.port,
+        command: event.command.trim().slice(0, 72),
+      };
+      return state;
+    }
   }
 }
 
@@ -173,7 +197,8 @@ export function hasWorkingStateContent(
     Object.keys(state.inspectedFiles).length > 0 ||
     Object.keys(state.modifiedFiles).length > 0 ||
     state.searchQueries.length > 0 ||
-    state.lastCheck !== null
+    state.lastCheck !== null ||
+    Boolean(state.livePreview)
   );
 }
 
@@ -275,6 +300,10 @@ export function formatWorkingStateDigest(
           : `exit ${c.exitCode ?? 1}`;
     const tail = c.summary ? ` — ${c.summary}` : '';
     lines.push(`Last check: "${c.command}" (${outcome})${tail}`);
+  }
+
+  if (state.livePreview) {
+    lines.push(`Live preview: ${state.livePreview.title} @ ${state.livePreview.url}`);
   }
 
   const joined = lines.join('\n');
