@@ -3760,6 +3760,32 @@ async function probeLoopbackPort(port) {
   return null;
 }
 
+function probeHttpStatus(host, port, reqPath, timeoutMs = 600) {
+  return new Promise((resolve) => {
+    const req = http.get(
+      {
+        host: host === 'localhost' ? '::1' : host,
+        port,
+        path: reqPath || '/',
+        timeout: timeoutMs,
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode || 0);
+      },
+    );
+    req.on('timeout', () => {
+      try {
+        req.destroy();
+      } catch {
+        // ignore
+      }
+      resolve(0);
+    });
+    req.on('error', () => resolve(0));
+  });
+}
+
 function extractCandidatePortsFromOutput(text) {
   const ports = [];
   if (!text) return ports;
@@ -4157,12 +4183,34 @@ async function startWebAppPreview({
     }
   };
 
+  let effectiveCmd = trimmedCmd;
   let normalizedEntryPath = normalizeWebAppEntryPath(entryPath);
+
+  if (effectiveCmd && /^(?:node|python|python3|py|tsx|bun|deno)$/i.test(effectiveCmd)) {
+    const relScript = normalizedEntryPath.replace(/^\/+/, '').split(/[?#]/)[0];
+    const absScript = relScript ? path.resolve(cwd, relScript) : '';
+    if (
+      absScript &&
+      isInsideRoot(cwd, absScript) &&
+      fs.existsSync(absScript) &&
+      fs.statSync(absScript).isFile() &&
+      /\.(?:[cm]?js|[cm]?ts|py)$/i.test(absScript)
+    ) {
+      effectiveCmd = `${effectiveCmd} "${relScript}"`;
+      normalizedEntryPath = '/';
+    } else {
+      cleanupTempIfNeeded();
+      return {
+        ok: false,
+        error: `Command "${effectiveCmd}" is missing the server script filename (e.g. "${effectiveCmd} server.js").`,
+      };
+    }
+  }
 
   // Stop any existing server for the exact same project root + command (or requestedPort) so restarts are clean
   const existingToStop = [...activeWebApps.values()].filter(
     (inst) =>
-      (inst.rootDir === cwd && inst.command === (trimmedCmd || 'static-server')) ||
+      (inst.rootDir === cwd && inst.command === (effectiveCmd || 'static-server')) ||
       (requestedPort !== null && inst.port === requestedPort),
   );
   if (existingToStop.length > 0) {
@@ -4181,11 +4229,11 @@ async function startWebAppPreview({
     title,
     entryPath: normalizedEntryPath,
     rootDir: typeof rootDir === 'string' && rootDir.trim() ? rootDir : '',
-    command: trimmedCmd,
+    command: effectiveCmd,
   });
 
   // Mode A: Built-in static localhost server when no command is provided
-  if (!trimmedCmd) {
+  if (!effectiveCmd) {
     try {
       const filesInCwd = fs.readdirSync(cwd);
       const relEntry = normalizedEntryPath.replace(/^\/+/, '').split(/[?#]/)[0];
@@ -4307,7 +4355,7 @@ async function startWebAppPreview({
   const instance = {
     id: appId,
     title: displayTitle,
-    command: trimmedCmd,
+    command: effectiveCmd,
     rootDir: cwd,
     tempDir,
     port: assignedPort,
@@ -4322,11 +4370,11 @@ async function startWebAppPreview({
     exitCode: null,
     error: null,
     manualStop: false,
-    logs: [`$ ${trimmedCmd}`],
+    logs: [`$ ${effectiveCmd}`],
   };
 
   const useDetachedGroup = process.platform !== 'win32';
-  const child = spawn(trimmedCmd, {
+  const child = spawn(effectiveCmd, {
     cwd,
     shell: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -4464,6 +4512,20 @@ async function startWebAppPreview({
   instance.port = readyEndpoint.port;
   instance.host = readyEndpoint.host;
   instance.baseUrl = `http://${readyEndpoint.host}:${readyEndpoint.port}`;
+  if (normalizedEntryPath !== '/') {
+    const entryStatus = await probeHttpStatus(readyEndpoint.host, readyEndpoint.port, normalizedEntryPath);
+    if (entryStatus >= 400 || entryStatus === 0) {
+      const rootStatus = await probeHttpStatus(readyEndpoint.host, readyEndpoint.port, '/');
+      if (rootStatus >= 200 && rootStatus < 400) {
+        appendWebAppLog(
+          instance,
+          `[LowCon] Entry "${normalizedEntryPath}" returned HTTP ${entryStatus || 'no response'}; falling back to "/" (HTTP ${rootStatus}).`,
+        );
+        normalizedEntryPath = '/';
+      }
+    }
+  }
+  instance.entryPath = normalizedEntryPath;
   instance.url = `${instance.baseUrl}${normalizedEntryPath}`;
   instance.status = 'running';
   activeWebApps.set(instance.id, instance);

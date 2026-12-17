@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createApiApp } from '../server.ts';
 import { FilePreviewPanel } from '../src/components/chat/FilePreviewPanel.tsx';
 import { RightSidebarPanel } from '../src/components/chat/RightSidebarPanel.tsx';
-import { WebAppPreviewPanel } from '../src/components/chat/WebAppPreviewPanel.tsx';
+import { WebAppPreviewPanel, WebAppSidebarPanel } from '../src/components/chat/WebAppPreviewPanel.tsx';
 import { assembleContext, buildTurnContextBudget } from '../src/core/context.ts';
 import {
   parsePreviewWebAppArgs,
@@ -235,6 +235,52 @@ server.listen(port, '127.0.0.1', () => {
     assert.match(subBody, /Sub Index/);
     await projectTools.stopWebAppPreview({ id: resolvedStatic.app!.id });
 
+    // Bare runtime command ("node") + script in entryPath ("/server.cjs") resolves cleanly
+    const bareRuntime = await projectTools.startWebAppPreview({
+      command: 'node',
+      rootDir: tempRoot,
+      entryPath: '/server.cjs',
+      title: 'Bare Node',
+      approved: true,
+      startupTimeoutMs: 10000,
+    });
+    assert.equal(bareRuntime.ok, true, bareRuntime.error);
+    assert.equal(bareRuntime.app?.entryPath, '/');
+    const bareHtml = await fetch(bareRuntime.app!.url).then((r) => r.text());
+    assert.match(bareHtml, /Backend App/);
+    await projectTools.stopWebAppPreview({ id: bareRuntime.app!.id });
+
+    // Subfolder server serving only "/" automatically falls back from 500/404 "/sub/index.html" to "/"
+    fs.writeFileSync(
+      path.join(subDir, 'root-only-server.cjs'),
+      `const http = require('node:http');
+const server = http.createServer((req, res) => {
+  if (req.url === '/') {
+    res.setHeader('Content-Type', 'text/html');
+    res.end('<h1>Root Fallback OK</h1>');
+    return;
+  }
+  res.statusCode = 500;
+  res.end('Server error');
+});
+server.listen(Number(process.env.PORT || 0), '127.0.0.1');
+`,
+      'utf8',
+    );
+    const fallbackRes = await projectTools.startWebAppPreview({
+      command: 'node sub/root-only-server.cjs',
+      rootDir: tempRoot,
+      entryPath: '/sub/index.html',
+      title: 'Fallback App',
+      approved: true,
+      startupTimeoutMs: 10000,
+    });
+    assert.equal(fallbackRes.ok, true, fallbackRes.error);
+    assert.equal(fallbackRes.app?.entryPath, '/');
+    const fallbackBody = await fetch(fallbackRes.app!.url).then((r) => r.text());
+    assert.match(fallbackBody, /Root Fallback OK/);
+    await projectTools.stopWebAppPreview({ id: fallbackRes.app!.id });
+
     // Failing command returns stderr cleanly
     const badStart = await projectTools.startWebAppPreview({
       command: 'node -e "console.error(\'boom_err\'); process.exit(1)"',
@@ -302,7 +348,7 @@ test('Express /api/project/webapp/* routes enforce loopback origin and manage li
   }
 });
 
-test('RightSidebarPanel renders super-small mini-tabs, WebAppPreviewPanel, and FilePreviewPanel Localhost trigger', () => {
+test('WebAppSidebarPanel renders Chrome-style tabs, close button, iframe, and RightSidebarPanel stays clean', () => {
   const ws = createDefaultWorkspace();
   const assembled = assembleContext(
     {
@@ -340,9 +386,10 @@ test('RightSidebarPanel renders super-small mini-tabs, WebAppPreviewPanel, and F
     logs: ['Listening on :41234'],
   };
 
-  // Without webApps: no mini-tab strip
-  const noAppsHtml = renderToStaticMarkup(
+  // Compact RightSidebarPanel remains purely Directory/Context without webapp tabs
+  const rightSidebarHtml = renderToStaticMarkup(
     React.createElement(RightSidebarPanel, {
+      floatingWindow: true,
       mode: 'agent',
       activeTab: 'explorer',
       onSelectTab: () => {},
@@ -363,40 +410,39 @@ test('RightSidebarPanel renders super-small mini-tabs, WebAppPreviewPanel, and F
       onPreviewWorkspaceFile: () => {},
     }),
   );
-  assert.equal(noAppsHtml.includes('data-testid="right-sidebar-webapp-tabs"'), false);
+  assert.equal(rightSidebarHtml.includes('data-testid="webapp-chrome-tabstrip"'), false);
 
-  // With webApps: mini-tab strip + close X button + iframe rendered
-  const withAppHtml = renderToStaticMarkup(
-    React.createElement(RightSidebarPanel, {
-      mode: 'agent',
-      activeTab: 'webapp',
-      onSelectTab: () => {},
-      budget,
-      onUpdateTaskGoal: () => {},
-      memoryNotes: [],
-      includedMemoryIds: [],
-      memoryRetrievalEnabled: true,
-      onToggleMemoryRetrieval: () => {},
-      hoveredSegment: null,
-      onHoverSegment: () => {},
-      onOpenPromptInspector: () => {},
-      workspaceFiles: ws.workspaceFiles,
-      allowAiFileEdits: false,
-      onUploadWorkspaceFiles: () => {},
-      onToggleWorkspaceFileLock: () => {},
-      onDeleteWorkspaceFile: () => {},
-      onPreviewWorkspaceFile: () => {},
+  // Big right WebAppSidebarPanel renders Chrome-style tabs, X button, resize handle, and iframe
+  const bigPanelHtml = renderToStaticMarkup(
+    React.createElement(WebAppSidebarPanel, {
       webApps: [sampleApp],
       activeWebAppId: 'webapp_1',
       onSelectWebApp: () => {},
       onCloseWebApp: () => {},
+      onResizeWidth: () => {},
+      width: 580,
     }),
   );
-  assert.ok(withAppHtml.includes('data-testid="right-sidebar-webapp-tabs"'));
-  assert.ok(withAppHtml.includes('data-testid="webapp-mini-tab-webapp_1"'));
-  assert.ok(withAppHtml.includes('data-testid="webapp-mini-tab-close-webapp_1"'));
-  assert.ok(withAppHtml.includes('data-testid="webapp-preview-iframe-webapp_1"'));
-  assert.ok(withAppHtml.includes('Snake Game'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-sidebar-panel"'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-chrome-tabstrip"'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-chrome-tab-webapp_1"'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-chrome-tab-close-webapp_1"'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-iframe-webapp_1"'));
+  assert.ok(bigPanelHtml.includes('data-testid="right-sidebar-resizer"'));
+  assert.ok(bigPanelHtml.includes('Snake Game'));
+
+  // Hidden WebAppSidebarPanel preserves iframe DOM with class="hidden"
+  const hiddenPanelHtml = renderToStaticMarkup(
+    React.createElement(WebAppSidebarPanel, {
+      webApps: [sampleApp],
+      activeWebAppId: 'webapp_1',
+      onSelectWebApp: () => {},
+      onCloseWebApp: () => {},
+      hidden: true,
+    }),
+  );
+  assert.ok(hiddenPanelHtml.includes('data-testid="webapp-preview-iframe-webapp_1"'));
+  assert.ok(hiddenPanelHtml.includes('class="hidden"'));
 
   // Stopped WebAppPreviewPanel shows Restart banner
   const stoppedHtml = renderToStaticMarkup(
