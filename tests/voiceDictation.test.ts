@@ -401,11 +401,22 @@ test('desktop/voiceTranscribe.cjs validates WAV, checks local Whisper cache only
           headers: { 'Content-Type': 'audio/wav' },
           body: silentWav,
         });
-        assert.equal(okResp.status, 200);
-        const okJson = (await okResp.json()) as { ok: boolean; text: string; engine: string };
-        assert.equal(okJson.ok, true);
-        assert.equal(typeof okJson.text, 'string');
-        assert.equal(okJson.engine, 'windows-speech');
+        const okJson = (await okResp.json()) as {
+          ok: boolean;
+          text?: string;
+          engine?: string;
+          error?: string;
+        };
+        if (okResp.status === 200) {
+          assert.equal(okJson.ok, true);
+          assert.equal(typeof okJson.text, 'string');
+          assert.equal(okJson.engine, 'windows-speech');
+        } else {
+          // Headless Windows Server CI runners often have zero System.Speech recognizers installed
+          assert.equal(okResp.status, 500);
+          assert.equal(okJson.ok, false);
+          assert.match(okJson.error ?? '', /No offline Windows Speech Recognition recognizer/i);
+        }
 
         const afterTmpCount = fs
           .readdirSync(os.tmpdir())
