@@ -412,10 +412,20 @@ test('WebAppSidebarPanel renders Chrome-style tabs, close button, iframe, and Ri
   );
   assert.equal(rightSidebarHtml.includes('data-testid="webapp-chrome-tabstrip"'), false);
 
-  // Big right WebAppSidebarPanel renders Chrome-style tabs, X button, resize handle, and iframe
+  // Big right WebAppSidebarPanel renders Chrome-style curved tabs, omnibox with port, X button, resize handle, and iframe
   const bigPanelHtml = renderToStaticMarkup(
     React.createElement(WebAppSidebarPanel, {
-      webApps: [sampleApp],
+      webApps: [
+        sampleApp,
+        {
+          ...sampleApp,
+          id: 'webapp_2',
+          title: 'Notes App',
+          port: 41235,
+          baseUrl: 'http://127.0.0.1:41235',
+          url: 'http://127.0.0.1:41235/',
+        },
+      ],
       activeWebAppId: 'webapp_1',
       onSelectWebApp: () => {},
       onCloseWebApp: () => {},
@@ -426,10 +436,20 @@ test('WebAppSidebarPanel renders Chrome-style tabs, close button, iframe, and Ri
   assert.ok(bigPanelHtml.includes('data-testid="webapp-sidebar-panel"'));
   assert.ok(bigPanelHtml.includes('data-testid="webapp-chrome-tabstrip"'));
   assert.ok(bigPanelHtml.includes('data-testid="webapp-chrome-tab-webapp_1"'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-chrome-tab-webapp_2"'));
   assert.ok(bigPanelHtml.includes('data-testid="webapp-chrome-tab-close-webapp_1"'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-back"'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-forward"'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-reload"'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-omnibox"'));
+  assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-origin"'));
+  assert.ok(bigPanelHtml.includes('127.0.0.1:41234'));
+  assert.equal(bigPanelHtml.includes('border-[var(--lc-success)]/30'), false);
   assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-iframe-webapp_1"'));
   assert.ok(bigPanelHtml.includes('data-testid="right-sidebar-resizer"'));
   assert.ok(bigPanelHtml.includes('Snake Game'));
+  assert.ok(bigPanelHtml.includes('Notes App'));
+  assert.ok(bigPanelHtml.includes('A 10 10 0 0 1 0 10'));
 
   // Hidden WebAppSidebarPanel preserves iframe DOM with class="hidden"
   const hiddenPanelHtml = renderToStaticMarkup(
