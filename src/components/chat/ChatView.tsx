@@ -19,6 +19,7 @@ import {
   FileText,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   GitCompareArrows,
   Globe,
   Image,
@@ -27,6 +28,7 @@ import {
   MicOff,
   MinusCircle,
   Paperclip,
+  Pencil,
   Pin,
   Plug,
   RotateCcw,
@@ -747,6 +749,8 @@ interface ChatViewProps {
   workspaceFilenames?: Set<string>;
   onSaveArtifactToWorkspaceFiles?: (file: GeneratedFileArtifact) => void;
   onRetryUserMessage?: (messageId: string) => void;
+  onEditUserMessage?: (messageId: string, nextPrompt: string) => void;
+  onBranchFromUserMessage?: (messageId: string) => void;
   onContinueMessage?: (messageId: string) => void;
   pendingToolApproval?: PendingToolApproval | null;
   onResolveToolApproval?: (decision: 'allow' | 'deny') => void;
@@ -832,6 +836,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   workspaceFilenames,
   onSaveArtifactToWorkspaceFiles,
   onRetryUserMessage,
+  onEditUserMessage,
+  onBranchFromUserMessage,
   onContinueMessage,
   pendingToolApproval = null,
   onResolveToolApproval,
@@ -848,6 +854,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const shouldAutoScrollRef = useRef(true);
   const prevMessageCountRef = useRef(session.messages.length);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editingMessageDraft, setEditingMessageDraft] = useState('');
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [savedNoteMsgId, setSavedNoteMsgId] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -1875,36 +1883,93 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         msg.attachedFiles && msg.attachedFiles.length > 0
                           ? msg.content.replace(/\n\n\[Attached local file[\s\S]*$/, '')
                           : msg.content;
+                      const isEditingThis = editingMessageId === msg.id;
+                      const commitMessageEdit = () => {
+                        if (!onEditUserMessage || isGenerating) return;
+                        const trimmed = editingMessageDraft.trim();
+                        if (!trimmed) return;
+                        setEditingMessageId(null);
+                        setEditingMessageDraft('');
+                        onEditUserMessage(msg.id, trimmed);
+                      };
                       return (
                         <div
                           className={`space-y-1.5 ${
                             isUserRightAligned ? 'flex flex-col items-end' : ''
                           }`}
                         >
-                          <div
-                            data-testid={
-                              isUserRightAligned ? `user-bubble-right-${msg.id}` : undefined
-                            }
-                            className={`space-y-2 text-[length:calc(15px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-ink)] ${
-                              isUserRightAligned
-                                ? 'max-w-[85%] rounded-[14px] rounded-tr-[4px] border border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/12 px-4 py-2.5 sm:max-w-[78%]'
-                                : 'border-l-[3px] border-[var(--lc-quote-bar)] py-0.5 pl-4'
-                            }`}
-                          >
-                            {((msg.attachedFiles && msg.attachedFiles.length > 0) ||
-                              (msg.attachedImages && msg.attachedImages.length > 0)) && (
-                              <UploadPreviewStrip
-                                variant="message"
-                                messageId={msg.id}
-                                files={msg.attachedFiles ?? []}
-                                images={msg.attachedImages ?? []}
-                                onPreviewImage={(img) => setLightboxImage(img)}
+                          {isEditingThis ? (
+                            <div
+                              data-testid={`edit-user-message-box-${msg.id}`}
+                              className="w-full max-w-[92%] space-y-2 rounded-[12px] border border-[var(--lc-accent)]/60 bg-[var(--lc-surface)] p-3"
+                            >
+                              <textarea
+                                data-testid={`edit-user-message-input-${msg.id}`}
+                                aria-label="Edit message"
+                                autoFocus
+                                rows={Math.min(8, Math.max(2, editingMessageDraft.split('\n').length))}
+                                value={editingMessageDraft}
+                                onChange={(e) => setEditingMessageDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    setEditingMessageId(null);
+                                    setEditingMessageDraft('');
+                                  } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                                    e.preventDefault();
+                                    commitMessageEdit();
+                                  }
+                                }}
+                                className="w-full resize-y bg-transparent text-[length:calc(14.5px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-surf-ink)] focus:outline-none"
                               />
-                            )}
-                            <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                              <PromptMathText content={displayPromptText} latexEnabled={latexEnabled} />
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingMessageId(null);
+                                    setEditingMessageDraft('');
+                                  }}
+                                  className="rounded-[7px] border border-[var(--lc-surf-line)] px-2.5 py-1 text-[12px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`save-edit-user-message-${msg.id}`}
+                                  disabled={isGenerating || !editingMessageDraft.trim()}
+                                  onClick={commitMessageEdit}
+                                  className="rounded-[7px] bg-[var(--lc-accent)] px-3 py-1 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)] disabled:opacity-45"
+                                >
+                                  Save &amp; Resend
+                                </button>
+                              </div>
                             </div>
-                          </div>
+                          ) : (
+                            <div
+                              data-testid={
+                                isUserRightAligned ? `user-bubble-right-${msg.id}` : undefined
+                              }
+                              className={`space-y-2 text-[length:calc(15px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-ink)] ${
+                                isUserRightAligned
+                                  ? 'max-w-[85%] rounded-[14px] rounded-tr-[4px] border border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/12 px-4 py-2.5 sm:max-w-[78%]'
+                                  : 'border-l-[3px] border-[var(--lc-quote-bar)] py-0.5 pl-4'
+                              }`}
+                            >
+                              {((msg.attachedFiles && msg.attachedFiles.length > 0) ||
+                                (msg.attachedImages && msg.attachedImages.length > 0)) && (
+                                <UploadPreviewStrip
+                                  variant="message"
+                                  messageId={msg.id}
+                                  files={msg.attachedFiles ?? []}
+                                  images={msg.attachedImages ?? []}
+                                  onPreviewImage={(img) => setLightboxImage(img)}
+                                />
+                              )}
+                              <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                                <PromptMathText content={displayPromptText} latexEnabled={latexEnabled} />
+                              </div>
+                            </div>
+                          )}
 
                           <div
                             className={`flex flex-wrap items-center gap-2 ${
@@ -1932,6 +1997,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               )}
                               <span>{copiedKey === `user:${msg.id}` ? 'Copied' : 'Copy'}</span>
                             </button>
+
+                            {onEditUserMessage && !isEditingThis && (
+                              <button
+                                type="button"
+                                data-testid={`edit-user-message-${msg.id}`}
+                                disabled={isGenerating}
+                                onClick={() => {
+                                  setEditingMessageId(msg.id);
+                                  setEditingMessageDraft(displayPromptText.trim() ? displayPromptText : msg.content);
+                                }}
+                                title={
+                                  isGenerating
+                                    ? 'Wait for the current response to finish before editing'
+                                    : 'Edit and resend from here'
+                                }
+                                className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[12px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)] disabled:cursor-not-allowed disabled:opacity-45"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+
+                            {onBranchFromUserMessage && (
+                              <button
+                                type="button"
+                                data-testid={`branch-user-message-${msg.id}`}
+                                onClick={() => onBranchFromUserMessage(msg.id)}
+                                title="Fork into a new session from this message"
+                                className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[12px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                              >
+                                <GitBranch className="h-3.5 w-3.5" />
+                                <span>Branch</span>
+                              </button>
+                            )}
 
                             {onRetryUserMessage && (
                               <button

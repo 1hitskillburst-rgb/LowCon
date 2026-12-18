@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Edit3, Plus, Settings, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Edit3, Pin, PinOff, Plus, Search, Settings, Trash2, X } from 'lucide-react';
 import {
   LEFT_SIDEBAR_DEFAULT,
   LEFT_SIDEBAR_MAX,
@@ -22,6 +22,7 @@ interface SidebarNavProps {
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   onRenameSession?: (sessionId: string, nextTitle: string) => void;
+  onTogglePinSession?: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
   username?: string;
   avatarDataUrl?: string;
@@ -43,6 +44,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onSelectSession,
   onNewSession,
   onRenameSession,
+  onTogglePinSession,
   onDeleteSession,
   username,
   avatarDataUrl,
@@ -55,6 +57,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 }) => {
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
+  const [sessionSearch, setSessionSearch] = useState('');
 
   const commitSessionRename = () => {
     if (!editingSessionId) return;
@@ -69,7 +72,19 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   const isAgentView = currentTab === 'agent';
   const chatSessions = sessions.filter((s) => (s.kind ?? 'chat') === 'chat');
   const agentSessions = sessions.filter((s) => s.kind === 'agent');
-  const visibleSessions = isAgentView ? agentSessions : chatSessions;
+  const tabSessions = isAgentView ? agentSessions : chatSessions;
+  const visibleSessions = useMemo(() => {
+    const q = sessionSearch.trim().toLowerCase();
+    const filtered = q
+      ? tabSessions.filter((s) => {
+          if (s.title.toLowerCase().includes(q)) return true;
+          return s.messages.some((m) => m.content.toLowerCase().includes(q));
+        })
+      : tabSessions;
+    return [...filtered].sort(
+      (a, b) => Number(b.isPinned === true) - Number(a.isPinned === true),
+    );
+  }, [tabSessions, sessionSearch]);
 
   const navItems: Array<{ id: NavigationTab; label: string; count?: number }> = [
     { id: 'chat', label: 'Chat', count: chatSessions.length },
@@ -137,13 +152,42 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       </nav>
 
       {/* Recent Sessions Section */}
-      <div className="mt-6 flex items-center justify-between">
+      <div className="mt-5 flex items-center justify-between">
         <span className="text-[11px] font-bold tracking-wider text-[var(--lc-side-mute)]">
           {isAgentView ? 'AGENT SESSIONS' : 'RECENT SESSIONS'}
         </span>
       </div>
 
+      <div className="mt-2 flex h-[30px] shrink-0 items-center gap-1.5 rounded-[8px] border border-[var(--lc-line)]/75 bg-[var(--lc-surface)]/45 px-2 focus-within:border-[var(--lc-accent)]/60">
+        <Search className="h-3.5 w-3.5 shrink-0 text-[var(--lc-side-mute)]" />
+        <input
+          type="text"
+          data-testid="sidebar-session-search"
+          aria-label="Search sessions"
+          value={sessionSearch}
+          onChange={(e) => setSessionSearch(e.target.value)}
+          placeholder="Search titles or messages..."
+          className="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--lc-side-ink)] placeholder:text-[var(--lc-side-mute)] focus:outline-none"
+        />
+        {sessionSearch && (
+          <button
+            type="button"
+            data-testid="sidebar-session-search-clear"
+            aria-label="Clear session search"
+            onClick={() => setSessionSearch('')}
+            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)]"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+
       <div className="mt-1.5 flex-1 space-y-1 overflow-y-auto pr-0.5">
+        {visibleSessions.length === 0 && (
+          <div className="px-2.5 py-4 text-center text-[12px] text-[var(--lc-side-mute)]">
+            No matching sessions.
+          </div>
+        )}
         {visibleSessions.map((session) => {
           const sessionKind = session.kind ?? 'chat';
           const isActive =
@@ -151,9 +195,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             ((sessionKind === 'agent' && currentTab === 'agent') ||
               (sessionKind === 'chat' && currentTab === 'chat'));
           const isGeneratingHere = generatingSessionId === session.id;
+          const isPinned = session.isPinned === true;
           return (
             <div
               key={session.id}
+              data-testid={`sidebar-session-row-${session.id}`}
               className={`group relative flex items-center rounded-[9px] transition-colors ${
                 isActive ? 'bg-[var(--lc-surface)] shadow-2xs' : 'hover:bg-[var(--lc-hover)]'
               }`}
@@ -195,11 +241,17 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                       setEditingSessionId(session.id);
                       setTitleDraft(session.title);
                     }}
-                    className={`flex h-8 min-w-0 flex-1 items-center gap-1.5 pr-2 pl-2.5 text-left text-[13px] ${
+                    className={`flex h-8 min-w-0 flex-1 items-center gap-1.5 pr-1.5 pl-2.5 text-left text-[13px] ${
                       isActive ? 'font-medium text-[var(--lc-surf-ink)]' : 'text-[var(--lc-side-ink2)]'
                     }`}
                     title={session.title}
                   >
+                    {isPinned && (
+                      <Pin
+                        aria-label="Pinned session"
+                        className="h-3 w-3 shrink-0 text-[var(--lc-accent)]"
+                      />
+                    )}
                     <span className="min-w-0 flex-1 truncate">{session.title}</span>
                     {isGeneratingHere && (
                       <span
@@ -208,6 +260,22 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                       />
                     )}
                   </button>
+                  {onTogglePinSession && (
+                    <button
+                      type="button"
+                      data-testid={`pin-session-${session.id}`}
+                      onClick={() => onTogglePinSession(session.id)}
+                      aria-label={
+                        isPinned
+                          ? `Unpin session ${session.title}`
+                          : `Pin session ${session.title}`
+                      }
+                      title={isPinned ? 'Unpin session' : 'Pin session'}
+                      className="mr-0.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-accent)] group-hover:flex focus:flex"
+                    >
+                      {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+                    </button>
+                  )}
                   {onRenameSession && (
                     <button
                       type="button"
@@ -223,7 +291,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                       <Edit3 className="h-3 w-3" />
                     </button>
                   )}
-                  {visibleSessions.length > 1 && (
+                  {tabSessions.length > 1 && (
                     <button
                       type="button"
                       onClick={() => onDeleteSession(session.id)}

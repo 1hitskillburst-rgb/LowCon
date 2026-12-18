@@ -323,6 +323,7 @@ export interface Session {
   subtitle: string;
   createdAt: number;
   updatedAt: number;
+  isPinned?: boolean;
   taskGoal?: string;
   activePlan?: AgentPlanStep[];
   messages: ChatMessage[];

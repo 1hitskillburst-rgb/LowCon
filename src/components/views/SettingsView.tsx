@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Clock,
   Cpu,
+  Download,
   FolderLock,
   FolderOpen,
   Gauge,
@@ -18,6 +19,7 @@ import {
   Trash2,
   Type,
   Unlock,
+  Upload,
   Wrench,
   X,
 } from 'lucide-react';
@@ -155,6 +157,11 @@ interface SettingsViewProps {
   onLockVault: (passphrase: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   onLockActiveVaultNow?: () => void;
   onDisableVaultEncryption?: () => void;
+  onExportWorkspaceBackup?: () => void;
+  onParseWorkspaceBackup?: (rawJson: string) =>
+    | { ok: true; stats: { sessions: number; messages: number; memoryNotes: number; workspaceFiles: number; models: number }; exportedAt: number; payload: string }
+    | { ok: false; error: string };
+  onImportWorkspaceBackup?: (rawJson: string, mode: 'merge' | 'replace') => { ok: true } | { ok: false; error: string };
   onClearDiagnostics: () => void;
   leftSidebarOpen?: boolean;
   onToggleLeftSidebar?: () => void;
@@ -317,6 +324,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onLockVault,
   onLockActiveVaultNow,
   onDisableVaultEncryption,
+  onExportWorkspaceBackup,
+  onParseWorkspaceBackup,
+  onImportWorkspaceBackup,
   onClearDiagnostics,
   leftSidebarOpen = true,
   onToggleLeftSidebar,
@@ -336,6 +346,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [vaultPassphrase, setVaultPassphrase] = useState('');
   const [vaultConfirm, setVaultConfirm] = useState('');
   const [vaultError, setVaultError] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [pendingBackup, setPendingBackup] = useState<{
+    filename: string;
+    rawJson: string;
+    exportedAt: number;
+    stats: { sessions: number; messages: number; memoryNotes: number; workspaceFiles: number; models: number };
+  } | null>(null);
+  const [confirmReplaceBackup, setConfirmReplaceBackup] = useState(false);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isSealing, setIsSealing] = useState(false);
   const [showThemeMenu, setShowThemeMenu] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
@@ -2675,6 +2694,171 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </section>
                     );
                   })()}
+
+                  {(onExportWorkspaceBackup || onImportWorkspaceBackup) && (
+                    <section className="py-6" data-testid="workspace-backup-section">
+                      <SectionHeading
+                        icon={Download}
+                        title="Workspace Backup (Export / Import)"
+                        description="Export all chats, agent tasks, memory notes, workspace files, and settings as a local JSON file, or restore by merging or replacing."
+                      />
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {onExportWorkspaceBackup && (
+                          <button
+                            type="button"
+                            data-testid="export-workspace-backup-btn"
+                            onClick={() => {
+                              onExportWorkspaceBackup();
+                              setBackupNotice({ kind: 'ok', text: 'Backup downloaded as JSON.' });
+                            }}
+                            className={PRIMARY_BTN_CLASS}
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>Export Backup (.json)</span>
+                          </button>
+                        )}
+                        {onImportWorkspaceBackup && onParseWorkspaceBackup && (
+                          <>
+                            <input
+                              ref={backupFileInputRef}
+                              type="file"
+                              accept=".json,application/json"
+                              data-testid="import-workspace-backup-input"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (!file) return;
+                                setBackupNotice(null);
+                                setConfirmReplaceBackup(false);
+                                try {
+                                  const raw = await file.text();
+                                  const parsed = onParseWorkspaceBackup(raw);
+                                  if (!parsed.ok) {
+                                    setPendingBackup(null);
+                                    setBackupNotice({ kind: 'err', text: parsed.error });
+                                    return;
+                                  }
+                                  setPendingBackup({
+                                    filename: file.name,
+                                    rawJson: parsed.payload,
+                                    exportedAt: parsed.exportedAt,
+                                    stats: parsed.stats,
+                                  });
+                                } catch (err) {
+                                  setPendingBackup(null);
+                                  setBackupNotice({
+                                    kind: 'err',
+                                    text: `Could not read backup file: ${err instanceof Error ? err.message : String(err)}`,
+                                  });
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              data-testid="import-workspace-backup-btn"
+                              onClick={() => backupFileInputRef.current?.click()}
+                              className={SECONDARY_BTN_CLASS}
+                            >
+                              <Upload className="h-3.5 w-3.5" />
+                              <span>Import Backup (.json)</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      {pendingBackup && onImportWorkspaceBackup && (
+                        <div
+                          data-testid="workspace-backup-preview"
+                          className="mt-3.5 space-y-2.5 rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-panel)]/55 p-3.5 text-[12.5px]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-[var(--lc-surf-ink)]">
+                              {pendingBackup.filename}
+                            </span>
+                            <span className="text-[11.5px] text-[var(--lc-surf-mute)]">
+                              {new Date(pendingBackup.exportedAt).toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="text-[var(--lc-surf-ink2)]">
+                            {pendingBackup.stats.sessions} sessions · {pendingBackup.stats.messages} messages ·{' '}
+                            {pendingBackup.stats.memoryNotes} memory notes ·{' '}
+                            {pendingBackup.stats.workspaceFiles} files
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              data-testid="workspace-backup-merge-btn"
+                              onClick={() => {
+                                const res = onImportWorkspaceBackup(pendingBackup.rawJson, 'merge');
+                                if (!res.ok) {
+                                  setBackupNotice({ kind: 'err', text: res.error });
+                                  return;
+                                }
+                                setPendingBackup(null);
+                                setConfirmReplaceBackup(false);
+                                setBackupNotice({ kind: 'ok', text: 'Backup merged into current workspace.' });
+                              }}
+                              className={PRIMARY_BTN_CLASS}
+                            >
+                              Merge with current
+                            </button>
+                            {!confirmReplaceBackup ? (
+                              <button
+                                type="button"
+                                data-testid="workspace-backup-replace-btn"
+                                onClick={() => setConfirmReplaceBackup(true)}
+                                className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[var(--lc-danger)]/40 px-3 text-[12.5px] font-medium text-[var(--lc-danger)] transition-colors hover:bg-[var(--lc-danger)]/10"
+                              >
+                                Replace current
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid="workspace-backup-confirm-replace-btn"
+                                onClick={() => {
+                                  const res = onImportWorkspaceBackup(pendingBackup.rawJson, 'replace');
+                                  if (!res.ok) {
+                                    setBackupNotice({ kind: 'err', text: res.error });
+                                    return;
+                                  }
+                                  setPendingBackup(null);
+                                  setConfirmReplaceBackup(false);
+                                  setBackupNotice({ kind: 'ok', text: 'Current workspace replaced from backup.' });
+                                }}
+                                className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[var(--lc-danger)] px-3 text-[12.5px] font-semibold text-[var(--lc-danger-contrast)] transition-opacity hover:opacity-90"
+                              >
+                                Confirm Replace
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPendingBackup(null);
+                                setConfirmReplaceBackup(false);
+                              }}
+                              className={SECONDARY_BTN_CLASS}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {backupNotice && (
+                        <div
+                          role={backupNotice.kind === 'err' ? 'alert' : 'status'}
+                          className={`mt-2.5 text-[12px] font-medium ${
+                            backupNotice.kind === 'err'
+                              ? 'text-[var(--lc-danger)]'
+                              : 'text-[var(--lc-success)]'
+                          }`}
+                        >
+                          {backupNotice.text}
+                        </div>
+                      )}
+                    </section>
+                  )}
 
                   <section className="py-6">
                     <SectionHeading

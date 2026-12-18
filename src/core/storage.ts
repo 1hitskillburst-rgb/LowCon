@@ -819,13 +819,20 @@ export function isVaultSealed(accountId = getActiveAccountId()): boolean {
   }
 }
 
-function normalizeUnsealedWorkspaceObject(
+export function normalizeUnsealedWorkspaceObject(
   parsed: Partial<PersistedWorkspace>,
   logger: DiagnosticLogger,
 ): { workspace: PersistedWorkspace; prunedCount: number } {
   if (!parsed || !Array.isArray(parsed.sessions) || parsed.sessions.length === 0) {
     throw new Error('Stored workspace is missing sessions array.');
   }
+
+  const normalizedSessions: Session[] = parsed.sessions.map((s) => ({
+    ...s,
+    ...(s.isPinned === true ? { isPinned: true } : {}),
+    ...(s.isPinned !== true && 'isPinned' in s ? { isPinned: false } : {}),
+    messages: Array.isArray(s.messages) ? s.messages : [],
+  }));
 
   const defaults = createDefaultWorkspace();
   const rawModels =
@@ -837,9 +844,9 @@ function normalizeUnsealedWorkspaceObject(
       : models[0].id;
   const activeSessionId =
     typeof parsed.activeSessionId === 'string' &&
-    parsed.sessions.some((s) => s.id === parsed.activeSessionId)
+    normalizedSessions.some((s) => s.id === parsed.activeSessionId)
       ? parsed.activeSessionId
-      : parsed.sessions[0].id;
+      : normalizedSessions[0].id;
 
   const mergedTheme: ThemeSettings = {
     ...createDefaultTheme(),
@@ -853,7 +860,7 @@ function normalizeUnsealedWorkspaceObject(
 
   const sanitizedSettings = sanitizeLoadedSettings(defaults.settings, parsed.settings, mergedTheme);
   const pruned = pruneExpiredSessions(
-    parsed.sessions,
+    normalizedSessions,
     activeSessionId,
     sanitizedSettings.chatRetentionPeriod ?? 'forever',
   );
@@ -919,6 +926,99 @@ export function loadUnsealedWorkspace(
       storageWarning: `Local storage could not be read (${msg}). Initialized a fresh local workspace.`,
     };
   }
+}
+
+export interface WorkspaceBackupEnvelope {
+  app: 'LowCon';
+  formatVersion: 1;
+  exportedAt: number;
+  accountId: string;
+  workspace: PersistedWorkspace;
+}
+
+export interface WorkspaceBackupStats {
+  sessions: number;
+  messages: number;
+  memoryNotes: number;
+  workspaceFiles: number;
+  models: number;
+}
+
+export function createWorkspaceBackupJson(
+  workspace: PersistedWorkspace,
+  accountId = getActiveAccountId(),
+): string {
+  const envelope: WorkspaceBackupEnvelope = {
+    app: 'LowCon',
+    formatVersion: 1,
+    exportedAt: Date.now(),
+    accountId: sanitizeAccountId(accountId),
+    workspace,
+  };
+  return JSON.stringify(envelope, null, 2);
+}
+
+export function parseWorkspaceBackupJson(
+  rawText: string,
+  logger: DiagnosticLogger,
+):
+  | {
+      ok: true;
+      workspace: PersistedWorkspace;
+      stats: WorkspaceBackupStats;
+      exportedAt: number;
+      accountId: string;
+    }
+  | { ok: false; error: string } {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Backup file is empty.' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, error: 'Backup file is not valid JSON.' };
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return { ok: false, error: 'Backup file must contain a JSON object.' };
+  }
+  const obj = parsed as Partial<WorkspaceBackupEnvelope> & Partial<PersistedWorkspace>;
+  const candidate =
+    obj.app === 'LowCon' && obj.workspace && typeof obj.workspace === 'object'
+      ? obj.workspace
+      : obj;
+  try {
+    const { workspace } = normalizeUnsealedWorkspaceObject(candidate, logger);
+    const messages = workspace.sessions.reduce((sum, s) => sum + (s.messages?.length ?? 0), 0);
+    return {
+      ok: true,
+      workspace,
+      stats: {
+        sessions: workspace.sessions.length,
+        messages,
+        memoryNotes: workspace.memoryNotes.length,
+        workspaceFiles: workspace.workspaceFiles?.length ?? 0,
+        models: workspace.models.length,
+      },
+      exportedAt: typeof obj.exportedAt === 'number' ? obj.exportedAt : Date.now(),
+      accountId: typeof obj.accountId === 'string' ? sanitizeAccountId(obj.accountId) : DEFAULT_ACCOUNT_ID,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: `Invalid LowCon backup: ${msg}` };
+  }
+}
+
+export function applyWorkspaceBackupImport(
+  current: PersistedWorkspace,
+  imported: PersistedWorkspace,
+  mode: 'replace' | 'merge',
+): PersistedWorkspace {
+  if (mode === 'replace') {
+    return imported;
+  }
+  return mergeWorkspacesForSync(current, imported);
 }
 
 export function saveUnsealedWorkspace(
