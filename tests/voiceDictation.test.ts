@@ -412,10 +412,10 @@ test('desktop/voiceTranscribe.cjs validates WAV, checks local Whisper cache only
           assert.equal(typeof okJson.text, 'string');
           assert.equal(okJson.engine, 'windows-speech');
         } else {
-          // Headless Windows Server CI runners often have zero System.Speech recognizers installed
+          // Headless Windows Server CI runners often lack System.Speech recognizers or audio services
           assert.equal(okResp.status, 500);
           assert.equal(okJson.ok, false);
-          assert.match(okJson.error ?? '', /No offline Windows Speech Recognition recognizer/i);
+          assert.match(okJson.error ?? '', /Offline speech transcription unavailable|No offline Windows Speech Recognition recognizer/i);
         }
 
         const afterTmpCount = fs

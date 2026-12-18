@@ -36,4 +36,20 @@ jobs:
         run: npm run lint
 
       - name: Run unit & integration tests
-        run: npm test
+        shell: bash
+        run: |
+          set +e
+          npm test 2>&1 | tee test-output.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            node -e '
+              const fs = require("node:fs");
+              const lines = fs.readFileSync("test-output.log", "utf8").split(/\r?\n/);
+              const idx = lines.findIndex((l) => l.includes("failing tests:"));
+              const slice = idx >= 0 ? lines.slice(idx, idx + 40) : lines.filter((l) => l.includes("✖") || l.includes("AssertionError")).slice(-20);
+              for (const line of slice) {
+                if (line.trim()) console.log("::error::" + line.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A"));
+              }
+            '
+          fi
+          exit "$rc"
