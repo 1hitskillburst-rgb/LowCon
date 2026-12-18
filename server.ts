@@ -105,12 +105,12 @@ const voiceTranscribe = require('./desktop/voiceTranscribe.cjs') as {
 function validateProxyRequestOrigin(
   req: express.Request,
   res: express.Response,
-  options?: { allowAudioWav?: boolean },
+  options?: { allowAudioWav?: boolean; allowTextPlain?: boolean },
 ): boolean {
   const fetchSite = String(req.headers['sec-fetch-site'] ?? '').trim().toLowerCase();
   if (fetchSite === 'cross-site') {
     res.status(403).json({
-      error: 'LowCon privacy boundary: Cross-site requests to local voice transcription are blocked.',
+      error: 'LowCon privacy boundary: Cross-site requests to local API are blocked.',
     });
     return false;
   }
@@ -122,7 +122,7 @@ function validateProxyRequestOrigin(
       const parsedOrigin = new URL(originHeader);
       if (!hostHeader || parsedOrigin.host.toLowerCase() !== hostHeader) {
         res.status(403).json({
-          error: 'LowCon privacy boundary: Cross-origin requests to local voice transcription are blocked.',
+          error: 'LowCon privacy boundary: Cross-origin requests to local API are blocked.',
         });
         return false;
       }
@@ -140,15 +140,21 @@ function validateProxyRequestOrigin(
 
   const contentType = String(req.headers['content-type'] ?? '').trim().toLowerCase();
   const isJson = contentType.startsWith('application/json');
+  const isTextPlain =
+    Boolean(options?.allowTextPlain) && contentType.startsWith('text/plain');
   const isWav =
     Boolean(options?.allowAudioWav) &&
     (contentType.startsWith('audio/wav') ||
       contentType.startsWith('audio/wave') ||
       contentType.startsWith('audio/x-wav') ||
       contentType.startsWith('application/octet-stream'));
-  if (!isJson && !isWav) {
+  if (!isJson && !isTextPlain && !isWav) {
     res.status(415).json({
-      error: 'Unsupported Content-Type: expected audio/wav or application/json.',
+      error: options?.allowAudioWav
+        ? 'Unsupported Content-Type: expected audio/wav or application/json.'
+        : options?.allowTextPlain
+          ? 'Unsupported Content-Type: expected application/json or text/plain.'
+          : 'Unsupported Content-Type: expected application/json.',
     });
     return false;
   }
@@ -158,19 +164,24 @@ function validateProxyRequestOrigin(
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 3000);
-const HOST = process.env.HOST ?? '0.0.0.0';
+const HOST = process.env.HOST ?? '127.0.0.1';
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 export function createApiApp(): express.Express {
   const app = express();
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+  });
   app.use(express.json({ limit: '16mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', app: 'LowCon' });
   });
 
-  app.get('/api/system/metrics', async (_req, res) => {
+  app.get('/api/system/metrics', async (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
     try {
       const metrics = await systemMetrics.collectSystemMetrics();
       res.json({ ok: true, metrics });
@@ -182,16 +193,19 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.get('/api/accounts', (_req, res) => {
+  app.get('/api/accounts', (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
     res.json({ ok: true, ...workspaceSync.readAccountsRegistry() });
   });
 
   app.post('/api/accounts/select', (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
     const result = workspaceSync.selectActiveAccount(req.body?.accountId);
     res.status(result.ok ? 200 : 400).json(result);
   });
 
   app.post('/api/accounts/create', (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
     const result = workspaceSync.createWorkspaceAccount({
       label: req.body?.label,
       isTest: req.body?.isTest === true,
@@ -200,11 +214,13 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/accounts/reset', (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
     const result = workspaceSync.resetAccountSyncState(req.body?.accountId);
     res.status(result.ok ? 200 : 400).json(result);
   });
 
   app.get('/api/workspace/sync', (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
     const accountId = workspaceSync.sanitizeAccountId(req.query.account);
     res.json({
       ok: true,
@@ -218,9 +234,16 @@ export function createApiApp(): express.Express {
     const result = workspaceSync.writeWorkspaceSyncState(req.body, undefined, accountId);
     res.status(result.ok ? 200 : 400).json(result);
   };
-  app.put('/api/workspace/sync', handlePutWorkspaceSync);
+  app.put('/api/workspace/sync', (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
+    handlePutWorkspaceSync(req, res);
+  });
   app.post(
     '/api/workspace/sync',
+    (req, res, next) => {
+      if (!validateProxyRequestOrigin(req, res, { allowTextPlain: true })) return;
+      next();
+    },
     express.text({ type: 'text/plain', limit: '16mb' }),
     (req, res, next) => {
       if (typeof req.body === 'string') {

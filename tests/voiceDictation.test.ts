@@ -371,25 +371,56 @@ test('desktop/voiceTranscribe.cjs validates WAV, checks local Whisper cache only
     assert.equal(badWavResp.status, 400);
 
     // On Windows, verifies real zero-install System.Speech offline fallback end-to-end
+    // Isolate PATH/HOME/HF_HOME so a locally installed whisper-cli or cached model cannot bypass the fallback test
     if (process.platform === 'win32') {
-      const beforeTmpCount = fs
-        .readdirSync(os.tmpdir())
-        .filter((name) => name.startsWith('lowcon-voice-')).length;
-      const okResp = await fetch(`${baseUrl}/api/voice/transcribe?lang=en-US`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'audio/wav' },
-        body: silentWav,
-      });
-      assert.equal(okResp.status, 200);
-      const okJson = (await okResp.json()) as { ok: boolean; text: string; engine: string };
-      assert.equal(okJson.ok, true);
-      assert.equal(typeof okJson.text, 'string');
-      assert.equal(okJson.engine, 'windows-speech');
+      const fakeFallbackHome = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-voice-fallback-'));
+      const savedEnv = {
+        PATH: process.env.PATH,
+        LOWCON_WHISPER_CLI: process.env.LOWCON_WHISPER_CLI,
+        USERPROFILE: process.env.USERPROFILE,
+        HOME: process.env.HOME,
+        HF_HOME: process.env.HF_HOME,
+      };
+      try {
+        process.env.PATH = path.join(
+          process.env.SystemRoot || 'C:\\Windows',
+          'System32',
+          'WindowsPowerShell',
+          'v1.0',
+        );
+        process.env.LOWCON_WHISPER_CLI = '';
+        process.env.USERPROFILE = fakeFallbackHome;
+        process.env.HOME = fakeFallbackHome;
+        process.env.HF_HOME = path.join(fakeFallbackHome, '.cache', 'huggingface');
 
-      const afterTmpCount = fs
-        .readdirSync(os.tmpdir())
-        .filter((name) => name.startsWith('lowcon-voice-')).length;
-      assert.equal(afterTmpCount, beforeTmpCount);
+        const beforeTmpCount = fs
+          .readdirSync(os.tmpdir())
+          .filter((name) => name.startsWith('lowcon-voice-')).length;
+        const okResp = await fetch(`${baseUrl}/api/voice/transcribe?lang=en-US`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'audio/wav' },
+          body: silentWav,
+        });
+        assert.equal(okResp.status, 200);
+        const okJson = (await okResp.json()) as { ok: boolean; text: string; engine: string };
+        assert.equal(okJson.ok, true);
+        assert.equal(typeof okJson.text, 'string');
+        assert.equal(okJson.engine, 'windows-speech');
+
+        const afterTmpCount = fs
+          .readdirSync(os.tmpdir())
+          .filter((name) => name.startsWith('lowcon-voice-')).length;
+        assert.equal(afterTmpCount, beforeTmpCount);
+      } finally {
+        for (const [key, value] of Object.entries(savedEnv)) {
+          if (value === undefined) {
+            delete process.env[key];
+          } else {
+            process.env[key] = value;
+          }
+        }
+        fs.rmSync(fakeFallbackHome, { recursive: true, force: true });
+      }
     }
 
     // GET /api/voice/status returns local engine capability info cleanly

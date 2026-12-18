@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
@@ -997,21 +997,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.scrollTop = el.scrollHeight;
   };
 
-  const cancelVoiceDictation = async (restoreBaseText = false) => {
+  const onComposerTextChangeRef = useRef(onComposerTextChange);
+  useEffect(() => {
+    onComposerTextChangeRef.current = onComposerTextChange;
+  }, [onComposerTextChange]);
+
+  const cancelVoiceDictation = useCallback(async (restoreBaseText = false) => {
     const session = voiceSessionRef.current;
     voiceSessionRef.current = null;
     if (session) {
       await session.cancel().catch(() => {});
     }
     if (restoreBaseText) {
-      onComposerTextChange(voiceBaseTextRef.current);
+      onComposerTextChangeRef.current(voiceBaseTextRef.current);
     }
     setIsVoiceListening(false);
     setIsVoiceTranscribing(false);
     voiceTimelineLastPushRef.current = 0;
     voiceTimelinePeakRef.current = 0;
     setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
-  };
+  }, []);
 
   const stopAndTranscribeVoiceDictation = async () => {
     const session = voiceSessionRef.current;
@@ -1070,7 +1075,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => {
       void cancelVoiceDictation(false);
     };
-  }, []);
+  }, [cancelVoiceDictation]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1094,7 +1099,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     void cancelVoiceDictation(false);
     setVoiceError(null);
-  }, [session.id]);
+  }, [session.id, cancelVoiceDictation]);
 
   const effectiveVoiceStrategy = resolveEffectiveVoiceStrategy({
     requestedMode: voiceDictationSettings?.mode,
@@ -1391,7 +1396,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   };
 
-  const attachSingleFile = (nextFile: AttachedFileAttachment) => {
+  const attachSingleFile = useCallback((nextFile: AttachedFileAttachment) => {
     setFileError(null);
     if (onAttachFiles) {
       onAttachFiles((prev) => {
@@ -1411,7 +1416,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     } else if (onAttachFile) {
       onAttachFile(nextFile);
     }
-  };
+  }, [onAttachFiles, onAttachFile]);
 
   const compareFileCandidates = useMemo<CompareFileCandidate[]>(() => {
     const list: CompareFileCandidate[] = [];
@@ -1546,6 +1551,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     projectRootDir,
     codeRunnerEnabled,
     onToggleCodeRunner,
+    attachSingleFile,
   ]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

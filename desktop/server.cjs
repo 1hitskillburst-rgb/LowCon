@@ -1478,6 +1478,7 @@ function startDesktopServer(distDir, options = {}) {
   }
 
   const server = http.createServer((req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     const urlPath = (req.url || '/').split('?')[0];
 
     if (urlPath === '/api/health' && req.method === 'GET') {

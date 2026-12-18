@@ -40,7 +40,7 @@ Open **http://localhost:3000** in your browser.
 npm run build
 npm start
 ```
-LowCon serves the compiled app and local LLM proxy on `http://0.0.0.0:3000` (override with `PORT` or `HOST` in your environment—see `.env.example`).
+LowCon serves the compiled app and local LLM proxy on `http://127.0.0.1:3000` (override with `PORT` or `HOST` in your environment—see `.env.example`).
 
 ---
 

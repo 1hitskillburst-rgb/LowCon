@@ -697,6 +697,31 @@ test('POST /api/workspace/sync accepts text/plain sendBeacon and application/jso
       body: JSON.stringify({ accountId: 'default' }),
     });
     assert.equal(strictResp.status, 415);
+    assert.equal(strictResp.headers.get('x-content-type-options'), 'nosniff');
+
+    // server.ts now matches desktop/server.cjs: sets nosniff and blocks cross-site/origin API calls
+    const expressCrossSite = await fetch(`${expressUrl}/api/accounts`, {
+      headers: { 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(expressCrossSite.status, 403);
+    assert.equal(expressCrossSite.headers.get('x-content-type-options'), 'nosniff');
+
+    const expressCrossOrigin = await fetch(`${expressUrl}/api/workspace/sync`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(expressCrossOrigin.status, 403);
+
+    const expressStrictType = await fetch(`${expressUrl}/api/accounts/select`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify({ accountId: 'default' }),
+    });
+    assert.equal(expressStrictType.status, 415);
   } finally {
     if (expressServer) {
       expressServer.closeAllConnections?.();
