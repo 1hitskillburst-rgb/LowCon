@@ -6,7 +6,13 @@ const { execFile } = require('node:child_process');
 const MAX_VOICE_WAV_BYTES = 20 * 1024 * 1024; // 20 MB cap
 const DEFAULT_TRANSCRIBE_TIMEOUT_MS = 90_000;
 const MAX_CUSTOM_PATH_LENGTH = 1024;
-const UNSLOTH_PYTHON_EXE = 'C:\\Users\\augpo\\.unsloth\\studio\\unsloth_studio\\Scripts\\python.exe';
+
+function getOptionalConfiguredPython() {
+  const custom = String(process.env.LOWCON_WHISPER_PYTHON || '').trim();
+  return custom && custom.length <= MAX_CUSTOM_PATH_LENGTH && fs.existsSync(custom)
+    ? custom
+    : null;
+}
 
 // Allowlist executable basenames so custom CLI paths can only invoke Whisper binaries.
 const ALLOWED_WHISPER_CLI_BASENAME = /^(?:whisper(?:-cli)?|main)(?:\.exe)?$/i;
@@ -379,8 +385,9 @@ async function transcribeWithWhisperCli(wavPath, { binModelPath, cliPath, langua
 
 async function transcribeWithWhisperPython(wavPath, { ptModelPath, language, timeoutMs }) {
   const candidates = [];
-  if (fs.existsSync(UNSLOTH_PYTHON_EXE)) {
-    candidates.push(UNSLOTH_PYTHON_EXE);
+  const configuredPython = getOptionalConfiguredPython();
+  if (configuredPython) {
+    candidates.push(configuredPython);
   }
   const pathPython = findExecutableInPath(
     process.platform === 'win32' ? ['python.exe', 'python3.exe'] : ['python3', 'python'],
@@ -468,8 +475,9 @@ function findCachedFasterWhisperModels(homeDir = os.homedir()) {
 
 async function transcribeWithFasterWhisperPython(wavPath, { modelDir, language, timeoutMs }) {
   const candidates = [];
-  if (fs.existsSync(UNSLOTH_PYTHON_EXE)) {
-    candidates.push(UNSLOTH_PYTHON_EXE);
+  const configuredPython = getOptionalConfiguredPython();
+  if (configuredPython) {
+    candidates.push(configuredPython);
   }
   const pathPython = findExecutableInPath(
     process.platform === 'win32' ? ['python.exe', 'python3.exe'] : ['python3', 'python'],
@@ -847,7 +855,6 @@ async function transcribeWavBuffer(wavBuffer, options = {}) {
 
 module.exports = {
   MAX_VOICE_WAV_BYTES,
-  UNSLOTH_PYTHON_EXE,
   ALLOWED_WHISPER_CLI_BASENAME,
   isValidWavBuffer,
   normalizeLanguageCode,

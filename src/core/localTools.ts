@@ -2863,14 +2863,6 @@ export async function stopWebAppPreviewApi(id: string) {
   }>('/api/project/webapp/stop', { id });
 }
 
-export async function stopAllWebAppPreviewsApi() {
-  return postJsonApi<{
-    ok: boolean;
-    stoppedCount?: number;
-    error?: string;
-  }>('/api/project/webapp/stop-all', {});
-}
-
 export async function listWebAppPreviewsApi() {
   return postJsonApi<{
     ok: boolean;
