@@ -856,6 +856,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editingMessageDraft, setEditingMessageDraft] = useState('');
+  const [visibleMessageLimit, setVisibleMessageLimit] = useState(40);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [savedNoteMsgId, setSavedNoteMsgId] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -1107,6 +1108,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     void cancelVoiceDictation(false);
     setVoiceError(null);
+    setVisibleMessageLimit(40);
   }, [session.id, cancelVoiceDictation]);
 
   const effectiveVoiceStrategy = resolveEffectiveVoiceStrategy({
@@ -1820,7 +1822,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 )}
               </div>
             ) : (
-              session.messages.map((msg) => {
+              <>
+                {session.messages.length > visibleMessageLimit && (
+                  <div
+                    data-testid="message-window-banner"
+                    className="flex flex-wrap items-center justify-center gap-2 py-2"
+                  >
+                    <button
+                      type="button"
+                      data-testid="show-earlier-messages-btn"
+                      onClick={() => setVisibleMessageLimit((prev) => prev + 40)}
+                      className="rounded-full border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3.5 py-1 text-[12px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                    >
+                      Show earlier messages ({session.messages.length - visibleMessageLimit} hidden)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="show-all-messages-btn"
+                      onClick={() => setVisibleMessageLimit(session.messages.length)}
+                      className="rounded-full px-2.5 py-1 text-[12px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                    >
+                      Show all
+                    </button>
+                  </div>
+                )}
+                {session.messages
+                  .slice(Math.max(0, session.messages.length - visibleMessageLimit))
+                  .map((msg) => {
                 const isMsgStreaming =
                   isGenerating && msg.role === 'assistant' && msg.id === lastMessageId;
                 const hasThinking = Boolean(msg.thinkingContent?.trim());
@@ -2468,7 +2496,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     )}
                   </article>
                 );
-              })
+              })}
+              </>
             )}
           </div>
         </div>

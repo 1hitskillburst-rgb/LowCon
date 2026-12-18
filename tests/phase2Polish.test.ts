@@ -213,3 +213,62 @@ test('ChatView renders Edit and Branch actions under user messages and SettingsV
   assert.ok(settingsHtml.includes('data-testid="export-workspace-backup-btn"'));
   assert.ok(settingsHtml.includes('data-testid="import-workspace-backup-btn"'));
 });
+
+test('ChatView progressively windows long sessions (>40 messages) with Show earlier button', () => {
+  const ws = createDefaultWorkspace();
+  const longSession: Session = {
+    ...makeSession('s_long', 'Very Long Thread', 10000),
+    messages: Array.from({ length: 55 }, (_, i) => ({
+      id: `ml_${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      authorName: i % 2 === 0 ? 'You' : 'LowCon',
+      createdAt: 1000 + i,
+      content: `Message number ${i}`,
+      sources: [],
+    })),
+  };
+  const assembled = assembleContext(
+    {
+      coreInstruction: 'Helpful assistant.',
+      pinnedFacts: [],
+      retrievedMemories: [],
+      summaries: [],
+      conversationTurns: [],
+      currentUserMessage: '',
+    },
+    {
+      modelContextLimit: 8192,
+      outputReservePct: 20,
+      safetyMarginPct: 5,
+      templateType: 'ChatML',
+      allowEmptyUserMessage: true,
+    },
+  );
+  assert.equal(assembled.ok, true);
+  if (!assembled.ok) return;
+
+  const html = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      session: longSession,
+      activeModel: ws.models[0],
+      models: ws.models,
+      settings: ws.settings,
+      budget: buildTurnContextBudget(assembled.inspection),
+      composerText: '',
+      onComposerTextChange: () => {},
+      attachedFiles: [],
+      onAttachFiles: () => {},
+      onRemoveAttachedFile: () => {},
+      onSendMessage: () => {},
+      onStopGeneration: () => {},
+      isGenerating: false,
+      onOpenPromptInspector: () => {},
+      onOpenSources: () => {},
+      onSaveMessageToMemory: () => {},
+    }),
+  );
+  assert.ok(html.includes('data-testid="message-window-banner"'));
+  assert.ok(html.includes('15 hidden'));
+  assert.equal(html.includes('Message number 0'), false);
+  assert.ok(html.includes('Message number 54'));
+});
