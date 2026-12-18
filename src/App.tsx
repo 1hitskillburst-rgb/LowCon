@@ -157,6 +157,7 @@ import {
   flushUnsealedWorkspaceOnExit,
   getActiveAccountId,
   getUrlPinnedAccountId,
+  hydrateWorkspaceFromIdb,
   isVaultModeActive,
   isVaultSealed,
   loadCompactSidebarSize,
@@ -813,6 +814,23 @@ export const App: React.FC = () => {
       initialStorageWarningRef.current = null;
     }
   }, []);
+
+  // Hydrate from IndexedDB overflow storage when localStorage was evicted or exceeded quota
+  useEffect(() => {
+    if (vaultLocked) return;
+    let active = true;
+    void hydrateWorkspaceFromIdb(logger, activeAccountId).then((res) => {
+      if (!active || !res.hydrated || generatingSessionIdRef.current) return;
+      setWorkspace(res.workspace);
+      applyThemeToDocument(res.workspace.settings.theme, {
+        fontFamily: res.workspace.settings.fontFamily,
+        fontSize: res.workspace.settings.fontSize,
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeAccountId, vaultLocked, logger]);
 
   const [currentTab, setCurrentTab] = useState<WorkspaceBaseTab>('chat');
   const [activeOverlay, setActiveOverlay] = useState<WorkspaceOverlayKind | null>(null);

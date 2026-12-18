@@ -1,3 +1,4 @@
+import { deleteIdbItem, getIdbItem, setIdbItem } from './idbStorage';
 import { isValidImageDataUrl } from './imageAttachments';
 import {
   createDefaultProviderEndpoints,
@@ -1028,16 +1029,66 @@ export function saveUnsealedWorkspace(
   updatedAt = Date.now(),
 ): { ok: true } | { ok: false; error: string } {
   const keys = getAccountStorageKeys(accountId);
+  let serialized = '';
   try {
     saveThemePreference(workspace.settings.theme);
-    const serialized = JSON.stringify(workspace);
+    serialized = JSON.stringify(workspace);
     globalThis.localStorage?.setItem(keys.workspace, serialized);
     writeSyncMeta({ localUpdatedAt: updatedAt }, keys.accountId);
+    void setIdbItem(keys.workspace, serialized);
+    void setIdbItem(`${keys.workspace}.updatedAt`, String(updatedAt));
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.error('storage', `Failed to persist workspace: ${msg}`);
     return { ok: false, error: `Failed to save workspace locally: ${msg}` };
+  }
+}
+
+/**
+ * Loads an unsealed workspace snapshot from IndexedDB when `localStorage` is missing
+ * (e.g., evicted or overflowed >5–10 MB quota) or when IndexedDB holds a strictly newer copy.
+ */
+export async function hydrateWorkspaceFromIdb(
+  logger: DiagnosticLogger,
+  accountId = getActiveAccountId(),
+): Promise<{ hydrated: true; workspace: PersistedWorkspace } | { hydrated: false }> {
+  if (isVaultModeActive() || isVaultSealed(accountId)) {
+    return { hydrated: false };
+  }
+  const keys = getAccountStorageKeys(accountId);
+  const [idbVault, idbWorkspace, idbUpdatedRaw] = await Promise.all([
+    getIdbItem(keys.vault),
+    getIdbItem(keys.workspace),
+    getIdbItem(`${keys.workspace}.updatedAt`),
+  ]);
+  if (idbVault || !idbWorkspace) {
+    return { hydrated: false };
+  }
+  let lsRaw: string | null = null;
+  try {
+    lsRaw = globalThis.localStorage?.getItem(keys.workspace) ?? null;
+  } catch {
+    lsRaw = null;
+  }
+  const idbUpdatedAt = Number(idbUpdatedRaw || 0);
+  const syncMeta = readSyncMeta(keys.accountId);
+  const shouldHydrate = !lsRaw || (idbUpdatedAt > 0 && idbUpdatedAt > syncMeta.localUpdatedAt);
+  if (!shouldHydrate) {
+    return { hydrated: false };
+  }
+  try {
+    const parsed = JSON.parse(idbWorkspace) as Partial<PersistedWorkspace>;
+    const { workspace } = normalizeUnsealedWorkspaceObject(parsed, logger);
+    if (idbUpdatedAt > 0) {
+      writeSyncMeta({ localUpdatedAt: idbUpdatedAt }, keys.accountId);
+    }
+    logger.info('storage', 'Hydrated workspace from IndexedDB overflow storage.');
+    return { hydrated: true, workspace };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.warn('storage', `Ignored unreadable IndexedDB workspace snapshot: ${msg}`);
+    return { hydrated: false };
   }
 }
 
@@ -1664,8 +1715,40 @@ export function persistActiveWorkspace(
         },
         { accountId: keys.accountId },
       );
+      return Promise.resolve(res);
     }
-    return Promise.resolve(res);
+    // Fallback to IndexedDB when localStorage hits its ~5–10 MB quota ceiling
+    return (async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+      try {
+        const payload = JSON.stringify(workspace);
+        const [savedWs, savedTs] = await Promise.all([
+          setIdbItem(keys.workspace, payload),
+          setIdbItem(`${keys.workspace}.updatedAt`, String(ts)),
+        ]);
+        if (!savedWs || !savedTs) {
+          return res;
+        }
+        try {
+          globalThis.localStorage?.removeItem(keys.workspace);
+        } catch {
+          // Ignore
+        }
+        writeSyncMeta({ localUpdatedAt: ts }, keys.accountId);
+        void pushWorkspaceSyncEnvelope(
+          {
+            version: 1,
+            mode: 'unsealed',
+            updatedAt: ts,
+            payload,
+          },
+          { accountId: keys.accountId },
+        );
+        logger.info('storage', 'Saved workspace to IndexedDB overflow (exceeded localStorage quota).');
+        return { ok: true };
+      } catch {
+        return res;
+      }
+    })();
   }
 
   const run = async (): Promise<{ ok: true } | { ok: false; error: string }> => {
@@ -1673,8 +1756,31 @@ export function persistActiveWorkspace(
       const ts = Date.now();
       const plaintext = JSON.stringify(workspace);
       const sealed = await encryptVaultStringWithKey(sessionKey, plaintext);
-      globalThis.localStorage?.setItem(keys.vault, sealed);
-      globalThis.localStorage?.removeItem(keys.workspace);
+      let wroteLocal = false;
+      try {
+        globalThis.localStorage?.setItem(keys.vault, sealed);
+        wroteLocal = true;
+      } catch {
+        wroteLocal = false;
+      }
+      const wroteIdb = await setIdbItem(keys.vault, sealed);
+      if (!wroteLocal && !wroteIdb) {
+        return { ok: false, error: 'Failed to save encrypted vault locally (storage full).' };
+      }
+      if (!wroteLocal && wroteIdb) {
+        try {
+          globalThis.localStorage?.removeItem(keys.vault);
+        } catch {
+          // Ignore
+        }
+      }
+      try {
+        globalThis.localStorage?.removeItem(keys.workspace);
+      } catch {
+        // Ignore
+      }
+      void deleteIdbItem(keys.workspace);
+      void deleteIdbItem(`${keys.workspace}.updatedAt`);
       writeSyncMeta({ localUpdatedAt: ts }, keys.accountId);
       void pushWorkspaceSyncEnvelope(
         {
@@ -1926,6 +2032,9 @@ export function resetAndWipeVault(
   } catch {
     // Ignore
   }
+  void deleteIdbItem(keys.vault);
+  void deleteIdbItem(keys.workspace);
+  void deleteIdbItem(`${keys.workspace}.updatedAt`);
   const fresh = createWorkspaceStarterForAccount(keys.accountId);
   if (logger) {
     saveUnsealedWorkspace(fresh, logger, keys.accountId);
