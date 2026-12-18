@@ -1124,6 +1124,8 @@ const PLAN_EDIT_STEP_RE =
 const PLAN_EXPLORE_STEP_RE =
   /\b(explore|list|discover|scan|search|find|locate|understand|project structure|codebase|workspace)\b/i;
 const PLAN_READ_STEP_RE = /\b(inspect|read|review|examine|check|open|analyze|locate)\b/i;
+const PLAN_VERIFY_ONLY_STEP_RE =
+  /^\s*(verify|test|validate|run|build|lint|compile)\b|\b(test script|manual check|verification)\b/i;
 const PLAN_FINAL_SUMMARY_STEP_RE =
   /^\s*(summarize|report|explain|present|deliver|share|outline|recap|respond|answer|conclude|wrap\s+up|final\s+summary)\b/i;
 
@@ -1236,6 +1238,7 @@ export function reconcilePlanStepsAfterToolAction(
         (s) =>
           isOpenPlanStatus(s.status) &&
           PLAN_READ_STEP_RE.test(s.title) &&
+          !PLAN_VERIFY_ONLY_STEP_RE.test(s.title) &&
           !PLAN_FINAL_SUMMARY_STEP_RE.test(s.title) &&
           (s.title.toLowerCase().includes(rawTarget) ||
             (baseName.length > 0 && s.title.toLowerCase().includes(baseName))),
@@ -1247,6 +1250,7 @@ export function reconcilePlanStepsAfterToolAction(
           (s) =>
             isOpenPlanStatus(s.status) &&
             PLAN_READ_STEP_RE.test(s.title) &&
+            !PLAN_VERIFY_ONLY_STEP_RE.test(s.title) &&
             !PLAN_FINAL_SUMMARY_STEP_RE.test(s.title) &&
             kwRegex.test(s.title),
           readSearchMaxIdx,

@@ -202,14 +202,15 @@ function selectGpuSafeContextPlan({
 
   const floor = Math.min(desiredContextLength, Math.max(1024, Math.floor(minRequiredContextLength || 1024)));
 
-  if (
+  const hasLinearProbe =
     typeof desiredEstimateBytes === 'number' &&
     desiredEstimateBytes > 0 &&
     typeof estimateAtBase === 'number' &&
     estimateAtBase > 0 &&
     desiredContextLength > baseCtx &&
-    desiredEstimateBytes > estimateAtBase
-  ) {
+    desiredEstimateBytes > estimateAtBase;
+
+  if (hasLinearProbe) {
     const bytesPerToken = (desiredEstimateBytes - estimateAtBase) / (desiredContextLength - baseCtx);
     const maxLinearCtx = baseCtx + Math.floor((safeBudget - estimateAtBase) / bytesPerToken);
     if (maxLinearCtx >= floor) {
@@ -230,22 +231,24 @@ function selectGpuSafeContextPlan({
         };
       }
     }
-  }
-
-  // Fallback when linear probe isn't available (e.g. no lms CLI): step down using safe ratios
-  const sizeBytes = typeof modelSizeBytes === 'number' && modelSizeBytes > 0 ? modelSizeBytes : 0;
-  if (sizeBytes > 0 && sizeBytes <= safeBudget * 0.9 && desiredContextLength > 2048) {
-    const candidateSteps = GPU_CONTEXT_STEPS.filter((c) => c < desiredContextLength && c >= floor);
-    const fallbackCtx =
-      sizeBytes <= safeBudget * 0.78
-        ? candidateSteps.find((c) => c <= 16384)
-        : candidateSteps.find((c) => c <= 8192);
-    if (fallbackCtx) {
-      return {
-        contextLength: fallbackCtx,
-        offloadKvGpu: true,
-        reason: `Capped LM Studio context to ${fallbackCtx.toLocaleString('en-US')} tokens so model weights + KV cache stay on GPU.`,
-      };
+  } else {
+    // Fallback only when linear probe isn't available (e.g. no lms CLI): step down using safe ratios
+    const sizeBytes = typeof modelSizeBytes === 'number' && modelSizeBytes > 0 ? modelSizeBytes : 0;
+    if (sizeBytes > 0 && sizeBytes <= safeBudget * 0.9 && desiredContextLength > 2048) {
+      const candidateSteps = GPU_CONTEXT_STEPS.filter((c) => c < desiredContextLength && c >= floor);
+      const fallbackCtx =
+        sizeBytes <= safeBudget * 0.78
+          ? candidateSteps.find((c) => c <= 16384) ||
+            candidateSteps.find((c) => c <= 32768) ||
+            candidateSteps[candidateSteps.length - 1]
+          : candidateSteps.find((c) => c <= 8192) || candidateSteps[candidateSteps.length - 1];
+      if (fallbackCtx) {
+        return {
+          contextLength: fallbackCtx,
+          offloadKvGpu: true,
+          reason: `Capped LM Studio context to ${fallbackCtx.toLocaleString('en-US')} tokens so model weights + KV cache stay on GPU.`,
+        };
+      }
     }
   }
 

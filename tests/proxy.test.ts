@@ -712,6 +712,16 @@ test('lmStudioContext VRAM fit helpers detect GPU overflow, select GPU-safe cont
   assert.equal(cpuFallbackPlan.offloadKvGpu, false);
   assert.equal(cpuFallbackPlan.contextLength, 65536);
 
+  // Without linear lms estimate probe, a 6.66 GiB model with 18K floor still caps to <=32K on GPU instead of 64K CPU KV
+  const noProbeGpuPlan = selectGpuSafeContextPlan({
+    desiredContextLength: 65536,
+    minRequiredContextLength: 18000,
+    availableVramBytes: 10.56 * giB,
+    modelSizeBytes: 6.66 * giB,
+  });
+  assert.equal(noProbeGpuPlan.offloadKvGpu, true);
+  assert.ok(noProbeGpuPlan.contextLength <= 32768 && noProbeGpuPlan.contextLength >= 18000);
+
   // 9B at 64K (10.04 GiB) on 12 GiB GPU (10.7 GiB free) -> fits full 64K with GPU KV offload
   const fits = assessVramFitForLoad({
     modelSizeBytes: 6.1 * giB,

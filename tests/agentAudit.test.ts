@@ -678,6 +678,22 @@ test('reconcilePlanStepsAfterToolAction blocks out-of-order jumps, handles sandb
     ['done', 'in_progress', 'pending', 'pending'],
   );
 
+  // Reading upgrade.js must NOT prematurely mark a "Verify ... manual check" step done
+  const verifyStepPlan: AgentPlanStep[] = [
+    { title: 'Explore the clicker game code and identify bugs in the upgrade path', status: 'in_progress' },
+    { title: 'Verify the upgrade path logic with a test script or manual check', status: 'pending' },
+    { title: 'Fix the upgrade path logic and any other identified bugs', status: 'pending' },
+  ];
+  const afterReadUpgrade = reconcilePlanStepsAfterToolAction(verifyStepPlan, {
+    toolName: READ_FILE_LINES_TOOL_NAME,
+    targetPath: 'clicker-app/upgrade.js',
+    ok: true,
+  });
+  assert.deepEqual(
+    afterReadUpgrade.map((s) => s.status),
+    ['in_progress', 'pending', 'pending'],
+  );
+
   // Sandbox create_file / edit_file reconciles active edit steps too
   const sandboxPlan: AgentPlanStep[] = [
     { title: 'Create index.html layout', status: 'in_progress' },

@@ -354,6 +354,7 @@ interface ThinkingProcessBoxProps {
   isExpanded: boolean;
   isThinkingActive: boolean;
   isStreaming: boolean;
+  isWaitingBetweenSteps?: boolean;
   latexEnabled?: boolean;
   onToggle: () => void;
 }
@@ -528,6 +529,7 @@ interface MergedToolThinkingBoxProps {
   isExpanded: boolean;
   isThinkingActive: boolean;
   isStreaming: boolean;
+  isWaitingBetweenSteps?: boolean;
   latexEnabled?: boolean;
   onToggle: () => void;
   onOpenProjectFile?: (path: string) => void;
@@ -545,6 +547,7 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
   isExpanded,
   isThinkingActive,
   isStreaming,
+  isWaitingBetweenSteps = false,
   latexEnabled = true,
   onToggle,
   onOpenProjectFile,
@@ -554,7 +557,7 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
   const hasThinking = Boolean(thinkingContent.trim());
   const hasTools = actionEntries.length > 0;
   const hasRunningTools = isStreaming && actionEntries.some((e) => e.status === 'running');
-  const isActive = isThinkingActive || hasRunningTools;
+  const isActive = isThinkingActive || hasRunningTools || (isStreaming && isWaitingBetweenSteps);
   const displayedLiveMs = useLiveElapsedMs(isActive, thinkingStartedAt);
   const { scrollRef, handleScroll, resetAutoScroll } = useContainerAutoScroll(
     isExpanded,
@@ -1713,9 +1716,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {!isEmptySession && (
             <>
               {/* Session Title Header */}
-              <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
+              <div className="flex items-start justify-between gap-3 sm:gap-4">
                 <div className="min-w-0 flex-1">
-                  <h1 className="text-[24px] leading-snug font-bold tracking-tight text-[var(--lc-ink)]">
+                  <h1
+                    title={session.title}
+                    className="truncate text-[24px] leading-snug font-bold tracking-tight text-[var(--lc-ink)]"
+                  >
                     {session.title}
                   </h1>
                   <p className="mt-0.5 text-[13px] text-[var(--lc-mute)]">{session.subtitle}</p>
@@ -2118,6 +2124,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 isExpanded={isThinkingExpanded}
                                 isThinkingActive={isThinkingActive}
                                 isStreaming={isMsgStreaming}
+                                isWaitingBetweenSteps={isMsgStreaming && !hasVisibleContent}
                                 latexEnabled={latexEnabled}
                                 onToggle={toggleExpanded}
                                 onOpenProjectFile={onOpenProjectFileByPath}
@@ -2372,7 +2379,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         {/* Message Action Row */}
                         {(hasVisibleContent ||
                           Boolean(msg.generatedFiles && msg.generatedFiles.length > 0)) &&
-                          !msg.isError && (
+                          !msg.isError &&
+                          !isMsgStreaming && (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
                             {(msgModelName || msgTotalTokens > 0) && (
                               <span className="inline-flex flex-wrap items-center gap-1.5 pr-1 text-[12px] text-[var(--lc-mute)]">
@@ -2393,10 +2401,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                     data-testid={`message-turn-tokens-${msg.id}`}
                                     title={
                                       msgPromptTokens > 0 && msgCompletionTokens > 0
-                                        ? `${formatNumber(msgPromptTokens)} prompt + ${formatNumber(msgCompletionTokens)} output tokens`
+                                        ? `Last pass prompt: ${formatNumber(msgPromptTokens)} + total output: ${formatNumber(msgCompletionTokens)} tokens (lifetime usage sums all intermediate tool passes)`
                                         : msgPromptTokens > 0
-                                          ? `${formatNumber(msgPromptTokens)} prompt tokens`
-                                          : `${formatNumber(msgCompletionTokens)} output tokens`
+                                          ? `Last pass prompt: ${formatNumber(msgPromptTokens)} tokens`
+                                          : `Total output: ${formatNumber(msgCompletionTokens)} tokens`
                                     }
                                     className="tabular-nums"
                                   >
