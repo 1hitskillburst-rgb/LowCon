@@ -92,8 +92,16 @@ function normalizeSlashes(p) {
   return String(p || '').replace(/\\/g, '/');
 }
 
+function canonicalizeRealPath(targetPath) {
+  return typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native(targetPath)
+    : fs.realpathSync(targetPath);
+}
+
 function isInsideRoot(realRoot, targetPath) {
-  const rel = path.relative(realRoot, targetPath);
+  const a = process.platform === 'win32' ? String(realRoot || '').toLowerCase() : realRoot;
+  const b = process.platform === 'win32' ? String(targetPath || '').toLowerCase() : targetPath;
+  const rel = path.relative(a, b);
   if (!rel) return true;
   return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
@@ -118,7 +126,7 @@ function validateProjectRoot(rawRoot) {
   }
   let realRoot;
   try {
-    realRoot = fs.realpathSync(resolved);
+    realRoot = canonicalizeRealPath(resolved);
   } catch (err) {
     return {
       ok: false,
@@ -201,7 +209,7 @@ function resolveScopedPath(realRoot, rawRelativePath, options = {}) {
     }
     let realTarget;
     try {
-      realTarget = fs.realpathSync(candidate);
+      realTarget = canonicalizeRealPath(candidate);
     } catch (err) {
       return {
         ok: false,
@@ -225,7 +233,7 @@ function resolveScopedPath(realRoot, rawRelativePath, options = {}) {
   if (fs.existsSync(candidate)) {
     let realTarget;
     try {
-      realTarget = fs.realpathSync(candidate);
+      realTarget = canonicalizeRealPath(candidate);
     } catch (err) {
       return {
         ok: false,
@@ -252,7 +260,7 @@ function resolveScopedPath(realRoot, rawRelativePath, options = {}) {
     if (!fs.existsSync(probe)) {
       return { ok: false, error: `Parent directory cannot be resolved for '${input}'.` };
     }
-    const realAncestor = fs.realpathSync(probe);
+    const realAncestor = canonicalizeRealPath(probe);
     if (!isInsideRoot(realRoot, realAncestor)) {
       return {
         ok: false,
@@ -317,7 +325,7 @@ function listProjectFiles({ rootDir, subdir = '', maxEntries = MAX_LIST_ENTRIES,
       const absItem = path.join(dirPath, item.name);
       let realItem;
       try {
-        realItem = fs.realpathSync(absItem);
+        realItem = canonicalizeRealPath(absItem);
       } catch {
         continue;
       }
@@ -619,7 +627,7 @@ function findFilesInProject({
       const absItem = path.join(dirPath, item.name);
       let realItem;
       try {
-        realItem = fs.realpathSync(absItem);
+        realItem = canonicalizeRealPath(absItem);
       } catch {
         continue;
       }
@@ -750,7 +758,7 @@ function runScopedGitCommand(rootDir, args) {
   const rawTop = (topProbe.stdout || '').trim();
   let realTop = '';
   try {
-    realTop = fs.realpathSync(rawTop);
+    realTop = canonicalizeRealPath(rawTop);
   } catch {
     return { ok: false, error: 'Unable to resolve Git repository root.' };
   }
@@ -975,7 +983,7 @@ function searchInProjectFiles({
     }
     let realItem;
     try {
-      realItem = fs.realpathSync(absPath);
+      realItem = canonicalizeRealPath(absPath);
     } catch {
       return;
     }
@@ -1843,8 +1851,8 @@ function deleteProjectFile({ rootDir, filePath, approved }) {
   let realParent;
   let realTarget;
   try {
-    realParent = fs.realpathSync(path.dirname(candidate));
-    realTarget = fs.realpathSync(candidate);
+    realParent = canonicalizeRealPath(path.dirname(candidate));
+    realTarget = canonicalizeRealPath(candidate);
   } catch (err) {
     return {
       ok: false,
@@ -1995,7 +2003,7 @@ function createProjectDirectory({ rootDir, dirPath, moveFiles = [], overwrite = 
     let realTarget;
     try {
       lstat = fs.lstatSync(candidate);
-      realTarget = fs.realpathSync(candidate);
+      realTarget = canonicalizeRealPath(candidate);
     } catch (err) {
       return {
         ok: false,
@@ -2025,7 +2033,7 @@ function createProjectDirectory({ rootDir, dirPath, moveFiles = [], overwrite = 
     if (!fs.existsSync(probe)) {
       return { ok: false, error: `Parent directory cannot be resolved for '${relDir}'.` };
     }
-    const realAncestor = fs.realpathSync(probe);
+    const realAncestor = canonicalizeRealPath(probe);
     if (!isInsideRoot(rootCheck.root, realAncestor)) {
       return {
         ok: false,
@@ -2113,7 +2121,7 @@ function createProjectDirectory({ rootDir, dirPath, moveFiles = [], overwrite = 
     if (!existed) {
       fs.mkdirSync(candidate, { recursive: true });
     }
-    const realCreated = fs.realpathSync(candidate);
+    const realCreated = canonicalizeRealPath(candidate);
     if (!isInsideRoot(rootCheck.root, realCreated)) {
       return {
         ok: false,
@@ -2261,7 +2269,7 @@ function moveProjectFile({ rootDir, sourcePath, destinationPath, overwrite = fal
 
   try {
     fs.mkdirSync(path.dirname(destAbs), { recursive: true });
-    const realDestParent = fs.realpathSync(path.dirname(destAbs));
+    const realDestParent = canonicalizeRealPath(path.dirname(destAbs));
     if (!isInsideRoot(rootCheck.root, realDestParent)) {
       return {
         ok: false,
@@ -2314,7 +2322,7 @@ function scanDirectoryTreeForSafeDelete(dirAbs, realRoot) {
         error: `Access denied: directory contains symbolic link '${entryRel}'.`,
       };
     }
-    const realEntry = fs.realpathSync(entryAbs);
+    const realEntry = canonicalizeRealPath(entryAbs);
     if (!isInsideRoot(realRoot, realEntry)) {
       return {
         ok: false,
@@ -2413,8 +2421,8 @@ function deleteProjectDirectory({ rootDir, dirPath, recursive = false, approved 
 
   let realTarget;
   try {
-    const realParent = fs.realpathSync(path.dirname(candidate));
-    realTarget = fs.realpathSync(candidate);
+    const realParent = canonicalizeRealPath(path.dirname(candidate));
+    realTarget = canonicalizeRealPath(candidate);
     if (!isInsideRoot(rootCheck.root, realParent) || !isInsideRoot(rootCheck.root, realTarget) || realTarget === rootCheck.root) {
       return {
         ok: false,
@@ -2564,7 +2572,7 @@ function copyProjectFile({ rootDir, sourcePath, destinationPath, overwrite = fal
 
   try {
     fs.mkdirSync(path.dirname(destAbs), { recursive: true });
-    const realDestParent = fs.realpathSync(path.dirname(destAbs));
+    const realDestParent = canonicalizeRealPath(path.dirname(destAbs));
     if (!isInsideRoot(rootCheck.root, realDestParent)) {
       return {
         ok: false,
@@ -3580,7 +3588,7 @@ function revertProjectChanges({ rootDir, steps = 1, filePath = '', approved }) {
         }
         if (prev.existed) {
           fs.mkdirSync(path.dirname(check.targetPath), { recursive: true });
-          const realParent = fs.realpathSync(path.dirname(check.targetPath));
+          const realParent = canonicalizeRealPath(path.dirname(check.targetPath));
           if (!isInsideRoot(rootCheck.root, realParent)) {
             return {
               ok: false,
