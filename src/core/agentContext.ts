@@ -577,6 +577,8 @@ const COMPACT_TIER1_DESCRIPTIONS: Record<string, string> = {
   run_code: 'Run offline JS sandbox (FILES, parseTable).',
   query_table: 'Query/filter/group CSV/TSV/JSON/XLSX table.',
   compare_files: 'Unified diff between two files.',
+  web_search: 'Search the live web for titles, URLs, and snippets.',
+  fetch_webpage: 'Extract clean readable text from a public URL.',
 };
 
 /**

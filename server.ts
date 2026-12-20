@@ -101,6 +101,23 @@ const voiceTranscribe = require('./desktop/voiceTranscribe.cjs') as {
     },
   ) => Promise<{ ok: boolean; text?: string; engine?: string; modelLabel?: string; error?: string }>;
 };
+const webSearch = require('./desktop/webSearch.cjs') as {
+  performWebSearch: (params?: {
+    enabled?: boolean;
+    query?: string;
+    maxResults?: number;
+    provider?: string;
+    searxngEndpoint?: string;
+    bypassCache?: boolean;
+  }) => Promise<Record<string, unknown>>;
+  fetchWebpage: (params?: {
+    enabled?: boolean;
+    url?: string;
+    maxChars?: number;
+    bypassCache?: boolean;
+  }) => Promise<Record<string, unknown>>;
+  clearWebSearchCache: () => void;
+};
 
 function validateProxyRequestOrigin(
   req: express.Request,
@@ -370,6 +387,82 @@ export function createApiApp(): express.Express {
       }
     },
   );
+
+  app.post('/api/web/search', async (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      enabled?: unknown;
+      query?: unknown;
+      maxResults?: unknown;
+      provider?: unknown;
+      searxngEndpoint?: unknown;
+      bypassCache?: unknown;
+    };
+    if (body.enabled !== true) {
+      res.status(403).json({
+        ok: false,
+        disabled: true,
+        error: 'Web search is disabled in Settings → Files & Tools.',
+        results: [],
+      });
+      return;
+    }
+    try {
+      const result = await webSearch.performWebSearch({
+        enabled: true,
+        query: typeof body.query === 'string' ? body.query : '',
+        maxResults: typeof body.maxResults === 'number' ? body.maxResults : undefined,
+        provider: typeof body.provider === 'string' ? body.provider : 'duckduckgo',
+        searxngEndpoint: typeof body.searxngEndpoint === 'string' ? body.searxngEndpoint : '',
+        bypassCache: body.bypassCache === true,
+      });
+      res.status(result.ok ? 200 : 502).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        results: [],
+      });
+    }
+  });
+
+  app.post('/api/web/fetch', async (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      enabled?: unknown;
+      url?: unknown;
+      maxChars?: unknown;
+      bypassCache?: unknown;
+    };
+    if (body.enabled !== true) {
+      res.status(403).json({
+        ok: false,
+        disabled: true,
+        error: 'Web search is disabled in Settings → Files & Tools.',
+      });
+      return;
+    }
+    try {
+      const result = await webSearch.fetchWebpage({
+        enabled: true,
+        url: typeof body.url === 'string' ? body.url : '',
+        maxChars: typeof body.maxChars === 'number' ? body.maxChars : undefined,
+        bypassCache: body.bypassCache === true,
+      });
+      res.status(result.ok ? 200 : result.blockedByBotCheck ? 429 : 400).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  app.post('/api/web/clear-cache', (req, res) => {
+    if (!validateProxyRequestOrigin(req, res)) return;
+    webSearch.clearWebSearchCache();
+    res.json({ ok: true });
+  });
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });

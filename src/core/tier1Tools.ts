@@ -53,6 +53,8 @@ export const SAVE_MEMORY_TOOL_NAME = 'save_memory_note';
 export const UPDATE_MEMORY_TOOL_NAME = 'update_memory_note';
 export const DELETE_MEMORY_TOOL_NAME = 'delete_memory_note';
 export const SAVE_WORKSPACE_FILE_TOOL_NAME = 'save_workspace_file';
+export const WEB_SEARCH_TOOL_NAME = 'web_search';
+export const FETCH_WEBPAGE_TOOL_NAME = 'fetch_webpage';
 
 export const MAX_ATTACHED_CHUNK_LINES = 120;
 export const ATTACHED_FILE_INDEX_LINE_THRESHOLD = 80;
@@ -526,6 +528,58 @@ export const DELETE_FILE_TOOL_DEFINITION: ToolDefinition = {
   },
 };
 
+export const WEB_SEARCH_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: WEB_SEARCH_TOOL_NAME,
+    description:
+      'Search the live web for up-to-date information, documentation, news, or facts. Returns titles, URLs, domains, and short snippets. Falls back automatically to Wikipedia if the primary engine rate-limits or triggers a bot check.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Concise search query.',
+        },
+        max_results: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 8,
+          description: 'Number of results to return (default 5).',
+        },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+};
+
+export const FETCH_WEBPAGE_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: FETCH_WEBPAGE_TOOL_NAME,
+    description:
+      'Fetch and extract readable text from a single public http/https webpage URL (for example a link returned by web_search). Truncates long pages to protect context budget and blocks local/private network addresses.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'Full public http:// or https:// URL to read.',
+        },
+        max_chars: {
+          type: 'integer',
+          minimum: 500,
+          maximum: 10000,
+          description: 'Maximum text characters to return (default 5000).',
+        },
+      },
+      required: ['url'],
+      additionalProperties: false,
+    },
+  },
+};
+
 export const TIER1_TOOL_DEFINITIONS: ToolDefinition[] = [
   CALCULATE_TOOL_DEFINITION,
   EDIT_FILE_TOOL_DEFINITION,
@@ -571,6 +625,8 @@ const TIER1_POLICY_BULLETS: Record<string, string> = {
   [RUN_CODE_TOOL_NAME]: `- \`${RUN_CODE_TOOL_NAME}\`: Execute sandboxed offline JavaScript with a strict timeout; use \`console.log()\` or \`return\`, and read attached/workspace text via \`FILES[name]\` or \`parseTable(name)\`.`,
   [QUERY_TABLE_TOOL_NAME]: `- \`${QUERY_TABLE_TOOL_NAME}\`: Deterministically inspect schema, filter, sort, group, or aggregate CSV/TSV/JSON/spreadsheet attachments.`,
   [COMPARE_FILES_TOOL_NAME]: `- \`${COMPARE_FILES_TOOL_NAME}\`: Compute a deterministic unified diff and exact line change counts between two files or text snippets.`,
+  [WEB_SEARCH_TOOL_NAME]: `- \`${WEB_SEARCH_TOOL_NAME}\`: Search the live web for current facts, documentation, or references. Avoid guessing a year in queries unless the user specified one. Cite source URLs clearly in your answer; note if a fallback provider (e.g. Wikipedia) was used.`,
+  [FETCH_WEBPAGE_TOOL_NAME]: `- \`${FETCH_WEBPAGE_TOOL_NAME}\`: Read clean extracted text from one public URL returned by \`${WEB_SEARCH_TOOL_NAME}\` when snippets aren't enough.`,
 };
 
 /**
@@ -621,6 +677,8 @@ export function selectToolsForPromptBudget(
     codeRunnerEnabled?: boolean;
     hasTabularFiles?: boolean;
     canCompareFiles?: boolean;
+    webSearchEnabled?: boolean;
+    allowWebPageFetch?: boolean;
   } = {
     hasAttachments: false,
     hasGeneratedFiles: false,
@@ -656,6 +714,16 @@ export function selectToolsForPromptBudget(
     if (options.canCompareFiles && modelContextLimit >= 4096 && !existing.has(COMPARE_FILES_TOOL_NAME)) {
       out.push(COMPARE_FILES_TOOL_DEFINITION);
       existing.add(COMPARE_FILES_TOOL_NAME);
+    }
+    if (options.webSearchEnabled === true && modelContextLimit >= 2048) {
+      if (!existing.has(WEB_SEARCH_TOOL_NAME)) {
+        out.push(WEB_SEARCH_TOOL_DEFINITION);
+        existing.add(WEB_SEARCH_TOOL_NAME);
+      }
+      if (options.allowWebPageFetch !== false && !existing.has(FETCH_WEBPAGE_TOOL_NAME)) {
+        out.push(FETCH_WEBPAGE_TOOL_DEFINITION);
+        existing.add(FETCH_WEBPAGE_TOOL_NAME);
+      }
     }
     return out;
   };
@@ -804,6 +872,10 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Querying table data...';
     case COMPARE_FILES_TOOL_NAME:
       return 'Comparing files...';
+    case WEB_SEARCH_TOOL_NAME:
+      return 'Searching the web...';
+    case FETCH_WEBPAGE_TOOL_NAME:
+      return 'Reading webpage...';
     case 'list_files':
       return 'Listing project files...';
     case 'find_files':

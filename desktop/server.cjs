@@ -11,6 +11,7 @@ const localGgufRunner = require('./localGgufRunner.cjs');
 const workspaceSync = require('./workspaceSync.cjs');
 const systemMetrics = require('./systemMetrics.cjs');
 const voiceTranscribe = require('./voiceTranscribe.cjs');
+const webSearch = require('./webSearch.cjs');
 
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const DEFAULT_DESKTOP_PORTS = [41735, 41736, 41737, 41738, 41739, 0];
@@ -1671,6 +1672,77 @@ function startDesktopServer(distDir, options = {}) {
     if (urlPath === '/api/voice/transcribe' && req.method === 'POST') {
       if (validateProxyRequestOrigin(req, res, { allowAudioWav: true })) {
         void handleVoiceTranscribe(req, res, parsedReqUrl);
+      }
+      return;
+    }
+    if (urlPath === '/api/web/search' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        readJsonBody(req, 64 * 1024)
+          .then(async (body) => {
+            if (!body || body.enabled !== true) {
+              sendJson(res, 403, {
+                ok: false,
+                disabled: true,
+                error: 'Web search is disabled in Settings → Files & Tools.',
+                results: [],
+              });
+              return;
+            }
+            const result = await webSearch.performWebSearch({
+              enabled: true,
+              query: typeof body.query === 'string' ? body.query : '',
+              maxResults: typeof body.maxResults === 'number' ? body.maxResults : undefined,
+              provider: typeof body.provider === 'string' ? body.provider : 'duckduckgo',
+              searxngEndpoint: typeof body.searxngEndpoint === 'string' ? body.searxngEndpoint : '',
+              bypassCache: body.bypassCache === true,
+            });
+            sendJson(res, result.ok ? 200 : 502, result);
+          })
+          .catch((err) => {
+            const status = err instanceof HttpError ? err.statusCode : 500;
+            sendJson(res, status, {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+              results: [],
+            });
+          });
+      }
+      return;
+    }
+    if (urlPath === '/api/web/fetch' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        readJsonBody(req, 64 * 1024)
+          .then(async (body) => {
+            if (!body || body.enabled !== true) {
+              sendJson(res, 403, {
+                ok: false,
+                disabled: true,
+                error: 'Web search is disabled in Settings → Files & Tools.',
+              });
+              return;
+            }
+            const result = await webSearch.fetchWebpage({
+              enabled: true,
+              url: typeof body.url === 'string' ? body.url : '',
+              maxChars: typeof body.maxChars === 'number' ? body.maxChars : undefined,
+              bypassCache: body.bypassCache === true,
+            });
+            sendJson(res, result.ok ? 200 : result.blockedByBotCheck ? 429 : 400, result);
+          })
+          .catch((err) => {
+            const status = err instanceof HttpError ? err.statusCode : 500;
+            sendJson(res, status, {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+      }
+      return;
+    }
+    if (urlPath === '/api/web/clear-cache' && req.method === 'POST') {
+      if (validateProxyRequestOrigin(req, res)) {
+        webSearch.clearWebSearchCache();
+        sendJson(res, 200, { ok: true });
       }
       return;
     }

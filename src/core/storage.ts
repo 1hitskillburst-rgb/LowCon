@@ -43,6 +43,8 @@ import type {
   ThemeSettings,
   VoiceDictationMode,
   VoiceDictationSettings,
+  WebSearchProvider,
+  WebSearchSettings,
 } from './types';
 import {
   decryptVaultStringAndKey,
@@ -497,6 +499,12 @@ export function createDefaultSettings(): AppSettings {
       selectedLocalModel: '',
       language: '',
     },
+    webSearch: {
+      enabled: false,
+      provider: 'duckduckgo',
+      searxngEndpoint: '',
+      allowPageFetch: true,
+    },
     mcpServers: [],
   };
 }
@@ -663,6 +671,21 @@ function sanitizeLoadedSettings(
     },
     swarm: sanitizeSwarmSettings(rawSettings?.swarm),
     voiceDictation: sanitizeVoiceDictationSettings(rawSettings?.voiceDictation),
+    webSearch: sanitizeWebSearchSettings(rawSettings?.webSearch),
+  };
+}
+
+function sanitizeWebSearchSettings(raw?: Partial<WebSearchSettings>): WebSearchSettings {
+  const provider: WebSearchProvider = raw?.provider === 'searxng' ? 'searxng' : 'duckduckgo';
+  const searxngEndpoint =
+    typeof raw?.searxngEndpoint === 'string'
+      ? raw.searxngEndpoint.trim().slice(0, 512)
+      : '';
+  return {
+    enabled: raw?.enabled === true,
+    provider,
+    searxngEndpoint,
+    allowPageFetch: raw?.allowPageFetch !== false,
   };
 }
 

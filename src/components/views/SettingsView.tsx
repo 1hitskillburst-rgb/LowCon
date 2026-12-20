@@ -8,6 +8,7 @@ import {
   FolderLock,
   FolderOpen,
   Gauge,
+  Globe,
   Lock,
   Palette,
   Plug,
@@ -44,6 +45,11 @@ import {
   type ModelOrigin,
 } from '../../core/modelNames';
 import { formatNumber, isLocalEndpoint } from '../../core/privacy';
+import {
+  clearWebSearchCacheApi,
+  resolveWebSearchSettings,
+  runWebSearchApi,
+} from '../../core/webSearch';
 import { loadFontFamilyStylesheets, preloadAllFontFamilyStylesheets } from '../../core/fontLoader';
 import { ModelIconPicker } from '../chat/ModelIconPicker';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
@@ -400,6 +406,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [mcpEndpointDraft, setMcpEndpointDraft] = useState('http://127.0.0.1:8000/mcp');
   const [mcpNotice, setMcpNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [discoveringMcpId, setDiscoveringMcpId] = useState<string | null>(null);
+  const [webTestNotice, setWebTestNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [isTestingWebSearch, setIsTestingWebSearch] = useState(false);
   const [pruneNotice, setPruneNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -439,6 +447,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const swarmWorkerOptions = listAvailableSwarmWorkers(settings, models);
   const swarmBackendSwappable = isSwappableBackend(activeModel?.backendType ?? settings.activeBackendType);
   const mcpServers = settings.mcpServers ?? [];
+  const webSearchCfg = resolveWebSearchSettings(settings.webSearch);
   const hasDesktopPicker =
     typeof window !== 'undefined' && typeof window.lowconDesktop?.pickDirectory === 'function';
 
@@ -2458,6 +2467,183 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 ))}
                               </select>
                             </label>
+                          </div>
+                        }
+                      />
+                    </div>
+                  </section>
+
+                  <section data-testid="settings-web-search-section" className="py-6">
+                    <SectionHeading
+                      icon={Globe}
+                      title="Web Search (Uses Internet When Enabled)"
+                      description="Off by default to keep LowCon strictly offline. When enabled, search queries leave your PC directly to DuckDuckGo (with Wikipedia fallback on bot checks) or your own loopback SearXNG instance — no API keys or LowCon servers."
+                    />
+
+                    <div className="divide-y divide-[var(--lc-line-soft)]/60">
+                      <SettingRow
+                        title="Enable Web Search"
+                        description={
+                          webSearchCfg.enabled
+                            ? 'Live web tools (web_search) are active in Chat and Agent mode. Turning this off guarantees zero external search requests.'
+                            : 'Strictly offline. web_search and fetch_webpage are hidden from models and blocked by the local backend.'
+                        }
+                        control={
+                          <SettingSwitch
+                            checked={webSearchCfg.enabled}
+                            testId="toggle-web-search-enabled"
+                            ariaLabel="Enable Web Search"
+                            onToggle={() => {
+                              setWebTestNotice(null);
+                              onUpdateSettings({
+                                webSearch: { ...webSearchCfg, enabled: !webSearchCfg.enabled },
+                              });
+                            }}
+                          />
+                        }
+                      />
+
+                      <SettingRow
+                        htmlFor="web-search-provider-select"
+                        title="Search Provider"
+                        description={
+                          webSearchCfg.provider === 'duckduckgo'
+                            ? 'Direct DuckDuckGo HTML search with automatic Wikipedia fallback if DuckDuckGo rate-limits or triggers a bot check.'
+                            : 'Routes queries strictly to your own local SearXNG server on 127.0.0.1 / localhost for clean JSON results.'
+                        }
+                        control={
+                          <select
+                            id="web-search-provider-select"
+                            data-testid="web-search-provider-select"
+                            value={webSearchCfg.provider}
+                            onChange={(e) => {
+                              setWebTestNotice(null);
+                              onUpdateSettings({
+                                webSearch: {
+                                  ...webSearchCfg,
+                                  provider: e.target.value === 'searxng' ? 'searxng' : 'duckduckgo',
+                                },
+                              });
+                            }}
+                            className={`${INPUT_CLASS} min-w-[200px]`}
+                          >
+                            <option value="duckduckgo">DuckDuckGo + Wikipedia fallback</option>
+                            <option value="searxng">Local SearXNG (127.0.0.1)</option>
+                          </select>
+                        }
+                      />
+
+                      {webSearchCfg.provider === 'searxng' && (
+                        <SettingRow
+                          htmlFor="web-search-searxng-endpoint"
+                          title="Local SearXNG Endpoint"
+                          description="Loopback URL only (e.g. http://127.0.0.1:8888). Non-loopback URLs are rejected."
+                        >
+                          <input
+                            id="web-search-searxng-endpoint"
+                            data-testid="web-search-searxng-endpoint"
+                            type="text"
+                            value={webSearchCfg.searxngEndpoint}
+                            onChange={(e) => {
+                              setWebTestNotice(null);
+                              onUpdateSettings({
+                                webSearch: { ...webSearchCfg, searxngEndpoint: e.target.value },
+                              });
+                            }}
+                            placeholder="http://127.0.0.1:8888"
+                            className={`${INPUT_CLASS} w-full font-mono`}
+                          />
+                        </SettingRow>
+                      )}
+
+                      <SettingRow
+                        title="Allow Webpage Reading (fetch_webpage)"
+                        description="Lets the model fetch and extract clean text from one public search result URL (blocks localhost, LAN IPs, and CAPTCHA pages)."
+                        control={
+                          <SettingSwitch
+                            checked={webSearchCfg.allowPageFetch}
+                            testId="toggle-web-fetch-enabled"
+                            ariaLabel="Allow Webpage Reading"
+                            onToggle={() =>
+                              onUpdateSettings({
+                                webSearch: {
+                                  ...webSearchCfg,
+                                  allowPageFetch: !webSearchCfg.allowPageFetch,
+                                },
+                              })
+                            }
+                          />
+                        }
+                      />
+
+                      <SettingRow
+                        title="Test & Privacy Controls"
+                        description={
+                          webTestNotice ? (
+                            <span
+                              data-testid="web-search-test-notice"
+                              className={
+                                webTestNotice.kind === 'ok'
+                                  ? 'text-[var(--lc-success)]'
+                                  : 'text-[var(--lc-danger)]'
+                              }
+                            >
+                              {webTestNotice.text}
+                            </span>
+                          ) : (
+                            'Results are cached only in RAM for 10 minutes and never written to disk.'
+                          )
+                        }
+                        control={
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              data-testid="test-web-search-btn"
+                              disabled={!webSearchCfg.enabled || isTestingWebSearch}
+                              onClick={async () => {
+                                setIsTestingWebSearch(true);
+                                setWebTestNotice(null);
+                                const res = await runWebSearchApi(
+                                  'Rust programming language',
+                                  webSearchCfg,
+                                  { maxResults: 3, bypassCache: true },
+                                );
+                                setIsTestingWebSearch(false);
+                                if (res.ok) {
+                                  const via = res.fallbackUsed
+                                    ? `${res.providerUsed} (fallback${res.botCheckDetected ? ' after bot check' : ''})`
+                                    : res.providerUsed || webSearchCfg.provider;
+                                  setWebTestNotice({
+                                    kind: 'ok',
+                                    text: `OK — ${res.results.length} result(s) via ${via}.`,
+                                  });
+                                } else {
+                                  setWebTestNotice({
+                                    kind: 'err',
+                                    text: res.error || 'Web search test failed.',
+                                  });
+                                }
+                              }}
+                              className={SECONDARY_BTN_CLASS}
+                            >
+                              {isTestingWebSearch ? 'Testing...' : 'Test Search'}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="clear-web-search-cache-btn"
+                              onClick={async () => {
+                                const ok = await clearWebSearchCacheApi();
+                                setWebTestNotice({
+                                  kind: ok ? 'ok' : 'err',
+                                  text: ok
+                                    ? 'Cleared in-memory web search cache and cooldown.'
+                                    : 'Could not reach backend to clear cache.',
+                                });
+                              }}
+                              className={SECONDARY_BTN_CLASS}
+                            >
+                              Clear Cache
+                            </button>
                           </div>
                         }
                       />

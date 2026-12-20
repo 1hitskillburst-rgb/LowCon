@@ -440,6 +440,15 @@ export interface SwarmSettings {
 
 export type VoiceDictationMode = 'auto' | 'local_whisper' | 'browser';
 
+export type WebSearchProvider = 'duckduckgo' | 'searxng';
+
+export interface WebSearchSettings {
+  enabled: boolean;
+  provider: WebSearchProvider;
+  searxngEndpoint: string;
+  allowPageFetch: boolean;
+}
+
 export interface VoiceDictationSettings {
   mode: VoiceDictationMode;
   whisperCliPath?: string;
@@ -543,6 +552,7 @@ export interface AppSettings {
   localGguf?: LocalGgufSettings;
   swarm?: SwarmSettings;
   voiceDictation?: VoiceDictationSettings;
+  webSearch?: WebSearchSettings;
   mcpServers?: McpServerConfig[];
 }
 

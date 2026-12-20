@@ -379,6 +379,16 @@ export function compactToolResultForPrompt(
       truncateStringField('stdout', fieldCap);
       truncateStringField('stderr', fieldCap);
       truncateStringField('hint', 260);
+    } else if (toolName === 'web_search' && Array.isArray(out.results)) {
+      const results = out.results as unknown[];
+      const keepCount = clamp(Math.floor(cap / 140), 2, results.length);
+      if (results.length > keepCount) {
+        out.results = results.slice(0, keepCount);
+        out.omitted_results = results.length - keepCount;
+      }
+    } else if (toolName === 'fetch_webpage') {
+      const contentCap = Math.max(180, cap - 220);
+      truncateStringField('content', contentCap);
     } else {
       const contentCap = Math.max(180, cap - 200);
       truncateStringField('content', contentCap);
@@ -541,6 +551,39 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
         count: parsed.count,
         path: parsed.path,
         note: 'Older git output compacted.',
+      });
+    }
+
+    if (tool === 'web_search') {
+      const results = Array.isArray(parsed.results) ? parsed.results : [];
+      const sample = results
+        .slice(0, aggressive ? 3 : 5)
+        .map((r) => {
+          if (!r || typeof r !== 'object') return String(r);
+          const item = r as { title?: string; url?: string; domain?: string };
+          return `${(item.title ?? '').slice(0, 60)} (${item.domain ?? item.url ?? ''})`;
+        })
+        .filter(Boolean);
+      return JSON.stringify({
+        status,
+        tool,
+        query: parsed.query,
+        provider: parsed.provider,
+        ...(parsed.fallback_used ? { fallback_used: true } : {}),
+        result_count: results.length,
+        sample,
+        note: 'Older web search compacted.',
+      });
+    }
+
+    if (tool === 'fetch_webpage') {
+      return JSON.stringify({
+        status,
+        tool,
+        url: parsed.url,
+        title: typeof parsed.title === 'string' ? parsed.title.slice(0, 120) : undefined,
+        chars: parsed.char_count,
+        note: 'Older fetched webpage compacted.',
       });
     }
 
