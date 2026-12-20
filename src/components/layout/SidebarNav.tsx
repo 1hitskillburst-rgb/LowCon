@@ -90,7 +90,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     { id: 'chat', label: 'Chat', count: chatSessions.length },
     { id: 'agent', label: 'Agent', count: agentSessions.length },
     { id: 'models', label: 'Servers' },
-    { id: 'memory', label: 'Memory' },
+    { id: 'memory', label: 'Vault' },
   ];
 
   const trimmedUsername = username?.trim() ?? '';

@@ -95,7 +95,7 @@ test('SidebarNav removes Settings from primary nav and places Settings cog right
   assert.ok(mainNavHtml.includes('>Chat<'));
   assert.ok(mainNavHtml.includes('>Agent<'));
   assert.ok(mainNavHtml.includes('>Servers<'));
-  assert.ok(mainNavHtml.includes('>Memory<'));
+  assert.ok(mainNavHtml.includes('>Vault<'));
   assert.equal(mainNavHtml.includes('Settings'), false);
 
   // Brand header renders LowCon interlocking logo mark, gradient wordmark (capital C), and small v1.0.0 version label

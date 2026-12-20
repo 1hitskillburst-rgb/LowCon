@@ -336,6 +336,8 @@ export interface MemoryNote {
   content: string;
   sourceReference: string;
   sourceMessageIds: string[];
+  /** Optional explicit #tags (in addition to inline #tags parsed from content). */
+  tags?: string[];
   isPinned: boolean;
   isSummary: boolean;
   isDisabled: boolean;

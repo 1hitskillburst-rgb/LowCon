@@ -1,4 +1,5 @@
 import type { SummaryExcerptCandidate } from './context';
+import { buildVaultGraph, getNoteTags, normalizeTag } from './obsidianVault';
 import { safeTruncateChars } from './privacy';
 import type { MemoryNote, Session } from './types';
 
@@ -26,6 +27,10 @@ export interface ScoredMemoryNote {
   pinScore: number;
   recencyScore: number;
   rank: number;
+  /** 0 for direct lexical/pinned match, 1 when pulled in via a `[[wikilink]]` or backlink. */
+  hopDistance?: 0 | 1;
+  /** Title of the directly matched note that pulled this neighbor in (when `hopDistance === 1`). */
+  linkedVia?: string;
 }
 
 export interface RetrievalQueryOptions {
@@ -37,6 +42,12 @@ export interface RetrievalQueryOptions {
   pinnedOnly?: boolean;
   excludePinned?: boolean;
   summariesOnly?: boolean;
+  /** Optional `#tag` filter (normalized case-insensitively). */
+  tagFilter?: string;
+  /** When true (default for queried searches), expands direct hits with 1-hop `[[wikilink]]` & backlink neighbors. */
+  expandWithLinkedNotes?: boolean;
+  /** Max number of 1-hop linked neighbor notes added per query when `expandWithLinkedNotes` is enabled. */
+  maxLinkedExpansion?: number;
   /** When true, exclude notes tagged with a different sessionId instead of using sessionId as a ranking boost. */
   strictSessionScope?: boolean;
   weights?: ScoringWeights;
@@ -239,12 +250,14 @@ export function retrieveMemoryNotes(
   const nowMs = options.nowMs ?? Date.now();
   const limit = options.limit ?? notes.length;
 
+  const normalizedTagFilter = options.tagFilter ? normalizeTag(options.tagFilter) : '';
   const eligible = notes.filter((n) => {
     if (!options.includeDisabled && n.isDisabled) return false;
     if (options.requireApproved && n.isSummary && !n.userApproved) return false;
     if (options.pinnedOnly && !n.isPinned) return false;
     if (options.excludePinned && n.isPinned) return false;
     if (options.summariesOnly && !n.isSummary) return false;
+    if (normalizedTagFilter && !getNoteTags(n).includes(normalizedTagFilter)) return false;
     if (
       (options.strictSessionScope || options.summariesOnly) &&
       options.sessionId &&
@@ -261,8 +274,10 @@ export function retrieveMemoryNotes(
   const queryTerms = options.query ? tokenizeSearchTerms(options.query) : [];
   const hasQuery = queryTerms.length > 0;
 
-  // Build corpus statistics for BM25
-  const docTexts = eligible.map((n) => `${n.title} ${n.content} ${n.sourceReference}`);
+  // Build corpus statistics for BM25 (including explicit + inline #tags)
+  const docTexts = eligible.map(
+    (n) => `${n.title} ${n.content} ${getNoteTags(n).join(' ')} ${n.sourceReference}`,
+  );
   const tokenizedDocs = docTexts.map(tokenizeSearchTerms);
   const totalLen = tokenizedDocs.reduce((sum, toks) => sum + toks.length, 0);
   const avgDocLen = totalLen / Math.max(1, eligible.length);
@@ -281,6 +296,7 @@ export function retrieveMemoryNotes(
   }
 
   const scored: ScoredMemoryNote[] = [];
+  const directById = new Map<string, ScoredMemoryNote>();
 
   for (let i = 0; i < eligible.length; i++) {
     const note = eligible[i];
@@ -311,7 +327,7 @@ export function retrieveMemoryNotes(
 
     const finalScore = keywordScore + sessionScore + pinScore + recencyScore;
 
-    scored.push({
+    const entry: ScoredMemoryNote = {
       note,
       finalScore,
       keywordScore,
@@ -319,12 +335,82 @@ export function retrieveMemoryNotes(
       pinScore,
       recencyScore,
       rank: 0,
-    });
+      hopDistance: 0,
+    };
+    scored.push(entry);
+    directById.set(note.id, entry);
+  }
+
+  // 1-hop Obsidian Lite linked-note expansion:
+  // When a query matches note A, pull directly linked neighbors (outgoing [[links]] + backlinks)
+  // so small-context prompts and Agent searches get connected knowledge without scanning everything.
+  const shouldExpandLinks = hasQuery && options.expandWithLinkedNotes !== false && directById.size > 0;
+  if (shouldExpandLinks) {
+    const eligibleSet = new Set(eligible.map((n) => n.id));
+    const graph = buildVaultGraph(notes);
+    const linkedBest = new Map<string, { score: number; viaTitle: string; note: MemoryNote }>();
+
+    const topSeeds = [...scored].sort((a, b) => b.finalScore - a.finalScore).slice(0, 6);
+    for (const seed of topSeeds) {
+      const neighbors = [
+        ...(graph.outgoingById.get(seed.note.id) ?? []),
+        ...(graph.backlinksById.get(seed.note.id) ?? []),
+      ];
+      for (const neighbor of neighbors) {
+        if (directById.has(neighbor.id)) continue;
+        if (!eligibleSet.has(neighbor.id)) continue;
+        const candidateScore = seed.finalScore * 0.65;
+        const prev = linkedBest.get(neighbor.id);
+        if (!prev || candidateScore > prev.score) {
+          linkedBest.set(neighbor.id, {
+            score: candidateScore,
+            viaTitle: seed.note.title,
+            note: neighbor,
+          });
+        }
+      }
+    }
+
+    const maxExpansion =
+      options.maxLinkedExpansion !== undefined
+        ? Math.max(0, options.maxLinkedExpansion)
+        : Math.max(4, limit);
+    const expanded = [...linkedBest.values()]
+      .sort((a, b) => b.score - a.score || b.note.updatedAt - a.note.updatedAt)
+      .slice(0, maxExpansion);
+
+    for (const item of expanded) {
+      const recencyScore =
+        calculateRecencyScore(item.note.updatedAt, nowMs, weights.recencyHalfLifeSecs) *
+        weights.recencyWeight;
+      const sessionFactor =
+        item.note.sessionId && options.sessionId && item.note.sessionId === options.sessionId
+          ? 1.0
+          : !item.note.sessionId
+            ? 0.5
+            : 0.0;
+      const sessionScore = sessionFactor * weights.sessionWeight;
+      const pinScore = item.note.isPinned ? weights.pinnedWeight : 0;
+      scored.push({
+        note: item.note,
+        finalScore: item.score,
+        keywordScore: 0,
+        sessionScore,
+        pinScore,
+        recencyScore,
+        rank: 0,
+        hopDistance: 1,
+        linkedVia: item.viaTitle,
+      });
+    }
   }
 
   scored.sort((a, b) => {
     if (a.note.isPinned !== b.note.isPinned) return a.note.isPinned ? -1 : 1;
     if (Math.abs(b.finalScore - a.finalScore) > 1e-9) return b.finalScore - a.finalScore;
+    if ((a.hopDistance ?? 0) !== (b.hopDistance ?? 0)) {
+      return (a.hopDistance ?? 0) - (b.hopDistance ?? 0);
+    }
     if (b.note.updatedAt !== a.note.updatedAt) return b.note.updatedAt - a.note.updatedAt;
     return a.note.id.localeCompare(b.note.id);
   });

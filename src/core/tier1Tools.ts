@@ -1,5 +1,6 @@
 import { compactTier1ToolDefinition } from './agentContext';
 import { findDuplicateMemoryNote, retrieveMemoryNotes } from './memory';
+import { buildVaultGraph, extractTags, getNoteTags, normalizeTag } from './obsidianVault';
 import { safeTruncateChars } from './privacy';
 import {
   buildToolPolicyInstruction,
@@ -152,6 +153,11 @@ export interface MemorySearchHitExcerpt {
   sourceReference: string;
   isPinned: boolean;
   score: number;
+  tags?: string[];
+  outgoingLinks?: string[];
+  backlinks?: string[];
+  hopDistance?: 0 | 1;
+  linkedVia?: string;
 }
 
 export type SearchMemoryToolResult =
@@ -382,15 +388,17 @@ export const SEARCH_MEMORY_TOOL_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: SEARCH_MEMORY_TOOL_NAME,
-    description: 'Search local memory notes and approved summaries.',
+    description:
+      'Search the Obsidian Lite Vault (notes + linked [[wikilinks]] + #tags). Returns matching notes and directly linked neighbors for full context.',
     parameters: {
       type: 'object',
       properties: {
         query: { type: 'string' },
+        tag: { type: 'string' },
         limit: { type: 'integer', minimum: 1, maximum: MAX_SEARCH_MEMORY_LIMIT },
         pinned_only: { type: 'boolean' },
+        include_linked: { type: 'boolean' },
       },
-      required: ['query'],
       additionalProperties: false,
     },
   },
@@ -400,12 +408,15 @@ export const SAVE_MEMORY_TOOL_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: SAVE_MEMORY_TOOL_NAME,
-    description: 'Save a concise durable fact, preference, or rule to local memory.',
+    description:
+      'Save a high-value, durable note to the Obsidian Lite Vault ONLY when the user shares an explicit rule, preference, architecture decision, or asks to remember something. Never save greetings, transient debugging chatter, or guesses. Use [[Note Title]] wikilinks and #tags to connect related notes.',
     parameters: {
       type: 'object',
       properties: {
         title: { type: 'string' },
         content: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        links: { type: 'array', items: { type: 'string' } },
         is_pinned: { type: 'boolean' },
       },
       required: ['title', 'content'],
@@ -419,7 +430,7 @@ export const UPDATE_MEMORY_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: UPDATE_MEMORY_TOOL_NAME,
     description:
-      'Update or pin/unpin an existing local memory note by id (from search_memory) or exact match_title.',
+      'Update, re-tag, link, or pin/unpin an existing Obsidian Lite Vault note by id (from search_memory) or exact match_title.',
     parameters: {
       type: 'object',
       properties: {
@@ -427,6 +438,7 @@ export const UPDATE_MEMORY_TOOL_DEFINITION: ToolDefinition = {
         match_title: { type: 'string' },
         title: { type: 'string' },
         content: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
         is_pinned: { type: 'boolean' },
       },
       additionalProperties: false,
@@ -539,10 +551,10 @@ const TIER1_POLICY_BULLETS: Record<string, string> = {
   [EDIT_FILE_TOOL_NAME]: `- \`${EDIT_FILE_TOOL_NAME}\`: Edit an existing session/attached/Files-tab file via \`{filename, old_text, new_text}\`, \`{filename, start_line, end_line, replacement}\`, or \`{filename, content}\` for a full rewrite (pass \`new_filename\` to rename).`,
   [READ_ATTACHED_CHUNK_TOOL_NAME]: `- \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`: Read attached, Files-tab, or generated session files in <=${MAX_ATTACHED_CHUNK_LINES}-line chunks.`,
   [SEARCH_ATTACHED_FILE_TOOL_NAME]: `- \`${SEARCH_ATTACHED_FILE_TOOL_NAME}\`: Search keywords or regex across large attached, Files-tab, or generated files before calling \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`.`,
-  [SEARCH_MEMORY_TOOL_NAME]: `- \`${SEARCH_MEMORY_TOOL_NAME}\`: Search saved local memory notes.`,
-  [SAVE_MEMORY_TOOL_NAME]: `- \`${SAVE_MEMORY_TOOL_NAME}\`: Save durable facts, preferences, or rules.`,
-  [UPDATE_MEMORY_TOOL_NAME]: `- \`${UPDATE_MEMORY_TOOL_NAME}\`: Update or pin/unpin an existing memory note by id or match_title.`,
-  [DELETE_MEMORY_TOOL_NAME]: `- \`${DELETE_MEMORY_TOOL_NAME}\`: Remove an outdated memory note by id or match_title.`,
+  [SEARCH_MEMORY_TOOL_NAME]: `- \`${SEARCH_MEMORY_TOOL_NAME}\`: Search the Obsidian Lite Vault (supports \`query\`, \`tag\`, \`pinned_only\`, and 1-hop \`include_linked\`).`,
+  [SAVE_MEMORY_TOOL_NAME]: `- \`${SAVE_MEMORY_TOOL_NAME}\`: Save a durable Vault note with \`[[wikilinks]]\` / \`#tags\` ONLY for explicit rules, decisions, or user requests—never trivial chatter.`,
+  [UPDATE_MEMORY_TOOL_NAME]: `- \`${UPDATE_MEMORY_TOOL_NAME}\`: Update, tag, link, or pin/unpin an existing Vault note by id or match_title.`,
+  [DELETE_MEMORY_TOOL_NAME]: `- \`${DELETE_MEMORY_TOOL_NAME}\`: Remove an outdated Vault note by id or match_title.`,
   [LIST_WORKSPACE_FILES_TOOL_NAME]: `- \`${LIST_WORKSPACE_FILES_TOOL_NAME}\`: List files stored in the persistent Files tab.`,
   [SAVE_WORKSPACE_FILE_TOOL_NAME]: `- \`${SAVE_WORKSPACE_FILE_TOOL_NAME}\`: ONLY use when the user explicitly asks to save/remember a file in the persistent Files tab—never call automatically.`,
   [DELETE_FILE_TOOL_NAME]: `- \`${DELETE_FILE_TOOL_NAME}\`: Delete a file strictly from the persistent Files tab (never disk files; asks confirmation and respects file locks).`,
@@ -4346,6 +4358,13 @@ export function executeSearchMemoryTool(
   }
   const pinnedOnly = args.pinned_only === true;
 
+  if (args.include_linked !== undefined && typeof args.include_linked !== 'boolean') {
+    return makeSearchMemoryError('search_memory "include_linked" must be a boolean.');
+  }
+  const includeLinked = args.include_linked !== false;
+
+  const rawTag = typeof args.tag === 'string' ? normalizeTag(args.tag) : '';
+
   const rawQueryArg =
     args.query !== undefined
       ? args.query
@@ -4360,9 +4379,9 @@ export function executeSearchMemoryTool(
   }
   const query = typeof rawQueryArg === 'string' ? rawQueryArg.trim() : '';
 
-  if (!pinnedOnly && !query) {
+  if (!pinnedOnly && !query && !rawTag) {
     return makeSearchMemoryError(
-      'search_memory requires a non-empty "query" string (unless pinned_only is true).',
+      'search_memory requires a non-empty "query" or "tag" string (unless pinned_only is true).',
     );
   }
 
@@ -4376,21 +4395,34 @@ export function executeSearchMemoryTool(
 
   const hits = retrieveMemoryNotes(notes, {
     query: query || undefined,
+    tagFilter: rawTag || undefined,
     sessionId,
     limit,
     includeDisabled: false,
     requireApproved: true,
     pinnedOnly,
+    expandWithLinkedNotes: includeLinked,
   });
 
-  const results: MemorySearchHitExcerpt[] = hits.map((hit) => ({
-    id: hit.note.id,
-    title: hit.note.title,
-    content: safeTruncateChars(hit.note.content.trim(), 320),
-    sourceReference: hit.note.sourceReference,
-    isPinned: hit.note.isPinned,
-    score: Number(hit.finalScore.toFixed(4)),
-  }));
+  const graph = buildVaultGraph(notes);
+  const results: MemorySearchHitExcerpt[] = hits.map((hit) => {
+    const tags = getNoteTags(hit.note);
+    const outgoingLinks = (graph.outgoingById.get(hit.note.id) ?? []).map((n) => n.title);
+    const backlinks = (graph.backlinksById.get(hit.note.id) ?? []).map((n) => n.title);
+    return {
+      id: hit.note.id,
+      title: hit.note.title,
+      content: safeTruncateChars(hit.note.content.trim(), 320),
+      sourceReference: hit.note.sourceReference,
+      isPinned: hit.note.isPinned,
+      score: Number(hit.finalScore.toFixed(4)),
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(outgoingLinks.length > 0 ? { outgoingLinks } : {}),
+      ...(backlinks.length > 0 ? { backlinks } : {}),
+      hopDistance: hit.hopDistance ?? 0,
+      ...(hit.linkedVia ? { linkedVia: hit.linkedVia } : {}),
+    };
+  });
 
   const activeNoteCount = notes.filter(
     (n) => !n.isDisabled && (!n.isSummary || n.userApproved),
@@ -4403,6 +4435,7 @@ export function executeSearchMemoryTool(
     toolResultJson: JSON.stringify({
       status: 'ok',
       query,
+      ...(rawTag ? { tag: rawTag } : {}),
       count: results.length,
       totalSavedNotes: activeNoteCount,
       results,
@@ -4449,12 +4482,41 @@ export function executeSaveMemoryNoteTool(
   const isPinned = args.is_pinned === true;
   const nowMs = options?.nowMs ?? Date.now();
   const userApproved = options?.userApproved ?? true;
+
+  // Reject trivial/filler saves so the Vault stays clean and high-signal
+  const plainCheck = rawContent.replace(/\[\[[^\]]+\]\]/g, '').replace(/#[a-z0-9_/-]+/gi, '').trim();
+  if (plainCheck.length < 8 && !isPinned) {
+    return makeSaveMemoryError(
+      'Vault note content is too short or trivial to save. Only save concise, durable rules, architecture decisions, or preferences.',
+    );
+  }
+
+  const explicitTags = Array.isArray(args.tags)
+    ? args.tags.filter((t): t is string => typeof t === 'string')
+    : [];
+  const requestedLinks = Array.isArray(args.links)
+    ? args.links
+        .filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
+        .map((l) => l.trim().replace(/^\[\[|\]\]$/g, ''))
+        .filter((l) => l.length > 0)
+    : [];
+
+  let enrichedContent = rawContent;
+  const missingLinks = requestedLinks.filter(
+    (linkTitle) => !enrichedContent.toLowerCase().includes(`[[${linkTitle.toLowerCase()}]]`),
+  );
+  if (missingLinks.length > 0) {
+    enrichedContent = `${enrichedContent}\n\nRelated: ${missingLinks.map((l) => `[[${l}]]`).join(' · ')}`;
+  }
+
+  const mergedTags = extractTags(enrichedContent, explicitTags);
+
   const trimmedSessionTitle = sessionTitle?.trim();
   const sourceReference = trimmedSessionTitle
     ? `Saved via AI tool (${safeTruncateChars(trimmedSessionTitle, 60)})`
     : 'Saved via AI tool';
   const boundedTitle = safeTruncateChars(rawTitle, 120);
-  const boundedContent = safeTruncateChars(rawContent, MAX_SAVED_NOTE_CONTENT_CHARS);
+  const boundedContent = safeTruncateChars(enrichedContent, MAX_SAVED_NOTE_CONTENT_CHARS);
 
   const duplicate = options?.existingNotes
     ? findDuplicateMemoryNote(options.existingNotes, {
@@ -4516,6 +4578,7 @@ export function executeSaveMemoryNoteTool(
     content: boundedContent,
     sourceReference,
     sourceMessageIds: [],
+    ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
     isPinned,
     isSummary: false,
     isDisabled: false,
@@ -4753,8 +4816,9 @@ export function executeUpdateMemoryNoteTool(
   const hasNewTitle = typeof args.title === 'string' && args.title.trim().length > 0;
   const hasNewContent = typeof args.content === 'string' && args.content.trim().length > 0;
   const hasNewPin = typeof args.is_pinned === 'boolean';
-  if (!hasNewTitle && !hasNewContent && !hasNewPin) {
-    const err = 'update_memory_note requires at least one updated field: "title", "content", or "is_pinned".';
+  const hasNewTags = Array.isArray(args.tags);
+  if (!hasNewTitle && !hasNewContent && !hasNewPin && !hasNewTags) {
+    const err = 'update_memory_note requires at least one updated field: "title", "content", "tags", or "is_pinned".';
     return {
       ok: false,
       error: err,
@@ -4762,12 +4826,19 @@ export function executeUpdateMemoryNoteTool(
     };
   }
 
+  const nextContent = hasNewContent
+    ? safeTruncateChars(String(args.content).trim(), MAX_SAVED_NOTE_CONTENT_CHARS)
+    : target.note.content;
+  const nextExplicitTags = hasNewTags
+    ? (args.tags as unknown[]).filter((t): t is string => typeof t === 'string')
+    : target.note.tags;
+  const mergedUpdatedTags = extractTags(nextContent, nextExplicitTags);
+
   const updated: MemoryNote = {
     ...target.note,
     title: hasNewTitle ? safeTruncateChars(String(args.title).trim(), 120) : target.note.title,
-    content: hasNewContent
-      ? safeTruncateChars(String(args.content).trim(), MAX_SAVED_NOTE_CONTENT_CHARS)
-      : target.note.content,
+    content: nextContent,
+    ...(mergedUpdatedTags.length > 0 ? { tags: mergedUpdatedTags } : { tags: undefined }),
     isPinned: hasNewPin ? Boolean(args.is_pinned) : target.note.isPinned,
     updatedAt: options.nowMs ?? Date.now(),
   };
