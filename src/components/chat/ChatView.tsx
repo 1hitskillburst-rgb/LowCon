@@ -116,6 +116,7 @@ import {
   type VoiceDictationSettings,
   type WorkerStatus,
   type WorkspaceFile,
+  type WorkTimelineItem,
 } from '../../core/types';
 import {
   AgentActionEntriesList,
@@ -511,7 +512,7 @@ const ThinkingProcessBox: React.FC<ThinkingProcessBoxProps> = ({
           ref={scrollRef}
           onScroll={handleScroll}
           data-testid={`thinking-content-${messageId}`}
-          className="max-h-72 overflow-y-auto border-t border-[var(--lc-panel-line)] px-3 py-2.5"
+          className="max-h-[190px] overflow-y-auto overscroll-contain border-t border-[var(--lc-panel-line)] px-3 py-2.5"
         >
           <MarkdownMessage content={thinkingContent} compact latexEnabled={latexEnabled} />
         </div>
@@ -526,6 +527,7 @@ interface MergedToolThinkingBoxProps {
   thinkingDurationMs?: number;
   thinkingStartedAt?: number;
   actionEntries: ReturnType<typeof resolveAgentActionEntries>;
+  workTimeline?: WorkTimelineItem[];
   isExpanded: boolean;
   isThinkingActive: boolean;
   isStreaming: boolean;
@@ -537,13 +539,15 @@ interface MergedToolThinkingBoxProps {
   onOpenWebApp?: (webappId: string) => void;
 }
 
-/** Codex-style unified collapsible "Worked for Xs >" summary merging thinking prose and tool actions. */
+/** Codex-style unified collapsible "Worked for Xs >" summary with fixed-height mini-scroll
+ *  and chronological interleaved Thinking -> Tool -> Thinking -> Tool timeline. */
 const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
   messageId,
   thinkingContent,
   thinkingDurationMs,
   thinkingStartedAt,
   actionEntries,
+  workTimeline,
   isExpanded,
   isThinkingActive,
   isStreaming,
@@ -559,10 +563,16 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
   const hasRunningTools = isStreaming && actionEntries.some((e) => e.status === 'running');
   const isActive = isThinkingActive || hasRunningTools || (isStreaming && isWaitingBetweenSteps);
   const displayedLiveMs = useLiveElapsedMs(isActive, thinkingStartedAt);
+  const hasInterleaved = Boolean(workTimeline && workTimeline.length > 0);
   const { scrollRef, handleScroll, resetAutoScroll } = useContainerAutoScroll(
     isExpanded,
-    `${isStreaming}:${thinkingContent.length}:${actionEntries.length}:${hasRunningTools}`,
+    `${isStreaming}:${thinkingContent.length}:${actionEntries.length}:${hasRunningTools}:${workTimeline?.length ?? 0}`,
   );
+  const entriesById = useMemo(() => {
+    const map = new Map<string, (typeof actionEntries)[number]>();
+    for (const entry of actionEntries) map.set(entry.id, entry);
+    return map;
+  }, [actionEntries]);
 
   const summaryText = isActive
     ? `Working... ${formatThinkingDuration(displayedLiveMs)}`
@@ -584,7 +594,7 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
           }
           onToggle();
         }}
-        className="group inline-flex max-w-full items-center gap-1.5 rounded-[7px] px-1 py-0.5 text-left text-[13px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)]/60 hover:text-[var(--lc-ink)]"
+        className="group inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-[7px] px-1 py-0.5 text-left text-[13px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)]/60 hover:text-[var(--lc-ink)]"
       >
         <span className={isActive ? 'lowcon-streaming-glow font-semibold tabular-nums text-[var(--lc-ink)]' : 'tabular-nums'}>
           {summaryText}
@@ -601,25 +611,61 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
         )}
       </button>
 
-      {isExpanded && (
+      {isExpanded && hasInterleaved && (
         <div
           ref={scrollRef}
           onScroll={handleScroll}
           data-testid={`merged-work-content-${messageId}`}
-          className="max-h-72 space-y-2.5 overflow-y-auto border-l border-[var(--lc-line)] pl-3.5 pr-1"
+          className="max-h-[220px] space-y-2 overflow-y-auto overscroll-contain border-l border-[var(--lc-line)] pl-3.5 pr-1"
+        >
+          {workTimeline!.map((item) => {
+            if (item.kind === 'thinking') {
+              const text = item.text.trim();
+              if (!text) return null;
+              return (
+                <div key={item.id} className="text-[12.5px] text-[var(--lc-ink2)]">
+                  <MarkdownMessage content={text} compact latexEnabled={latexEnabled} />
+                </div>
+              );
+            }
+            const entry = entriesById.get(item.entryId);
+            if (!entry) return null;
+            return (
+              <AgentActionEntriesList
+                key={`tl_${item.entryId}`}
+                entries={[entry]}
+                onOpenProjectFile={onOpenProjectFile}
+                onOpenFileDiff={onOpenFileDiff}
+                onOpenWebApp={onOpenWebApp}
+              />
+            );
+          })}
+        </div>
+      )}
+
+      {isExpanded && !hasInterleaved && (
+        <div
+          data-testid={`merged-work-content-${messageId}`}
+          className="space-y-2 border-l border-[var(--lc-line)] pl-3.5 pr-1"
         >
           {hasThinking && (
-            <div className="text-[12.5px] text-[var(--lc-ink2)]">
+            <div
+              ref={scrollRef}
+              onScroll={handleScroll}
+              className="max-h-36 overflow-y-auto overscroll-contain pr-1 text-[12.5px] text-[var(--lc-ink2)]"
+            >
               <MarkdownMessage content={thinkingContent} compact latexEnabled={latexEnabled} />
             </div>
           )}
           {hasTools && (
-            <AgentActionEntriesList
-              entries={actionEntries}
-              onOpenProjectFile={onOpenProjectFile}
-              onOpenFileDiff={onOpenFileDiff}
-              onOpenWebApp={onOpenWebApp}
-            />
+            <div className="max-h-36 overflow-y-auto overscroll-contain pr-1">
+              <AgentActionEntriesList
+                entries={actionEntries}
+                onOpenProjectFile={onOpenProjectFile}
+                onOpenFileDiff={onOpenFileDiff}
+                onOpenWebApp={onOpenWebApp}
+              />
+            </div>
           )}
         </div>
       )}
@@ -2121,6 +2167,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 thinkingDurationMs={msg.thinkingDurationMs}
                                 thinkingStartedAt={msg.thinkingStartedAt}
                                 actionEntries={resolvedActions}
+                                workTimeline={msg.workTimeline}
                                 isExpanded={isThinkingExpanded}
                                 isThinkingActive={isThinkingActive}
                                 isStreaming={isMsgStreaming}

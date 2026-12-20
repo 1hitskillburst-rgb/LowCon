@@ -13,6 +13,7 @@ import {
 } from '../src/core/agentContext.ts';
 import {
   buildAgentCoreSystemInstruction,
+  detectUnfulfilledToolPromise,
   resolveAgentExecutionProfile,
 } from '../src/core/agentPolicy.ts';
 import { assembleContext, estimateTokensConservative } from '../src/core/context.ts';
@@ -501,4 +502,18 @@ test('Upgrade 5 — KV-cache prefix stability: system prompt stays byte-identica
   assert.equal(lastMsg?.role, 'tool');
   assert.match(String(lastMsg?.content), /\[Working State\]/);
   assert.match(String(lastMsg?.content), /Inspect app\.py/);
+});
+
+test('detectUnfulfilledToolPromise catches narrated next actions without tool calls and ignores normal endings', () => {
+  // Exact real-world failure from user session
+  assert.equal(
+    detectUnfulfilledToolPromise(
+      "Let me check the initial gameState definition and see if there's an issue with how clickPower is being initialized or calculated:",
+    ),
+    true,
+  );
+  assert.equal(detectUnfulfilledToolPromise("Now I'll inspect app.js to find the handler."), true);
+  assert.equal(detectUnfulfilledToolPromise('Fixed the bug! Click the button to test it.'), false);
+  assert.equal(detectUnfulfilledToolPromise('Should I check app.js or server.js first?'), false);
+  assert.equal(detectUnfulfilledToolPromise('Let me know if you want me to check anything else.'), false);
 });

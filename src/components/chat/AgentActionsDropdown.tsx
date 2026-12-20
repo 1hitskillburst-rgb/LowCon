@@ -296,7 +296,7 @@ export const AgentActionsDropdown: React.FC<AgentActionsDropdownProps> = ({
       {isOpen && (
         <div
           data-testid={`agent-actions-list-${messageId}`}
-          className="border-l border-[var(--lc-line)] pl-3.5"
+          className="max-h-48 overflow-y-auto overscroll-contain border-l border-[var(--lc-line)] pl-3.5 pr-1"
         >
           <AgentActionEntriesList
             entries={entries}

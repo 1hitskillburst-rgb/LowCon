@@ -288,6 +288,10 @@ export interface SwarmRunRecord {
   subtasks: SwarmRunSubtaskRecord[];
 }
 
+export type WorkTimelineItem =
+  | { kind: 'thinking'; id: string; text: string }
+  | { kind: 'tool'; entryId: string };
+
 export interface ChatMessage {
   id: string;
   role: MessageRole;
@@ -311,6 +315,8 @@ export interface ChatMessage {
   attachedImages?: AttachedImageAttachment[];
   toolActivity?: string[];
   actionEntries?: AgentActionEntry[];
+  /** Chronological interleaved sequence of thinking segments and tool action entry IDs. */
+  workTimeline?: WorkTimelineItem[];
   fileChanges?: MessageFileChange[];
   swarmRuns?: SwarmRunRecord[];
   planSteps?: AgentPlanStep[];

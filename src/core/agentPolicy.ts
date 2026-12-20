@@ -710,3 +710,35 @@ Wait for the tool result before giving your final answer.`;
 export function buildFinalRoundWrapUpPrompt(maxRounds: number): string {
   return `Tool calls are now disabled because this turn reached the ${maxRounds}-step tool budget. Do NOT output JSON tool calls or <tool_call> tags. Provide a clear, concise final response summarizing what was inspected or completed and any remaining next steps.`;
 }
+
+const UNFULFILLED_PROMISE_ACTION_RE =
+  /\b(?:let me|i(?:'ll| will|'m going to)|now let me|now i(?:'ll| will)|next,?\s+(?:let me|i(?:'ll| will)))\s+(?:check|read|inspect|open|search|find|list|look\s+(?:at|into|up)|examine|edit|fix|patch|update|modify|write|create|run|test|verify|restart|reload|launch|start|debug|trace)\b/i;
+
+/**
+ * Detects when an Agent response stops cleanly without emitting any tool call right after
+ * narrating an immediate next action (e.g. `"Let me check the initial gameState definition...:"`),
+ * which otherwise leaves the user hanging mid-task.
+ */
+export function detectUnfulfilledToolPromise(visibleText: string): boolean {
+  const trimmed = visibleText.trim();
+  if (!trimmed) return false;
+  // Inspect only the tail (~260 chars / last paragraph) so earlier prose never triggers false positives
+  const lastParagraph = trimmed.split(/\n{2,}/).pop()?.trim() ?? trimmed;
+  const tail = lastParagraph.slice(-260).trim();
+  if (!tail) return false;
+  // Never nudge when asking the user a question
+  if (tail.endsWith('?')) return false;
+  if (tail.endsWith(':') && UNFULFILLED_PROMISE_ACTION_RE.test(tail)) {
+    return true;
+  }
+  const lastSentence = tail.split(/(?<=[.!?])\s+/).pop()?.trim() ?? tail;
+  return (
+    lastSentence.length <= 180 &&
+    UNFULFILLED_PROMISE_ACTION_RE.test(lastSentence) &&
+    !/\b(?:if you(?:'d| would)?|when you|you can|feel free|let me know)\b/i.test(lastSentence)
+  );
+}
+
+export function buildUnfulfilledToolPromiseNudge(): string {
+  return 'You described a next action without actually calling a tool. Execute that tool call right now instead of stopping to narrate it. If the task is already finished, write a concise final summary with no trailing "let me check..." statement.';
+}
