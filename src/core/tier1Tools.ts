@@ -1,6 +1,12 @@
 import { compactTier1ToolDefinition } from './agentContext';
 import { findDuplicateMemoryNote, retrieveMemoryNotes } from './memory';
-import { buildVaultGraph, extractTags, getNoteTags, normalizeTag } from './obsidianVault';
+import {
+  buildVaultGraph,
+  buildVaultTree,
+  extractTags,
+  getNoteTags,
+  normalizeTag,
+} from './obsidianVault';
 import { safeTruncateChars } from './privacy';
 import {
   buildToolPolicyInstruction,
@@ -551,8 +557,8 @@ const TIER1_POLICY_BULLETS: Record<string, string> = {
   [EDIT_FILE_TOOL_NAME]: `- \`${EDIT_FILE_TOOL_NAME}\`: Edit an existing session/attached/Files-tab file via \`{filename, old_text, new_text}\`, \`{filename, start_line, end_line, replacement}\`, or \`{filename, content}\` for a full rewrite (pass \`new_filename\` to rename).`,
   [READ_ATTACHED_CHUNK_TOOL_NAME]: `- \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`: Read attached, Files-tab, or generated session files in <=${MAX_ATTACHED_CHUNK_LINES}-line chunks.`,
   [SEARCH_ATTACHED_FILE_TOOL_NAME]: `- \`${SEARCH_ATTACHED_FILE_TOOL_NAME}\`: Search keywords or regex across large attached, Files-tab, or generated files before calling \`${READ_ATTACHED_CHUNK_TOOL_NAME}\`.`,
-  [SEARCH_MEMORY_TOOL_NAME]: `- \`${SEARCH_MEMORY_TOOL_NAME}\`: Search the Obsidian Lite Vault (supports \`query\`, \`tag\`, \`pinned_only\`, and 1-hop \`include_linked\`).`,
-  [SAVE_MEMORY_TOOL_NAME]: `- \`${SAVE_MEMORY_TOOL_NAME}\`: Save a durable Vault note with \`[[wikilinks]]\` / \`#tags\` ONLY for explicit rules, decisions, or user requests—never trivial chatter.`,
+  [SEARCH_MEMORY_TOOL_NAME]: `- \`${SEARCH_MEMORY_TOOL_NAME}\`: Search the Obsidian Lite Vault (supports \`query\`, \`"*"\` for tree overview, \`tag\`, \`pinned_only\`, and 1-hop \`include_linked\`).`,
+  [SAVE_MEMORY_TOOL_NAME]: `- \`${SAVE_MEMORY_TOOL_NAME}\`: Save durable Vault notes ONLY for explicit rules, decisions, preferences, or user requests—never trivial chatter. When mapping a multi-part topic, create a hub note and connect child notes with \`[[Note Title]]\` wikilinks and \`#tags\` to build a clean tree.`,
   [UPDATE_MEMORY_TOOL_NAME]: `- \`${UPDATE_MEMORY_TOOL_NAME}\`: Update, tag, link, or pin/unpin an existing Vault note by id or match_title.`,
   [DELETE_MEMORY_TOOL_NAME]: `- \`${DELETE_MEMORY_TOOL_NAME}\`: Remove an outdated Vault note by id or match_title.`,
   [LIST_WORKSPACE_FILES_TOOL_NAME]: `- \`${LIST_WORKSPACE_FILES_TOOL_NAME}\`: List files stored in the persistent Files tab.`,
@@ -4393,18 +4399,25 @@ export function executeSearchMemoryTool(
     limit = Math.max(1, Math.min(MAX_SEARCH_MEMORY_LIMIT, Math.floor(args.limit)));
   }
 
+  const isIndexOverview = /^(?:\*|all|index|overview|tree)$/i.test(query);
   const hits = retrieveMemoryNotes(notes, {
-    query: query || undefined,
+    query: !isIndexOverview && query ? query : undefined,
     tagFilter: rawTag || undefined,
     sessionId,
     limit,
     includeDisabled: false,
     requireApproved: true,
     pinnedOnly,
-    expandWithLinkedNotes: includeLinked,
+    expandWithLinkedNotes: includeLinked && !isIndexOverview,
   });
 
   const graph = buildVaultGraph(notes);
+  const treeOverview = isIndexOverview
+    ? buildVaultTree(graph).roots.map((r) => ({
+        title: r.title,
+        children: r.children.map((c) => c.title),
+      }))
+    : undefined;
   const results: MemorySearchHitExcerpt[] = hits.map((hit) => {
     const tags = getNoteTags(hit.note);
     const outgoingLinks = (graph.outgoingById.get(hit.note.id) ?? []).map((n) => n.title);
@@ -4436,6 +4449,7 @@ export function executeSearchMemoryTool(
       status: 'ok',
       query,
       ...(rawTag ? { tag: rawTag } : {}),
+      ...(treeOverview ? { rootTrees: treeOverview, allTags: graph.allTags.slice(0, 12) } : {}),
       count: results.length,
       totalSavedNotes: activeNoteCount,
       results,

@@ -3,9 +3,12 @@ import test from 'node:test';
 import { retrieveMemoryNotes } from '../src/core/memory.ts';
 import {
   buildVaultGraph,
+  buildVaultTree,
   exportVaultAsSingleMarkdown,
   extractTags,
   extractWikilinks,
+  getBacklinkSnippets,
+  getLocalNeighborhoodIds,
   markdownFileToNote,
   noteToMarkdownFile,
   splitBundledMarkdown,
@@ -202,4 +205,83 @@ test('Vault agent tools return linked neighbors, support tags, and block trivial
   );
   assert.equal(updated.ok, true);
   assert.deepEqual(updated.note.tags, ['security', 'express']);
+});
+
+test('buildVaultTree, getLocalNeighborhoodIds, getBacklinkSnippets, and "*" index overview work cleanly', () => {
+  const root = makeNote({
+    id: 'n_root',
+    title: 'Game Engine',
+    content: 'Root hub connecting [[Physics]] and [[Planned Audio]]. #engine',
+    isPinned: true,
+  });
+  const child = makeNote({
+    id: 'n_phys',
+    title: 'Physics',
+    content: 'Uses fixed timestep. Backed by [[Collision]]. #sim',
+  });
+  const grand = makeNote({
+    id: 'n_col',
+    title: 'Collision',
+    content: 'AABB broadphase detection. #sim',
+  });
+  const orphan = makeNote({
+    id: 'n_orp',
+    title: 'Scratchpad',
+    content: 'Unlinked note.',
+  });
+
+  const notes = [root, child, grand, orphan];
+  const graph = buildVaultGraph(notes);
+  const tree = buildVaultTree(graph);
+  assert.equal(tree.roots.length, 1);
+  assert.equal(tree.roots[0].title, 'Game Engine');
+  assert.equal(tree.roots[0].children.length, 2);
+  assert.equal(tree.roots[0].children[0].title, 'Physics');
+  assert.equal(tree.roots[0].children[0].children[0].title, 'Collision');
+  assert.equal(tree.roots[0].children[1].isGhost, true);
+  assert.equal(tree.roots[0].children[1].title, 'Planned Audio');
+  assert.deepEqual(tree.unlinked.map((n) => n.id), ['n_orp']);
+
+  const local1 = getLocalNeighborhoodIds(graph, 'n_phys', 1);
+  assert.deepEqual([...local1].sort(), ['n_col', 'n_phys', 'n_root']);
+
+  const snippets = getBacklinkSnippets(child, [root]);
+  assert.equal(snippets.length, 1);
+  assert.match(snippets[0].snippet, /\[\[Physics\]\]/);
+
+  const overview = executeSearchMemoryTool(JSON.stringify({ query: '*' }), notes);
+  assert.equal(overview.ok, true);
+  const parsed = JSON.parse(overview.toolResultJson);
+  assert.equal(parsed.rootTrees[0].title, 'Game Engine');
+  assert.ok(parsed.rootTrees[0].children.includes('Physics'));
+
+  // BFS spanning tree keeps direct children at depth 1 even when siblings cross-link
+  const sm = makeNote({
+    id: 'sm',
+    title: 'Space Miner',
+    content: 'Root hub [[Game Loop]] [[Upgrades]] #game',
+    isPinned: true,
+  });
+  const gl = makeNote({
+    id: 'gl',
+    title: 'Game Loop',
+    content: 'Main loop [[Space Miner]] [[Upgrades]] #game',
+  });
+  const up = makeNote({
+    id: 'up',
+    title: 'Upgrades',
+    content: 'Upgrades [[Space Miner]] [[Save System]] #game',
+  });
+  const ss = makeNote({
+    id: 'ss',
+    title: 'Save System',
+    content: 'Saves [[Upgrades]] #game',
+  });
+  const smTree = buildVaultTree(buildVaultGraph([sm, gl, up, ss]));
+  assert.equal(smTree.roots.length, 1);
+  assert.equal(smTree.roots[0].title, 'Space Miner');
+  const depth1Real = smTree.roots[0].children.filter((c) => !c.id.includes('::ref::')).map((c) => c.title);
+  assert.deepEqual(depth1Real.sort(), ['Game Loop', 'Upgrades']);
+  const upNode = smTree.roots[0].children.find((c) => c.title === 'Upgrades');
+  assert.equal(upNode?.children.find((c) => c.title === 'Save System')?.depth, 2);
 });

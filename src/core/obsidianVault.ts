@@ -31,6 +31,23 @@ export interface VaultTagCount {
   count: number;
 }
 
+export interface VaultTreeNode {
+  id: string;
+  title: string;
+  isGhost: boolean;
+  /** Note ID of the parent when ghost, so clicking creates it linked cleanly. */
+  parentNoteId?: string;
+  depth: number;
+  isPinned: boolean;
+  degree: number;
+  children: VaultTreeNode[];
+}
+
+export interface BacklinkSnippet {
+  sourceNote: MemoryNote;
+  snippet: string;
+}
+
 export interface VaultGraph {
   nodes: VaultGraphNode[];
   edges: VaultGraphEdge[];
@@ -265,6 +282,203 @@ export function buildVaultGraph(notes: MemoryNote[]): VaultGraph {
     unresolvedLinksById,
     allTags,
   };
+}
+
+/**
+ * Builds a cycle-safe hierarchical knowledge tree from the Vault graph so users
+ * can browse connected hubs -> child notes (including unresolved ghost links) in
+ * both the sidebar explorer and the Graph's Tree layout.
+ */
+export function buildVaultTree(
+  graph: VaultGraph,
+  visibleIds?: Set<string>,
+): { roots: VaultTreeNode[]; unlinked: VaultGraphNode[] } {
+  const allowed = (id: string) => !visibleIds || visibleIds.has(id);
+  const candidates = graph.nodes.filter((n) => allowed(n.id));
+  const candidateSet = new Set(candidates.map((n) => n.id));
+
+  // Unlinked = neither outgoing nor incoming edges within the visible subset
+  const connected = candidates.filter(
+    (n) =>
+      n.outLinkIds.some((id) => candidateSet.has(id)) ||
+      n.inLinkIds.some((id) => candidateSet.has(id)) ||
+      n.unresolvedTargets.length > 0,
+  );
+  const connectedSet = new Set(connected.map((n) => n.id));
+  const unlinked = candidates
+    .filter((n) => !connectedSet.has(n.id))
+    .sort((a, b) => Number(b.isPinned) - Number(a.isPinned) || a.title.localeCompare(b.title));
+
+  // Root priority: nodes with 0 visible incoming links, then pinned/highest-out-degree hubs
+  const sortRoots = (list: VaultGraphNode[]) =>
+    [...list].sort(
+      (a, b) =>
+        Number(b.isPinned) - Number(a.isPinned) ||
+        b.outLinkIds.length - a.outLinkIds.length ||
+        b.degree - a.degree ||
+        a.title.localeCompare(b.title),
+    );
+
+  const primaryRoots = sortRoots(
+    connected.filter((n) => !n.inLinkIds.some((id) => candidateSet.has(id))),
+  );
+  // BFS spanning forest: assigns every node to its shallowest distance from a root hub
+  // so multi-linked hubs fan out into clean, balanced trees (instead of flat DFS chains).
+  const parentOf = new Map<string, string | null>();
+  const childrenOf = new Map<string, string[]>();
+  const depthOf = new Map<string, number>();
+  const rootIds: string[] = [];
+
+  const enqueueRoot = (rootNode: VaultGraphNode) => {
+    if (parentOf.has(rootNode.id)) return;
+    parentOf.set(rootNode.id, null);
+    depthOf.set(rootNode.id, 0);
+    childrenOf.set(rootNode.id, []);
+    rootIds.push(rootNode.id);
+
+    const queue: VaultGraphNode[] = [rootNode];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      const currDepth = depthOf.get(curr.id) ?? 0;
+      if (currDepth >= 5) continue;
+
+      const outNodes = curr.outLinkIds
+        .filter((cid) => candidateSet.has(cid))
+        .map((cid) => graph.nodesById.get(cid))
+        .filter((cn): cn is VaultGraphNode => Boolean(cn))
+        .sort(
+          (a, b) =>
+            Number(b.isPinned) - Number(a.isPinned) ||
+            b.outLinkIds.length - a.outLinkIds.length ||
+            a.title.localeCompare(b.title),
+        );
+
+      for (const child of outNodes) {
+        if (!parentOf.has(child.id)) {
+          parentOf.set(child.id, curr.id);
+          depthOf.set(child.id, currDepth + 1);
+          childrenOf.set(child.id, []);
+          childrenOf.get(curr.id)!.push(child.id);
+          queue.push(child);
+        }
+      }
+    }
+  };
+
+  for (const r of primaryRoots) enqueueRoot(r);
+  // Catch pure cycles (every node has an incoming edge)
+  for (const n of sortRoots(connected)) enqueueRoot(n);
+
+  const buildSubtree = (nodeId: string, depth: number): VaultTreeNode => {
+    const node = graph.nodesById.get(nodeId)!;
+    const childIds = childrenOf.get(nodeId) ?? [];
+    const childIdSet = new Set(childIds);
+    const children: VaultTreeNode[] = childIds.map((cid) => buildSubtree(cid, depth + 1));
+
+    // Include cross-links (only forward/deeper links, not redundant back-to-parent refs)
+    for (const outId of node.outLinkIds) {
+      if (!candidateSet.has(outId) || childIdSet.has(outId)) continue;
+      if (parentOf.get(nodeId) === outId) continue; // skip noisy parent back-link
+      const target = graph.nodesById.get(outId);
+      if (!target) continue;
+      const targetDepth = depthOf.get(outId) ?? 0;
+      if (targetDepth >= depth) {
+        children.push({
+          id: `${node.id}::ref::${target.id}`,
+          title: target.title,
+          isGhost: false,
+          parentNoteId: target.id,
+          depth: depth + 1,
+          isPinned: target.isPinned,
+          degree: target.degree,
+          children: [],
+        });
+      }
+    }
+
+    for (const target of node.unresolvedTargets) {
+      children.push({
+        id: `${node.id}::ghost::${normalizeLinkTarget(target)}`,
+        title: target,
+        isGhost: true,
+        parentNoteId: node.id,
+        depth: depth + 1,
+        isPinned: false,
+        degree: 0,
+        children: [],
+      });
+    }
+
+    return {
+      id: node.id,
+      title: node.title,
+      isGhost: false,
+      depth,
+      isPinned: node.isPinned,
+      degree: node.degree,
+      children,
+    };
+  };
+
+  const roots = rootIds.map((rid) => buildSubtree(rid, 0));
+
+  return { roots, unlinked };
+}
+
+/**
+ * Returns the set of note IDs within `hops` link steps (outgoing or incoming) of `centerId`.
+ */
+export function getLocalNeighborhoodIds(
+  graph: VaultGraph,
+  centerId: string,
+  hops = 1,
+): Set<string> {
+  const visited = new Set<string>();
+  if (!graph.nodesById.has(centerId)) return visited;
+  visited.add(centerId);
+  let frontier = [centerId];
+
+  for (let h = 0; h < hops; h++) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      const node = graph.nodesById.get(id);
+      if (!node) continue;
+      for (const nbr of [...node.outLinkIds, ...node.inLinkIds]) {
+        if (!visited.has(nbr)) {
+          visited.add(nbr);
+          next.push(nbr);
+        }
+      }
+    }
+    frontier = next;
+    if (frontier.length === 0) break;
+  }
+
+  return visited;
+}
+
+/**
+ * Extracts short context lines from backlink notes showing where `targetNote` is cited.
+ */
+export function getBacklinkSnippets(
+  targetNote: MemoryNote,
+  backlinks: MemoryNote[],
+): BacklinkSnippet[] {
+  const normTitle = normalizeLinkTarget(targetNote.title);
+  const normId = targetNote.id.toLowerCase();
+
+  return backlinks.map((src) => {
+    const lines = src.content.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+    const matchLine = lines.find((line) => {
+      const links = extractWikilinks(line);
+      return links.some(
+        (l) => l.normalizedTarget === normTitle || l.target.toLowerCase() === normId,
+      );
+    });
+    const raw = matchLine ?? lines[0] ?? '';
+    const snippet = raw.length > 140 ? `${raw.slice(0, 137)}...` : raw;
+    return { sourceNote: src, snippet };
+  });
 }
 
 /**
