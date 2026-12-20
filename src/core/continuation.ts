@@ -198,6 +198,15 @@ export function buildReadToolSignature(toolName: string, rawArguments: string): 
   if (toolName === 'list_workspace_files') {
     return `${toolName}:{}`;
   }
+  if (toolName === 'search_memory') {
+    return `${toolName}:${JSON.stringify({
+      query: typeof parsed.query === 'string' ? parsed.query.trim().toLowerCase() : '',
+      tag: typeof parsed.tag === 'string' ? parsed.tag.trim().toLowerCase() : '',
+      pinned_only: parsed.pinned_only === true,
+      include_linked: parsed.include_linked !== false,
+      limit: typeof parsed.limit === 'number' && Number.isFinite(parsed.limit) ? Math.floor(parsed.limit) : null,
+    })}`;
+  }
   return `${toolName}:${JSON.stringify({
     query: typeof parsed.query === 'string' ? parsed.query.trim() : '',
   })}`;

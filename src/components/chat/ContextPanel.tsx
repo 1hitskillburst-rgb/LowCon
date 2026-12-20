@@ -173,7 +173,8 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   const eligibleMemoryNotes = memoryNotes.filter(
     (n) =>
       !n.isDisabled &&
-      (!n.isSummary || (n.userApproved && (!activeSessionId || n.sessionId === activeSessionId))),
+      (!n.isSummary ||
+        (n.userApproved && (!activeSessionId || !n.sessionId || n.sessionId === activeSessionId))),
   );
   const includedSet = new Set(includedMemoryIds);
   const activeNotesInPrompt = eligibleMemoryNotes.filter((n) => includedSet.has(n.id));

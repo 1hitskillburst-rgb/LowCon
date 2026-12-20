@@ -31,6 +31,7 @@ import {
   getBacklinkSnippets,
   getLocalNeighborhoodIds,
   getNoteTags,
+  isPlaceholderLinkTarget,
   markdownFileToNote,
   normalizeTag,
   resolveNoteByLinkTarget,
@@ -74,7 +75,7 @@ interface MemoryViewProps {
     >,
   ) => void;
   onDeleteNote: (noteId: string) => void;
-  onImportNotes?: (notes: MemoryNote[]) => void;
+  onImportNotes?: (notes: MemoryNote[]) => number | void;
 }
 
 function renderInlineTokens(
@@ -166,11 +167,50 @@ function renderLinkedContent(
   onSelectTag: (tag: string) => void,
 ): React.ReactNode[] {
   const lines = content.split('\n');
-  return lines.map((line, idx) => {
-    const key = `ln_${idx}`;
+  const nodes: React.ReactNode[] = [];
+  let activeFence: '```' | '~~~' | null = null;
+  let codeLines: string[] = [];
+  let codeStartIdx = 0;
+
+  const flushCodeBlock = () => {
+    if (codeLines.length === 0) return;
+    nodes.push(
+      <pre
+        key={`code_${codeStartIdx}`}
+        className="my-1.5 overflow-x-auto rounded-lg border border-[var(--lc-line)] bg-[var(--lc-panel)] px-3 py-2 font-mono text-[12px] leading-[1.55] text-[var(--lc-ink2)]"
+      >
+        <code>{codeLines.join('\n')}</code>
+      </pre>,
+    );
+    codeLines = [];
+  };
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
     const trimmed = line.trim();
+    const fenceMatch = /^(```|~~~)/.exec(trimmed);
+    if (fenceMatch) {
+      const fence = fenceMatch[1] as '```' | '~~~';
+      if (!activeFence) {
+        activeFence = fence;
+        codeStartIdx = idx;
+        continue;
+      }
+      if (activeFence === fence) {
+        flushCodeBlock();
+        activeFence = null;
+        continue;
+      }
+    }
+    if (activeFence) {
+      codeLines.push(line);
+      continue;
+    }
+
+    const key = `ln_${idx}`;
     if (!trimmed) {
-      return <div key={key} className="h-2.5" />;
+      nodes.push(<div key={key} className="h-2.5" />);
+      continue;
     }
     const headingMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
@@ -181,29 +221,35 @@ function renderLinkedContent(
           : level === 2
             ? 'mt-2.5 mb-1 text-[14.5px] font-semibold text-[var(--lc-ink)]'
             : 'mt-2 mb-0.5 text-[13.5px] font-semibold text-[var(--lc-ink2)]';
-      return (
+      nodes.push(
         <div key={key} className={cls}>
           {renderInlineTokens(headingMatch[2], allNotes, onOpenLink, onSelectTag, key)}
-        </div>
+        </div>,
       );
+      continue;
     }
     const bulletMatch = /^[-*]\s+(.+)$/.exec(trimmed);
     if (bulletMatch) {
-      return (
+      nodes.push(
         <div key={key} className="flex items-start gap-2 pl-1 leading-[1.62]">
           <span className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lc-accent)]/70" />
           <div className="min-w-0 flex-1">
             {renderInlineTokens(bulletMatch[1], allNotes, onOpenLink, onSelectTag, key)}
           </div>
-        </div>
+        </div>,
       );
+      continue;
     }
-    return (
+    nodes.push(
       <div key={key} className="leading-[1.66]">
         {renderInlineTokens(line, allNotes, onOpenLink, onSelectTag, key)}
-      </div>
+      </div>,
     );
-  });
+  }
+  if (activeFence) {
+    flushCodeBlock();
+  }
+  return nodes;
 }
 
 export const MemoryView: React.FC<MemoryViewProps> = ({
@@ -415,8 +461,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
       setIsEditing(false);
       return;
     }
-    const norm = target.trim().toLowerCase();
-    if (!norm || norm === 'note title' || norm === 'untitled note') return;
+    if (isPlaceholderLinkTarget(target)) return;
     const parentNote = parentNoteId ? notes.find((n) => n.id === parentNoteId) : selectedNote;
     createAndOpenNote(
       target.trim(),
@@ -497,9 +542,21 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
       }
     }
     if (parsed.length > 0) {
-      onImportNotes(parsed);
-      setImportNotice(`Imported ${parsed.length} note${parsed.length === 1 ? '' : 's'}`);
-      window.setTimeout(() => setImportNotice(null), 3000);
+      const result = onImportNotes(parsed);
+      const importedCount = typeof result === 'number' ? result : parsed.length;
+      const skippedCount = Math.max(0, parsed.length - importedCount);
+      if (importedCount === 0) {
+        setImportNotice(
+          `Skipped ${skippedCount} duplicate note${skippedCount === 1 ? '' : 's'}`,
+        );
+      } else if (skippedCount > 0) {
+        setImportNotice(
+          `Imported ${importedCount}, skipped ${skippedCount} duplicate${skippedCount === 1 ? '' : 's'}`,
+        );
+      } else {
+        setImportNotice(`Imported ${importedCount} note${importedCount === 1 ? '' : 's'}`);
+      }
+      window.setTimeout(() => setImportNotice(null), 3500);
     }
   };
 

@@ -4,7 +4,9 @@ import {
   buildVaultGraph,
   buildVaultTree,
   extractTags,
+  extractWikilinks,
   getNoteTags,
+  normalizeLinkTarget,
   normalizeTag,
 } from './obsidianVault';
 import { safeTruncateChars } from './privacy';
@@ -164,6 +166,7 @@ export interface MemorySearchHitExcerpt {
   backlinks?: string[];
   hopDistance?: 0 | 1;
   linkedVia?: string;
+  truncated?: boolean;
 }
 
 export type SearchMemoryToolResult =
@@ -445,6 +448,7 @@ export const UPDATE_MEMORY_TOOL_DEFINITION: ToolDefinition = {
         title: { type: 'string' },
         content: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } },
+        links: { type: 'array', items: { type: 'string' } },
         is_pinned: { type: 'boolean' },
       },
       additionalProperties: false,
@@ -701,7 +705,14 @@ export function selectToolsForPromptBudget(
     options.hasAttachments || options.hasGeneratedFiles || Boolean(options.hasWorkspaceFiles);
 
   if (modelContextLimit >= 4096) {
-    const base = [...ALL_FILE_AND_TIER1_TOOLS];
+    const base =
+      options.memoryRetrievalEnabled === false
+        ? ALL_FILE_AND_TIER1_TOOLS.filter(
+            (t) =>
+              t.function.name !== SEARCH_MEMORY_TOOL_NAME &&
+              t.function.name !== SAVE_MEMORY_TOOL_NAME,
+          )
+        : [...ALL_FILE_AND_TIER1_TOOLS];
     if (hasReadable) {
       base.push(SEARCH_ATTACHED_FILE_TOOL_DEFINITION);
     }
@@ -753,7 +764,7 @@ export function selectToolsForPromptBudget(
   const defaults2k: ToolDefinition[] = [
     CREATE_FILE_TOOL_DEFINITION,
     CALCULATE_TOOL_DEFINITION,
-    SEARCH_MEMORY_TOOL_DEFINITION,
+    ...(options.memoryRetrievalEnabled !== false ? [SEARCH_MEMORY_TOOL_DEFINITION] : []),
   ];
   if (options.includeWorkspaceFileTool) {
     defaults2k.push(SAVE_WORKSPACE_FILE_TOOL_DEFINITION);
@@ -4411,21 +4422,34 @@ export function executeSearchMemoryTool(
     expandWithLinkedNotes: includeLinked && !isIndexOverview,
   });
 
-  const graph = buildVaultGraph(notes);
-  const treeOverview = isIndexOverview
-    ? buildVaultTree(graph).roots.map((r) => ({
+  const activeNotes = notes.filter((n) => !n.isDisabled && (!n.isSummary || n.userApproved));
+  const graph = buildVaultGraph(activeNotes);
+  const vaultTree = isIndexOverview ? buildVaultTree(graph) : undefined;
+  const treeOverview = vaultTree
+    ? vaultTree.roots.map((r) => ({
         title: r.title,
         children: r.children.map((c) => c.title),
       }))
     : undefined;
+  const unlinkedTitles = vaultTree
+    ? vaultTree.unlinked.slice(0, 12).map((n) => n.title)
+    : undefined;
+
+  const contentCharLimit =
+    !pinnedOnly && !isIndexOverview && Boolean(query) && (limit <= 2 || hits.length === 1)
+      ? MAX_SAVED_NOTE_CONTENT_CHARS
+      : 320;
   const results: MemorySearchHitExcerpt[] = hits.map((hit) => {
     const tags = getNoteTags(hit.note);
     const outgoingLinks = (graph.outgoingById.get(hit.note.id) ?? []).map((n) => n.title);
     const backlinks = (graph.backlinksById.get(hit.note.id) ?? []).map((n) => n.title);
+    const trimmedContent = hit.note.content.trim();
+    const content = safeTruncateChars(trimmedContent, contentCharLimit);
+    const isTruncated = content.length < trimmedContent.length;
     return {
       id: hit.note.id,
       title: hit.note.title,
-      content: safeTruncateChars(hit.note.content.trim(), 320),
+      content,
       sourceReference: hit.note.sourceReference,
       isPinned: hit.note.isPinned,
       score: Number(hit.finalScore.toFixed(4)),
@@ -4434,12 +4458,11 @@ export function executeSearchMemoryTool(
       ...(backlinks.length > 0 ? { backlinks } : {}),
       hopDistance: hit.hopDistance ?? 0,
       ...(hit.linkedVia ? { linkedVia: hit.linkedVia } : {}),
+      ...(isTruncated ? { truncated: true } : {}),
     };
   });
 
-  const activeNoteCount = notes.filter(
-    (n) => !n.isDisabled && (!n.isSummary || n.userApproved),
-  ).length;
+  const activeNoteCount = activeNotes.length;
 
   return {
     ok: true,
@@ -4449,11 +4472,102 @@ export function executeSearchMemoryTool(
       status: 'ok',
       query,
       ...(rawTag ? { tag: rawTag } : {}),
-      ...(treeOverview ? { rootTrees: treeOverview, allTags: graph.allTags.slice(0, 12) } : {}),
+      ...(treeOverview
+        ? {
+            rootTrees: treeOverview,
+            unlinkedCount: vaultTree?.unlinked.length ?? 0,
+            ...(unlinkedTitles && unlinkedTitles.length > 0 ? { unlinkedTitles } : {}),
+            allTags: graph.allTags.slice(0, 12),
+          }
+        : {}),
       count: results.length,
       totalSavedNotes: activeNoteCount,
       results,
     }),
+  };
+}
+
+const TRIVIAL_NOTE_FILLER_RE =
+  /^(?:ok(?:ay)?|hi|hello|hey|yes|no|yep|nope|thanks?|thank you|thx|sure|cool|nice|test|testing|done|got it|n\/a|none)\.?$/i;
+
+function normalizeStringListArg(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return value
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+  }
+  return [];
+}
+
+function normalizeLinkListArg(value: unknown): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of normalizeStringListArg(value)) {
+    const cleaned = raw.replace(/^\[\[|\]\]$/g, '').trim();
+    const norm = normalizeLinkTarget(cleaned);
+    if (!cleaned || !norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+function appendMissingWikilinksBounded(
+  rawContent: string,
+  requestedLinks: string[],
+  maxChars: number,
+): { content: string; truncated: boolean; addedLinks: string[] } {
+  const existingTargets = new Set(extractWikilinks(rawContent).map((l) => l.normalizedTarget));
+  const missingLinks: string[] = [];
+  for (const linkTitle of requestedLinks) {
+    const norm = normalizeLinkTarget(linkTitle.split('|')[0].split('#')[0]);
+    if (!norm || existingTargets.has(norm)) continue;
+    existingTargets.add(norm);
+    missingLinks.push(linkTitle);
+  }
+
+  if (missingLinks.length === 0) {
+    const bounded = safeTruncateChars(rawContent, maxChars);
+    return {
+      content: bounded,
+      truncated: bounded.length < rawContent.length,
+      addedLinks: [],
+    };
+  }
+
+  const suffix = `\n\nRelated: ${missingLinks.map((l) => `[[${l}]]`).join(' · ')}`;
+  if (rawContent.length + suffix.length <= maxChars) {
+    return {
+      content: `${rawContent}${suffix}`,
+      truncated: false,
+      addedLinks: missingLinks,
+    };
+  }
+
+  // Reserve room for trailing wikilinks so `[[...]]` syntax is never sliced mid-bracket.
+  const bodyBudget = maxChars - suffix.length;
+  if (bodyBudget >= 24) {
+    const boundedBody = safeTruncateChars(rawContent, bodyBudget).trimEnd();
+    return {
+      content: `${boundedBody}${suffix}`,
+      truncated: boundedBody.length < rawContent.length,
+      addedLinks: missingLinks,
+    };
+  }
+
+  // Extreme edge case: the requested link suffix alone consumes nearly the whole budget.
+  const boundedBody = safeTruncateChars(rawContent, maxChars);
+  return {
+    content: boundedBody,
+    truncated: true,
+    addedLinks: [],
   };
 }
 
@@ -4497,40 +4611,30 @@ export function executeSaveMemoryNoteTool(
   const nowMs = options?.nowMs ?? Date.now();
   const userApproved = options?.userApproved ?? true;
 
-  // Reject trivial/filler saves so the Vault stays clean and high-signal
+  // Reject trivial/filler saves so the Vault stays clean and high-signal while allowing short real rules (e.g. "Use Go").
   const plainCheck = rawContent.replace(/\[\[[^\]]+\]\]/g, '').replace(/#[a-z0-9_/-]+/gi, '').trim();
-  if (plainCheck.length < 8 && !isPinned) {
+  if (!isPinned && (plainCheck.length < 4 || TRIVIAL_NOTE_FILLER_RE.test(plainCheck))) {
     return makeSaveMemoryError(
       'Vault note content is too short or trivial to save. Only save concise, durable rules, architecture decisions, or preferences.',
     );
   }
 
-  const explicitTags = Array.isArray(args.tags)
-    ? args.tags.filter((t): t is string => typeof t === 'string')
-    : [];
-  const requestedLinks = Array.isArray(args.links)
-    ? args.links
-        .filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
-        .map((l) => l.trim().replace(/^\[\[|\]\]$/g, ''))
-        .filter((l) => l.length > 0)
-    : [];
+  const explicitTags = normalizeStringListArg(args.tags);
+  const requestedLinks = normalizeLinkListArg(args.links);
 
-  let enrichedContent = rawContent;
-  const missingLinks = requestedLinks.filter(
-    (linkTitle) => !enrichedContent.toLowerCase().includes(`[[${linkTitle.toLowerCase()}]]`),
+  const boundedTitle = safeTruncateChars(rawTitle, 120);
+  const { content: boundedContent, truncated: wasTruncated } = appendMissingWikilinksBounded(
+    rawContent,
+    requestedLinks,
+    MAX_SAVED_NOTE_CONTENT_CHARS,
   );
-  if (missingLinks.length > 0) {
-    enrichedContent = `${enrichedContent}\n\nRelated: ${missingLinks.map((l) => `[[${l}]]`).join(' · ')}`;
-  }
 
-  const mergedTags = extractTags(enrichedContent, explicitTags);
+  const mergedTags = extractTags(boundedContent, explicitTags);
 
   const trimmedSessionTitle = sessionTitle?.trim();
   const sourceReference = trimmedSessionTitle
     ? `Saved via AI tool (${safeTruncateChars(trimmedSessionTitle, 60)})`
     : 'Saved via AI tool';
-  const boundedTitle = safeTruncateChars(rawTitle, 120);
-  const boundedContent = safeTruncateChars(enrichedContent, MAX_SAVED_NOTE_CONTENT_CHARS);
 
   const duplicate = options?.existingNotes
     ? findDuplicateMemoryNote(options.existingNotes, {
@@ -4541,27 +4645,48 @@ export function executeSaveMemoryNoteTool(
     : null;
 
   if (duplicate) {
-    if (isPinned && !duplicate.isPinned) {
-      const promotedNote: MemoryNote = {
+    const existingTags = duplicate.tags ?? [];
+    const combinedTags = extractTags(duplicate.content, [...existingTags, ...explicitTags]);
+    const tagsChanged =
+      combinedTags.length !== existingTags.length ||
+      combinedTags.some((t, i) => t !== existingTags[i]);
+
+    const linkMerge = appendMissingWikilinksBounded(
+      duplicate.content,
+      requestedLinks,
+      MAX_SAVED_NOTE_CONTENT_CHARS,
+    );
+    const linksChanged = linkMerge.addedLinks.length > 0;
+    const pinPromoted = isPinned && !duplicate.isPinned;
+
+    if (pinPromoted || tagsChanged || linksChanged) {
+      const updatedDuplicate: MemoryNote = {
         ...duplicate,
-        isPinned: true,
+        content: linksChanged ? linkMerge.content : duplicate.content,
+        ...(combinedTags.length > 0 ? { tags: combinedTags } : {}),
+        isPinned: duplicate.isPinned || isPinned,
         updatedAt: nowMs,
       };
+      const changes: string[] = [];
+      if (pinPromoted) changes.push('pinned');
+      if (tagsChanged) changes.push('tags');
+      if (linksChanged) changes.push('links');
       return {
         ok: true,
-        note: promotedNote,
+        note: updatedDuplicate,
         action: 'updated',
         deduplicated: true,
         toolResultJson: JSON.stringify({
           status: 'ok',
           action: 'updated',
           deduplicated: true,
-          id: promotedNote.id,
-          title: promotedNote.title,
-          isPinned: promotedNote.isPinned,
-          userApproved: promotedNote.userApproved,
-          sourceReference: promotedNote.sourceReference,
-          message: `Updated existing memory note '${promotedNote.title}' to pinned (no duplicate created). Do NOT call save_memory_note again for this fact.`,
+          id: updatedDuplicate.id,
+          title: updatedDuplicate.title,
+          isPinned: updatedDuplicate.isPinned,
+          ...(combinedTags.length > 0 ? { tags: combinedTags } : {}),
+          userApproved: updatedDuplicate.userApproved,
+          sourceReference: updatedDuplicate.sourceReference,
+          message: `Updated existing memory note '${updatedDuplicate.title}' (${changes.join(', ')}; no duplicate created). Do NOT call save_memory_note again for this fact.`,
         }),
       };
     }
@@ -4613,9 +4738,10 @@ export function executeSaveMemoryNoteTool(
       id: note.id,
       title: note.title,
       isPinned: note.isPinned,
+      ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
       userApproved: note.userApproved,
       sourceReference: note.sourceReference,
-      ...(boundedContent !== rawContent ? { truncated: true } : {}),
+      ...(wasTruncated ? { truncated: true } : {}),
       message: `Saved memory note '${note.title}'${note.isPinned ? ' (pinned)' : ''}. Do NOT call save_memory_note again for this fact.`,
     }),
   };
@@ -4780,15 +4906,30 @@ function resolveMemoryNoteTarget(
   if (id) {
     const byId = activeNotes.find((n) => n.id === id);
     if (!byId) {
+      const disabledMatch = notes.find((n) => n.id === id && n.isDisabled);
+      if (disabledMatch) {
+        return {
+          ok: false,
+          error: `Memory note '${disabledMatch.title}' (${disabledMatch.id}) exists but is currently disabled/muted in the Vault.`,
+        };
+      }
       return { ok: false, error: `No active memory note found with id '${id}'.` };
     }
     return { ok: true, note: byId };
   }
 
-  const matches = activeNotes.filter(
-    (n) => n.title.trim().toLowerCase() === rawMatchTitle.toLowerCase(),
-  );
+  const targetNorm = normalizeLinkTarget(rawMatchTitle);
+  const matches = activeNotes.filter((n) => normalizeLinkTarget(n.title) === targetNorm);
   if (matches.length === 0) {
+    const disabledMatch = notes.find(
+      (n) => n.isDisabled && normalizeLinkTarget(n.title) === targetNorm,
+    );
+    if (disabledMatch) {
+      return {
+        ok: false,
+        error: `Memory note '${disabledMatch.title}' (${disabledMatch.id}) exists but is currently disabled/muted in the Vault.`,
+      };
+    }
     return { ok: false, error: `No active memory note found matching title '${rawMatchTitle}'.` };
   }
   if (matches.length > 1) {
@@ -4830,9 +4971,12 @@ export function executeUpdateMemoryNoteTool(
   const hasNewTitle = typeof args.title === 'string' && args.title.trim().length > 0;
   const hasNewContent = typeof args.content === 'string' && args.content.trim().length > 0;
   const hasNewPin = typeof args.is_pinned === 'boolean';
-  const hasNewTags = Array.isArray(args.tags);
-  if (!hasNewTitle && !hasNewContent && !hasNewPin && !hasNewTags) {
-    const err = 'update_memory_note requires at least one updated field: "title", "content", "tags", or "is_pinned".';
+  const hasNewTags = Array.isArray(args.tags) || typeof args.tags === 'string';
+  const requestedLinks = normalizeLinkListArg(args.links);
+  const hasNewLinks = requestedLinks.length > 0;
+  if (!hasNewTitle && !hasNewContent && !hasNewPin && !hasNewTags && !hasNewLinks) {
+    const err =
+      'update_memory_note requires at least one updated field: "title", "content", "tags", "links", or "is_pinned".';
     return {
       ok: false,
       error: err,
@@ -4840,12 +4984,17 @@ export function executeUpdateMemoryNoteTool(
     };
   }
 
-  const nextContent = hasNewContent
-    ? safeTruncateChars(String(args.content).trim(), MAX_SAVED_NOTE_CONTENT_CHARS)
-    : target.note.content;
-  const nextExplicitTags = hasNewTags
-    ? (args.tags as unknown[]).filter((t): t is string => typeof t === 'string')
-    : target.note.tags;
+  const baseContent = hasNewContent ? String(args.content).trim() : target.note.content;
+  const linkResult = hasNewLinks
+    ? appendMissingWikilinksBounded(baseContent, requestedLinks, MAX_SAVED_NOTE_CONTENT_CHARS)
+    : {
+        content: hasNewContent
+          ? safeTruncateChars(baseContent, MAX_SAVED_NOTE_CONTENT_CHARS)
+          : baseContent,
+        truncated: false,
+      };
+  const nextContent = linkResult.content;
+  const nextExplicitTags = hasNewTags ? normalizeStringListArg(args.tags) : target.note.tags;
   const mergedUpdatedTags = extractTags(nextContent, nextExplicitTags);
 
   const updated: MemoryNote = {
@@ -4866,6 +5015,8 @@ export function executeUpdateMemoryNoteTool(
       id: updated.id,
       title: updated.title,
       isPinned: updated.isPinned,
+      ...(mergedUpdatedTags.length > 0 ? { tags: mergedUpdatedTags } : {}),
+      ...(linkResult.truncated ? { truncated: true } : {}),
       message: `Updated memory note '${updated.title}' (${updated.id}).`,
     }),
   };

@@ -111,21 +111,27 @@ function computeTokenJaccard(aTokens: string[], bTokens: string[]): number {
  * Finds an existing active non-summary MemoryNote that matches or substantially duplicates
  * the candidate `(title, content)` so LLMs repeating `save_memory_note` cannot create duplicates.
  */
+function stripRelatedLinksFooter(text: string): string {
+  return text.replace(/\r?\n\r?\nRelated:\s*\[\[[^\n]+$/i, '').trim();
+}
+
 export function findDuplicateMemoryNote(
   notes: MemoryNote[],
   candidate: { title: string; content: string; sessionId?: string },
 ): MemoryNote | null {
   const normCandTitle = normalizeMemoryComparisonText(candidate.title);
-  const normCandContent = normalizeMemoryComparisonText(candidate.content);
+  const candBody = stripRelatedLinksFooter(candidate.content);
+  const normCandContent = normalizeMemoryComparisonText(candBody);
   if (!normCandContent) return null;
 
-  const candContentTokens = tokenizeSearchTerms(candidate.content);
+  const candContentTokens = tokenizeSearchTerms(candBody);
 
   for (const note of notes) {
     if (note.isDisabled || note.isSummary) continue;
 
     const normNoteTitle = normalizeMemoryComparisonText(note.title);
-    const normNoteContent = normalizeMemoryComparisonText(note.content);
+    const noteBody = stripRelatedLinksFooter(note.content);
+    const normNoteContent = normalizeMemoryComparisonText(noteBody);
     if (!normNoteContent) continue;
 
     // 1. Exact normalized content match (catches identical saves & minor punctuation/casing diffs)
@@ -145,7 +151,7 @@ export function findDuplicateMemoryNote(
     }
 
     // 3. High token overlap on content (catches slight LLM rewordings in the same turn)
-    const noteContentTokens = tokenizeSearchTerms(note.content);
+    const noteContentTokens = tokenizeSearchTerms(noteBody);
     const contentJaccard = computeTokenJaccard(candContentTokens, noteContentTokens);
     if (candContentTokens.length >= 3 && noteContentTokens.length >= 3 && contentJaccard >= 0.85) {
       return note;
@@ -346,8 +352,7 @@ export function retrieveMemoryNotes(
   // so small-context prompts and Agent searches get connected knowledge without scanning everything.
   const shouldExpandLinks = hasQuery && options.expandWithLinkedNotes !== false && directById.size > 0;
   if (shouldExpandLinks) {
-    const eligibleSet = new Set(eligible.map((n) => n.id));
-    const graph = buildVaultGraph(notes);
+    const graph = buildVaultGraph(eligible);
     const linkedBest = new Map<string, { score: number; viaTitle: string; note: MemoryNote }>();
 
     const topSeeds = [...scored].sort((a, b) => b.finalScore - a.finalScore).slice(0, 6);
@@ -358,7 +363,6 @@ export function retrieveMemoryNotes(
       ];
       for (const neighbor of neighbors) {
         if (directById.has(neighbor.id)) continue;
-        if (!eligibleSet.has(neighbor.id)) continue;
         const candidateScore = seed.finalScore * 0.65;
         const prev = linkedBest.get(neighbor.id);
         if (!prev || candidateScore > prev.score) {

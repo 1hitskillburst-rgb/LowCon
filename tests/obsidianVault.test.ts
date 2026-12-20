@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { compactOlderAgentToolTurns } from '../src/core/agentPolicy.ts';
+import { buildReadToolSignature } from '../src/core/continuation.ts';
 import { retrieveMemoryNotes } from '../src/core/memory.ts';
 import {
   buildVaultGraph,
@@ -9,14 +11,20 @@ import {
   extractWikilinks,
   getBacklinkSnippets,
   getLocalNeighborhoodIds,
+  isPlaceholderLinkTarget,
   markdownFileToNote,
   noteToMarkdownFile,
+  propagateRenamedNoteTitle,
+  renameWikilinkReferences,
   splitBundledMarkdown,
 } from '../src/core/obsidianVault.ts';
 import {
   executeSaveMemoryNoteTool,
   executeSearchMemoryTool,
   executeUpdateMemoryNoteTool,
+  SAVE_MEMORY_TOOL_NAME,
+  SEARCH_MEMORY_TOOL_NAME,
+  selectToolsForPromptBudget,
 } from '../src/core/tier1Tools.ts';
 import type { MemoryNote } from '../src/core/types.ts';
 
@@ -285,4 +293,257 @@ test('buildVaultTree, getLocalNeighborhoodIds, getBacklinkSnippets, and "*" inde
   assert.deepEqual(depth1Real.sort(), ['Game Loop', 'Upgrades']);
   const upNode = smTree.roots[0].children.find((c) => c.title === 'Upgrades');
   assert.equal(upNode?.children.find((c) => c.title === 'Save System')?.depth, 2);
+});
+
+test('Vault audit regressions: CRLF split, wikilink rename, placeholder check, and tag isolation', () => {
+  // 1. CRLF bundled markdown splits properly
+  const bundle = exportVaultAsSingleMarkdown([
+    makeNote({ id: 'a', title: 'Alpha', content: 'First note' }),
+    makeNote({ id: 'b', title: 'Beta', content: 'Second note' }),
+  ]).replace(/\n/g, '\r\n');
+  const parts = splitBundledMarkdown('vault.md', bundle);
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0].filename, 'Alpha.md');
+  assert.equal(parts[1].filename, 'Beta.md');
+
+  // 2. extractTags ignores #hashtags inside wikilinks
+  assert.deepEqual(extractTags('Check [[Design Doc #part2]] and #real-tag'), ['real-tag']);
+
+  // 3. Placeholder link target check
+  assert.equal(isPlaceholderLinkTarget('Example Note'), true);
+  assert.equal(isPlaceholderLinkTarget('target note.md'), true);
+  assert.equal(isPlaceholderLinkTarget('Auth Architecture'), false);
+
+  // 4. renameWikilinkReferences preserves aliases, headings, and skips code spans
+  const renamed = renameWikilinkReferences(
+    'See [[Old Name]], [[Old Name|Alias]], [[Old Name#Section]], [[Old Name#Sec|Display]], `[[Old Name]]`, and ```\n[[Old Name]]\n```.',
+    'old name',
+    'New Name',
+  );
+  assert.equal(renamed.changed, true);
+  assert.equal(
+    renamed.content,
+    'See [[New Name]], [[New Name|Alias]], [[New Name#Section]], [[New Name#Sec|Display]], `[[Old Name]]`, and ```\n[[Old Name]]\n```.',
+  );
+
+  const hub = makeNote({ id: 'n1', title: 'New Name', content: 'Hub note' });
+  const ref = makeNote({ id: 'n2', title: 'Caller', content: 'Depends on [[Old Name|Hub]].' });
+  const propagated = propagateRenamedNoteTitle([hub, ref], 'n1', 'Old Name', 'New Name', 123);
+  assert.equal(propagated[1].content, 'Depends on [[New Name|Hub]].');
+  assert.equal(propagated[1].updatedAt, 123);
+});
+
+test('Vault audit regressions: read-dedup signatures, disabled-note isolation, and compaction', () => {
+  // 1. buildReadToolSignature differentiates tag, pinned_only, include_linked, and limit
+  const sigTagA = buildReadToolSignature('search_memory', JSON.stringify({ tag: 'rules' }));
+  const sigTagB = buildReadToolSignature('search_memory', JSON.stringify({ tag: 'ops' }));
+  const sigPinned = buildReadToolSignature('search_memory', JSON.stringify({ pinned_only: true }));
+  const sigLimit2 = buildReadToolSignature('search_memory', JSON.stringify({ query: 'auth', limit: 2 }));
+  const sigLimit5 = buildReadToolSignature('search_memory', JSON.stringify({ query: 'auth', limit: 5 }));
+  assert.notEqual(sigTagA, sigTagB);
+  assert.notEqual(sigTagA, sigPinned);
+  assert.notEqual(sigLimit2, sigLimit5);
+
+  // 2. Disabled notes cannot hijack titleToId in 1-hop expansion or leak into search_memory overview
+  const disabledCollision = makeNote({
+    id: 'n_dis',
+    title: 'Target Rule',
+    content: 'Muted stale note #secret-muted',
+    isDisabled: true,
+  });
+  const unapprovedDraft = makeNote({
+    id: 'n_draft',
+    title: 'Draft Summary',
+    content: 'Unapproved summary #hidden-draft',
+    isSummary: true,
+    userApproved: false,
+  });
+  const activeTarget = makeNote({
+    id: 'n_active',
+    title: 'Target Rule',
+    content: 'Active authoritative target rule #ops',
+  });
+  const seed = makeNote({
+    id: 'n_seed',
+    title: 'Entry Note',
+    content: 'Uses [[Target Rule]] and [[Draft Summary]] for alpha-query.',
+  });
+  const standalone = makeNote({
+    id: 'n_solo',
+    title: 'Solo Note',
+    content: 'Standalone rule with no links.',
+  });
+
+  const hits = retrieveMemoryNotes([disabledCollision, unapprovedDraft, activeTarget, seed], {
+    query: 'alpha-query',
+    expandWithLinkedNotes: true,
+  });
+  assert.equal(hits.some((h) => h.note.id === 'n_active'), true);
+  assert.equal(hits.some((h) => h.note.id === 'n_dis'), false);
+
+  const overview = executeSearchMemoryTool(
+    JSON.stringify({ query: '*' }),
+    [disabledCollision, unapprovedDraft, activeTarget, seed, standalone],
+  );
+  assert.equal(overview.ok, true);
+  const overviewJson = JSON.parse(overview.toolResultJson);
+  assert.equal(overviewJson.totalSavedNotes, 3);
+  assert.equal(overviewJson.unlinkedCount, 1);
+  assert.deepEqual(overviewJson.unlinkedTitles, ['Solo Note']);
+  assert.equal(
+    overviewJson.allTags.some((t: { tag: string }) => t.tag === 'secret-muted' || t.tag === 'hidden-draft'),
+    false,
+  );
+  const seedHit = overviewJson.results.find((r: { id: string }) => r.id === 'n_seed');
+  assert.equal(seedHit?.outgoingLinks?.includes('Draft Summary'), false);
+
+  // 3. compactOlderAgentToolTurns keeps search_memory ids/titles compactly
+  const compacted = compactOlderAgentToolTurns(
+    [
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c1', index: 0, function: { name: 'search_memory', arguments: '{"query":"auth"}' } }],
+      },
+      {
+        id: 't1',
+        role: 'tool',
+        toolCallId: 'c1',
+        name: 'search_memory',
+        content: JSON.stringify({
+          status: 'ok',
+          query: 'auth',
+          count: 2,
+          results: [
+            { id: 'note_1', title: 'Auth Policy', content: 'Long body text explaining localhost origin validation and token expiration rules. '.repeat(3) },
+            { id: 'note_2', title: 'Token TTL', content: 'Another long body detailing refresh intervals and session cleanup policies. '.repeat(3) },
+          ],
+        }),
+      },
+      {
+        id: 'a2',
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c2', index: 0, function: { name: 'calculate', arguments: '{"expression":"2+2"}' } }],
+      },
+      {
+        id: 't2',
+        role: 'tool',
+        toolCallId: 'c2',
+        name: 'calculate',
+        content: JSON.stringify({ status: 'ok', formatted: '4' }),
+      },
+    ],
+    1,
+    false,
+  );
+  const compactedSearch = JSON.parse(compacted[1].content);
+  assert.deepEqual(compactedSearch.notes, ['note_1: Auth Policy', 'note_2: Token TTL']);
+});
+
+test('Vault audit regressions: save/update/search edge cases and memoryRetrievalEnabled gating', () => {
+  // 1. Short real rules pass while filler words fail
+  const shortRule = executeSaveMemoryNoteTool(
+    JSON.stringify({ title: 'Lang', content: 'Use Go', tags: 'backend, cli', links: 'API Rules' }),
+    () => 'go112233',
+  );
+  assert.equal(shortRule.ok, true);
+  assert.deepEqual(shortRule.note.tags, ['backend', 'cli']);
+  const shortJson = JSON.parse(shortRule.toolResultJson);
+  assert.equal(shortJson.truncated, undefined);
+
+  const filler = executeSaveMemoryNoteTool(
+    JSON.stringify({ title: 'Ack', content: 'thanks' }),
+    () => 'fill1234',
+  );
+  assert.equal(filler.ok, false);
+
+  // 2. Duplicate link detection handles aliases & headings, and long notes never slice [[wikilinks]]
+  const longBody = 'Rule detail word '.repeat(60); // > 800 chars
+  const longSaved = executeSaveMemoryNoteTool(
+    JSON.stringify({
+      title: 'Long Rule',
+      content: longBody,
+      links: ['Target Hub'],
+    }),
+    () => 'long1234',
+  );
+  assert.equal(longSaved.ok, true);
+  assert.match(longSaved.note.content, /Related: \[\[Target Hub\]\]$/);
+  assert.equal(longSaved.note.content.length <= 800, true);
+  assert.equal(JSON.parse(longSaved.toolResultJson).truncated, true);
+
+  // 3. Aliased link already in body is not duplicated as Related: [[Target]]
+  const aliasedSaved = executeSaveMemoryNoteTool(
+    JSON.stringify({
+      title: 'Aliased Rule',
+      content: 'Follow [[Target Hub|Hub Docs]] for deployments.',
+      links: ['Target Hub'],
+    }),
+    () => 'alias123',
+  );
+  assert.equal(aliasedSaved.ok, true);
+  assert.equal(aliasedSaved.note.content.includes('Related:'), false);
+
+  // 4. Duplicate save merges new tags & links instead of silently dropping them
+  const mergedDup = executeSaveMemoryNoteTool(
+    JSON.stringify({
+      title: 'Lang',
+      content: 'Use Go',
+      tags: ['go'],
+      links: ['Error Handling'],
+      is_pinned: true,
+    }),
+    () => 'dup99999',
+    undefined,
+    undefined,
+    { existingNotes: [shortRule.note] },
+  );
+  assert.equal(mergedDup.ok, true);
+  assert.equal(mergedDup.action, 'updated');
+  assert.equal(mergedDup.note.isPinned, true);
+  assert.deepEqual(mergedDup.note.tags, ['backend', 'cli', 'go']);
+  assert.match(mergedDup.note.content, /\[\[Error Handling\]\]/);
+
+  // 5. update_memory_note supports links and comma-separated tags, and reports muted notes clearly
+  const updated = executeUpdateMemoryNoteTool(
+    JSON.stringify({ id: shortRule.note.id, tags: 'go, systems', links: ['Build Pipeline'] }),
+    [shortRule.note],
+  );
+  assert.equal(updated.ok, true);
+  assert.deepEqual(updated.note.tags, ['go', 'systems']);
+  assert.match(updated.note.content, /\[\[Build Pipeline\]\]/);
+
+  const mutedErr = executeUpdateMemoryNoteTool(
+    JSON.stringify({ match_title: 'Muted Rule', is_pinned: true }),
+    [makeNote({ id: 'n_muted', title: 'Muted Rule', content: 'Old rule', isDisabled: true })],
+  );
+  assert.equal(mutedErr.ok, false);
+  assert.match(mutedErr.error, /disabled\/muted/i);
+
+  // 6. Single-hit search_memory returns fuller content (up to 800 chars) and reports truncated accurately
+  const longSearch = executeSearchMemoryTool(
+    JSON.stringify({ query: 'Rule detail word', limit: 1 }),
+    [longSaved.note],
+  );
+  assert.equal(longSearch.ok, true);
+  assert.equal(longSearch.results[0].content.length > 320, true);
+  assert.equal(longSearch.results[0].truncated, undefined);
+
+  // 7. selectToolsForPromptBudget hides memory tools when memoryRetrievalEnabled === false
+  const tools8kOff = selectToolsForPromptBudget(8192, {
+    hasAttachments: false,
+    hasGeneratedFiles: false,
+    memoryRetrievalEnabled: false,
+  });
+  assert.equal(tools8kOff.some((t) => t.function.name === SEARCH_MEMORY_TOOL_NAME), false);
+  assert.equal(tools8kOff.some((t) => t.function.name === SAVE_MEMORY_TOOL_NAME), false);
+
+  const tools2kOff = selectToolsForPromptBudget(2048, {
+    hasAttachments: false,
+    hasGeneratedFiles: false,
+    memoryRetrievalEnabled: false,
+  });
+  assert.equal(tools2kOff.some((t) => t.function.name === SEARCH_MEMORY_TOOL_NAME), false);
 });

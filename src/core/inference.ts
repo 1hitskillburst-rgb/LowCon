@@ -1865,14 +1865,14 @@ function detectMockToolCallRequest(
   // 1. save_memory_note
   if (
     availableNames.has(SAVE_MEMORY_TOOL_NAME) &&
-    /\b(save_memory_note|save (?:a |this )?(?:memory )?note|remember that|pin (?:this )?(?:rule|note)(?: to memory)?|save (?:this )?to memory)\b/i.test(
+    /\b(save_memory_note|save (?:a |this )?(?:memory |vault )?note|remember that|pin (?:this )?(?:rule|note)(?: to (?:memory|vault|the vault))?|save (?:this )?to (?:memory|vault|the vault))\b/i.test(
       userInstruction,
     )
   ) {
     const isPinned = /\b(pin|pinned|always keep|project rule)\b/i.test(userInstruction);
     const cleanedBody = userInstruction
       .replace(
-        /^(?:please\s+)?(?:call\s+save_memory_note\s*(?:with|for|:)?\s*|save (?:a |this )?(?:memory )?note(?:\s+(?:saying|that|about|:))?\s*|remember that\s*|pin (?:this )?(?:rule|note)(?: to memory)?(?:\s*:|\s+that)?\s*|save (?:this )?to memory(?:\s*:|\s+that)?\s*)/i,
+        /^(?:please\s+)?(?:call\s+save_memory_note\s*(?:with|for|:)?\s*|save (?:a |this )?(?:memory |vault )?note(?:\s+(?:saying|that|about|:))?\s*|remember that\s*|pin (?:this )?(?:rule|note)(?: to (?:memory|vault|the vault))?(?:\s*:|\s+that)?\s*|save (?:this )?to (?:memory|vault|the vault)(?:\s*:|\s+that)?\s*)/i,
         '',
       )
       .trim();
@@ -1888,13 +1888,13 @@ function detectMockToolCallRequest(
   // 2. search_memory
   if (
     availableNames.has(SEARCH_MEMORY_TOOL_NAME) &&
-    /\b(search_memory|search (?:local )?memory|search (?:my )?notes|check memory|look up in memory|recall from memory|find memory notes?)\b/i.test(
+    /\b(search_memory|search (?:local )?(?:memory|vault|the vault)|search (?:my )?notes|check (?:memory|vault|the vault)|look up in (?:memory|vault|the vault)|recall from (?:memory|vault|the vault)|find (?:memory|vault) notes?)\b/i.test(
       userInstruction,
     )
   ) {
     const cleanedQuery = userInstruction
       .replace(
-        /^(?:please\s+)?(?:call\s+search_memory\s*(?:for|with|:)?\s*|search (?:local )?memory(?:\s+(?:for|about))?\s*|search (?:my )?notes(?:\s+(?:for|about))?\s*|check memory(?:\s+(?:for|about))?\s*|look up in memory(?:\s+(?:for|about))?\s*|recall from memory(?:\s+(?:for|about))?\s*|find memory notes?(?:\s+(?:for|about))?\s*)/i,
+        /^(?:please\s+)?(?:call\s+search_memory\s*(?:for|with|:)?\s*|search (?:local )?(?:memory|vault|the vault)(?:\s+(?:for|about))?\s*|search (?:my )?notes(?:\s+(?:for|about))?\s*|check (?:memory|vault|the vault)(?:\s+(?:for|about))?\s*|look up in (?:memory|vault|the vault)(?:\s+(?:for|about))?\s*|recall from (?:memory|vault|the vault)(?:\s+(?:for|about))?\s*|find (?:memory|vault) notes?(?:\s+(?:for|about))?\s*)/i,
         '',
       )
       .replace(/[?.!]+$/, '')

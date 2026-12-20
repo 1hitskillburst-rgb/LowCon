@@ -102,6 +102,11 @@ const PLACEHOLDER_LINK_TARGETS = new Set([
   'page title',
 ]);
 
+export function isPlaceholderLinkTarget(target: string): boolean {
+  const norm = normalizeLinkTarget(target);
+  return !norm || PLACEHOLDER_LINK_TARGETS.has(norm);
+}
+
 /**
  * Extracts Obsidian-style `[[Note Title]]` and `[[Note Title|Display]]` wikilinks,
  * skipping fenced/inline code spans and literal placeholder targets.
@@ -156,7 +161,7 @@ export function extractTags(text: string, extraTags?: string[]): string[] {
   }
 
   if (text) {
-    const clean = stripCodeSpans(text);
+    const clean = stripCodeSpans(text).replace(WIKILINK_RE, ' ');
     for (const match of clean.matchAll(INLINE_TAG_RE)) {
       pushTag(match[1]);
     }
@@ -665,7 +670,7 @@ export function splitBundledMarkdown(
   filename: string,
   raw: string,
 ): Array<{ filename: string; raw: string }> {
-  const markerRe = /<!--\s*lowcon-note:\s*(.+?)\s*-->\n/g;
+  const markerRe = /<!--\s*lowcon-note:\s*(.+?)\s*-->\r?\n/g;
   const matches = [...raw.matchAll(markerRe)];
   if (matches.length === 0) {
     return [{ filename, raw }];
@@ -674,10 +679,82 @@ export function splitBundledMarkdown(
   for (let i = 0; i < matches.length; i++) {
     const start = (matches[i].index ?? 0) + matches[i][0].length;
     const end = i + 1 < matches.length ? (matches[i + 1].index ?? raw.length) : raw.length;
-    const chunk = raw.slice(start, end).replace(/\n\n---\n\n$/, '').trim();
+    const chunk = raw.slice(start, end).replace(/\r?\n\r?\n---\r?\n\r?\n$/, '').trim();
     if (chunk) {
       parts.push({ filename: matches[i][1].trim() || filename, raw: chunk });
     }
   }
   return parts;
+}
+
+const CODE_SEGMENT_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g;
+
+/**
+ * Rewrites `[[oldTitle]]`, `[[oldTitle|Alias]]`, `[[oldTitle#Heading]]`, and
+ * `[[oldTitle#Heading|Alias]]` references outside fenced/inline code spans.
+ */
+export function renameWikilinkReferences(
+  content: string,
+  oldTitle: string,
+  newTitle: string,
+): { content: string; changed: boolean } {
+  const oldNorm = normalizeLinkTarget(oldTitle);
+  const trimmedNew = newTitle.trim();
+  if (!content || !oldNorm || !trimmedNew || oldNorm === normalizeLinkTarget(trimmedNew)) {
+    return { content, changed: false };
+  }
+
+  let changed = false;
+  const segments = content.split(CODE_SEGMENT_RE);
+  const updated = segments.map((segment, idx) => {
+    // Odd indices are captured code blocks / inline code spans; leave untouched.
+    if (idx % 2 === 1) return segment;
+    return segment.replace(WIKILINK_RE, (full, inner: string) => {
+      const pipeIdx = inner.indexOf('|');
+      const targetPart = pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner;
+      const aliasPart = pipeIdx >= 0 ? inner.slice(pipeIdx) : '';
+      const hashIdx = targetPart.indexOf('#');
+      const baseTarget = hashIdx >= 0 ? targetPart.slice(0, hashIdx) : targetPart;
+      const headingPart = hashIdx >= 0 ? targetPart.slice(hashIdx) : '';
+      if (normalizeLinkTarget(baseTarget) !== oldNorm) {
+        return full;
+      }
+      changed = true;
+      return `[[${trimmedNew}${headingPart}${aliasPart}]]`;
+    });
+  });
+
+  return { content: changed ? updated.join('') : content, changed };
+}
+
+/**
+ * Propagates a renamed note title to wikilinks across all other notes in `notes`.
+ * Leaves `notes` untouched when the normalized title did not change.
+ */
+export function propagateRenamedNoteTitle(
+  notes: MemoryNote[],
+  renamedNoteId: string,
+  oldTitle: string,
+  newTitle: string,
+  nowMs: number = Date.now(),
+): MemoryNote[] {
+  const oldNorm = normalizeLinkTarget(oldTitle);
+  const newNorm = normalizeLinkTarget(newTitle);
+  if (!oldNorm || !newNorm || oldNorm === newNorm) {
+    return notes;
+  }
+
+  let anyChanged = false;
+  const next = notes.map((note) => {
+    if (note.id === renamedNoteId) return note;
+    const res = renameWikilinkReferences(note.content, oldTitle, newTitle);
+    if (!res.changed) return note;
+    anyChanged = true;
+    return {
+      ...note,
+      content: res.content,
+      updatedAt: nowMs,
+    };
+  });
+  return anyChanged ? next : notes;
 }

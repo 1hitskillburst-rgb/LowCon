@@ -544,6 +544,40 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
       });
     }
 
+    if (tool === 'search_memory') {
+      const results = Array.isArray(parsed.results) ? parsed.results : [];
+      const notes = results
+        .slice(0, aggressive ? 3 : 6)
+        .map((r) => {
+          if (!r || typeof r !== 'object') return String(r);
+          const item = r as { id?: string; title?: string };
+          return item.id && item.title ? `${item.id}: ${item.title}` : item.title ?? item.id ?? '';
+        })
+        .filter(Boolean);
+      return JSON.stringify({
+        status,
+        query: parsed.query,
+        ...(parsed.tag ? { tag: parsed.tag } : {}),
+        count: parsed.count ?? results.length,
+        notes,
+        note: 'Older vault search compacted.',
+      });
+    }
+
+    if (
+      tool === 'save_memory_note' ||
+      tool === 'update_memory_note' ||
+      tool === 'delete_memory_note'
+    ) {
+      return JSON.stringify({
+        status,
+        action: parsed.action,
+        id: parsed.id,
+        title: parsed.title,
+        ...(parsed.isPinned !== undefined ? { isPinned: parsed.isPinned } : {}),
+      });
+    }
+
     if (
       tool === 'write_project_file' ||
       tool === 'edit_project_file' ||

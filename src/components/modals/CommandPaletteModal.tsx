@@ -148,9 +148,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'nav-memory',
-        label: 'Go to Memory',
+        label: 'Go to Vault',
         group: 'Navigate',
-        keywords: 'memory notes rules pinned',
+        keywords: 'vault memory notes rules pinned graph links',
         icon: Brain,
         onSelect: () => onSelectTab('memory'),
       },
