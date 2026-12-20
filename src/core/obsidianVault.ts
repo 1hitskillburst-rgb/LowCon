@@ -92,9 +92,19 @@ export function normalizeTag(raw: string): string {
     .replace(/^\/+|\/+$/g, '');
 }
 
+const PLACEHOLDER_LINK_TARGETS = new Set([
+  'note title',
+  'untitled note',
+  'linked note',
+  'target note',
+  'example note',
+  'other note',
+  'page title',
+]);
+
 /**
  * Extracts Obsidian-style `[[Note Title]]` and `[[Note Title|Display]]` wikilinks,
- * skipping fenced and inline code spans.
+ * skipping fenced/inline code spans and literal placeholder targets.
  */
 export function extractWikilinks(text: string): ParsedWikilink[] {
   if (!text) return [];
@@ -111,6 +121,7 @@ export function extractWikilinks(text: string): ParsedWikilink[] {
     if (!targetRaw) continue;
     const normalizedTarget = normalizeLinkTarget(targetRaw);
     if (!normalizedTarget || seen.has(normalizedTarget)) continue;
+    if (PLACEHOLDER_LINK_TARGETS.has(normalizedTarget)) continue;
     seen.add(normalizedTarget);
     results.push({
       raw: match[0],

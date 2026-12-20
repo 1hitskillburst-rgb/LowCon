@@ -490,3 +490,128 @@ test('MANDATORY_EXCEEDS_BUDGET exposes accurate overflowInspection for live prev
     );
   }
 });
+
+test('KV-cache prefix stability keeps system message identical when dynamic context changes', () => {
+  const baseOptions = {
+    modelContextLimit: 4096,
+    outputReservePct: 20,
+    safetyMarginPct: 10,
+    templateType: 'ChatML' as const,
+  };
+  const sharedHistory = [
+    { id: 't1', role: 'user' as const, content: 'First turn question.' },
+    { id: 't2', role: 'assistant' as const, content: 'First turn answer.' },
+  ];
+
+  const turnA = assembleContext(
+    {
+      coreInstruction: 'You are LowCon.',
+      currentUserMessage: 'Question A',
+      pinnedFacts: [{ id: 'p1', title: 'Rule', content: 'Be concise.' }],
+      taskState: { goal: 'Goal A' },
+      retrievedMemories: [
+        { id: 'm1', title: 'Note A', excerpt: 'Alpha facts.', relevanceScore: 1, isPinned: false },
+      ],
+      conversationTurns: sharedHistory,
+      summaries: [],
+    },
+    baseOptions,
+  );
+  const turnB = assembleContext(
+    {
+      coreInstruction: 'You are LowCon.',
+      currentUserMessage: 'Question B',
+      pinnedFacts: [{ id: 'p1', title: 'Rule', content: 'Be concise.' }],
+      taskState: { goal: 'Goal B' },
+      retrievedMemories: [
+        { id: 'm2', title: 'Note B', excerpt: 'Beta facts completely different.', relevanceScore: 1, isPinned: false },
+      ],
+      conversationTurns: sharedHistory,
+      summaries: [],
+    },
+    baseOptions,
+  );
+
+  assert.equal(turnA.ok, true);
+  assert.equal(turnB.ok, true);
+  if (turnA.ok && turnB.ok) {
+    assert.equal(
+      turnA.inspection.structuredMessages[0].content,
+      turnB.inspection.structuredMessages[0].content,
+    );
+    assert.ok(turnA.inspection.structuredMessages[0].content?.includes('Be concise.'));
+    assert.ok(!turnA.inspection.structuredMessages[0].content?.includes('Alpha facts.'));
+    assert.ok(!turnB.inspection.structuredMessages[0].content?.includes('Beta facts'));
+    const lastA = turnA.inspection.structuredMessages.at(-1)?.content ?? '';
+    const lastB = turnB.inspection.structuredMessages.at(-1)?.content ?? '';
+    assert.ok(lastA.includes('Alpha facts.') && lastA.includes('Goal A'));
+    assert.ok(lastB.includes('Beta facts') && lastB.includes('Goal B'));
+  }
+});
+
+test('Hysteresis chunk trimming drops down to ~72% budget and persists sticky watermark', () => {
+  const turns = Array.from({ length: 14 }, (_, i) => ({
+    id: `turn_${i}`,
+    role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: `Turn ${i}: ` + 'Detailed conversation payload for KV-cache hysteresis test. '.repeat(8),
+  }));
+
+  const first = assembleContext(
+    {
+      coreInstruction: 'You are LowCon.',
+      currentUserMessage: 'Latest follow-up message.',
+      pinnedFacts: [],
+      retrievedMemories: [],
+      conversationTurns: turns,
+      summaries: [],
+    },
+    {
+      modelContextLimit: 2048,
+      outputReservePct: 20,
+      safetyMarginPct: 10,
+      templateType: 'ChatML',
+      trimToTargetRatio: 0.72,
+    },
+  );
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+
+  assert.ok(first.inspection.excludedCandidates.length >= 2, 'Expected a chunk of turns trimmed');
+  assert.ok(
+    first.inspection.totalTokens <= Math.floor(first.inspection.budgetPartition.promptBudget * 0.72) + 80,
+    'Expected chunk trim to land near low-water target ratio',
+  );
+  const watermark = first.inspection.nextTrimBeforeTurnId;
+  assert.ok(watermark, 'Expected sticky trim watermark to be returned');
+
+  // Next turn appends 2 short messages; passing watermark keeps the EXACT same starting turn
+  const second = assembleContext(
+    {
+      coreInstruction: 'You are LowCon.',
+      currentUserMessage: 'One more short question.',
+      pinnedFacts: [],
+      retrievedMemories: [],
+      conversationTurns: [
+        ...turns,
+        { id: 'turn_14', role: 'user', content: 'Short Q' },
+        { id: 'turn_15', role: 'assistant', content: 'Short A' },
+      ],
+      summaries: [],
+    },
+    {
+      modelContextLimit: 2048,
+      outputReservePct: 20,
+      safetyMarginPct: 10,
+      templateType: 'ChatML',
+      stickyTrimBeforeTurnId: watermark,
+      trimToTargetRatio: 0.72,
+    },
+  );
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  assert.equal(second.inspection.nextTrimBeforeTurnId, watermark);
+  assert.equal(
+    first.inspection.structuredMessages[1].content,
+    second.inspection.structuredMessages[1].content,
+  );
+});

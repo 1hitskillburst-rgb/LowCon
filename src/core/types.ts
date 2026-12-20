@@ -178,6 +178,8 @@ export interface PromptInspection {
   includedItems: IncludedItem[];
   excludedCandidates: ExcludedCandidate[];
   includedMemoryIds: string[];
+  /** Sticky turn-ID watermark for chunked Stage 3 trimming (keeps KV-cache prefix stable across turns). */
+  nextTrimBeforeTurnId?: string;
 }
 
 export type AgentPlanStepStatus = 'pending' | 'in_progress' | 'done' | 'failed' | 'skipped';
@@ -326,6 +328,8 @@ export interface Session {
   isPinned?: boolean;
   taskGoal?: string;
   activePlan?: AgentPlanStep[];
+  /** Sticky KV-cache watermark: ID of oldest unpinned turn kept after last chunk trim. */
+  trimmedBeforeTurnId?: string;
   messages: ChatMessage[];
 }
 

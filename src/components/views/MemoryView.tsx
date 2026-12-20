@@ -231,6 +231,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
   const [peekOpen, setPeekOpen] = useState(true);
   const [showAllTags, setShowAllTags] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const [isCreatingDraft, setIsCreatingDraft] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftContent, setDraftContent] = useState('');
   const [draftSource, setDraftSource] = useState('');
@@ -341,6 +342,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
   );
 
   const startEditing = (note: MemoryNote) => {
+    setIsCreatingDraft(false);
     setDraftTitle(note.title);
     setDraftContent(note.content);
     setDraftSource(note.sourceReference);
@@ -353,15 +355,37 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
 
   const handleSaveEdit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!selectedNote || !draftTitle.trim() || !draftContent.trim()) return;
+    const cleanTitle = draftTitle.trim();
+    const cleanContent = draftContent.trim();
+    if (!cleanTitle || !cleanContent) return;
     const explicitTags = draftTagsText
       .split(',')
       .map((t) => normalizeTag(t))
       .filter(Boolean);
-    const mergedTags = extractTags(draftContent, explicitTags);
+    const mergedTags = extractTags(cleanContent, explicitTags);
+
+    if (isCreatingDraft) {
+      const createdId = onCreateNote({
+        title: cleanTitle,
+        content: cleanContent,
+        sourceReference: draftSource.trim() || 'Vault note',
+        ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+        isPinned: draftPinned,
+        isSummary: false,
+      });
+      if (typeof createdId === 'string') {
+        setSelectedNoteId(createdId);
+      }
+      setIsCreatingDraft(false);
+      setIsEditing(false);
+      setLinkQuery(null);
+      return;
+    }
+
+    if (!selectedNote) return;
     onUpdateNote(selectedNote.id, {
-      title: draftTitle.trim(),
-      content: draftContent.trim(),
+      title: cleanTitle,
+      content: cleanContent,
       sourceReference: draftSource.trim() || 'Vault note',
       tags: mergedTags.length > 0 ? mergedTags : undefined,
       isPinned: draftPinned,
@@ -370,41 +394,35 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     setLinkQuery(null);
   };
 
-  const createAndOpenNote = (initialTitle = 'Untitled Note', initialContent = '') => {
-    const newId = onCreateNote({
-      title: initialTitle,
-      content:
-        initialContent ||
-        `Notes for ${initialTitle}.\n\nLink related notes with [[Note Title]] and tag with #topic.`,
-      sourceReference: 'Vault note',
-      isPinned: false,
-      isSummary: false,
-    });
-    if (typeof newId === 'string') {
-      setSelectedNoteId(newId);
-      setDraftTitle(initialTitle);
-      setDraftContent(initialContent);
-      setDraftSource('Vault note');
-      setDraftTagsText('');
-      setDraftPinned(false);
-      setIsEditing(true);
-      if (viewMode === 'graph') setViewMode('split');
-    } else {
-      setIsEditing(false);
-    }
+  // Opens a clean UNSAVED draft editor — never creates empty "Untitled Note" or fake [[Note Title]] links!
+  const createAndOpenNote = (initialTitle = '', initialContent = '') => {
+    setIsCreatingDraft(true);
+    setDraftTitle(initialTitle);
+    setDraftContent(initialContent);
+    setDraftSource('Vault note');
+    setDraftTagsText('');
+    setDraftPinned(false);
+    setLinkQuery(null);
+    setIsEditing(true);
+    if (viewMode === 'graph') setViewMode('split');
   };
 
   const handleOpenLinkTarget = (target: string, parentNoteId?: string) => {
     const existing = resolveNoteByLinkTarget(notes, target);
     if (existing) {
+      setIsCreatingDraft(false);
       setSelectedNoteId(existing.id);
       setIsEditing(false);
       return;
     }
+    const norm = target.trim().toLowerCase();
+    if (!norm || norm === 'note title' || norm === 'untitled note') return;
     const parentNote = parentNoteId ? notes.find((n) => n.id === parentNoteId) : selectedNote;
     createAndOpenNote(
-      target,
-      parentNote ? `Part of [[${parentNote.title}]].\n\n` : '',
+      target.trim(),
+      parentNote && parentNote.title.trim().toLowerCase() !== 'untitled note'
+        ? `Related to [[${parentNote.title}]].\n\n`
+        : '',
     );
   };
 
@@ -556,7 +574,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     });
 
   const renderNoteBody = (compact = false) => {
-    if (!selectedNote) {
+    if (!selectedNote && !isCreatingDraft) {
       return (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center">
           <div className="flex h-11 w-11 items-center justify-center rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-accent)]">
@@ -581,12 +599,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <button
               type="button"
-              onClick={() =>
-                createAndOpenNote(
-                  'Architecture',
-                  'Core project rules and decisions. #core\n\nLink sub-topics like [[Backend]] or [[Security]].',
-                )
-              }
+              onClick={() => createAndOpenNote('', '')}
               className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--lc-accent)] px-3 py-1.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -622,6 +635,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
                 type="button"
                 onClick={() => {
                   setIsEditing(false);
+                  setIsCreatingDraft(false);
                   setLinkQuery(null);
                 }}
                 className="rounded-[6px] px-2.5 py-1 text-[12px] text-[var(--lc-ink2)] hover:bg-[var(--lc-surf-hover)]"
@@ -630,8 +644,9 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
               </button>
               <button
                 type="submit"
+                disabled={!draftTitle.trim() || !draftContent.trim()}
                 data-testid="vault-save-note-button"
-                className="rounded-[6px] bg-[var(--lc-accent)] px-3 py-1 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+                className="rounded-[6px] bg-[var(--lc-accent)] px-3 py-1 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)] disabled:opacity-45"
               >
                 Save
               </button>
@@ -697,6 +712,8 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
         </form>
       );
     }
+
+    if (!selectedNote) return null;
 
     return (
       <div className="flex flex-1 flex-col overflow-y-auto px-5 py-4">
@@ -965,7 +982,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
           <button
             type="button"
             data-testid="vault-new-note-button"
-            onClick={() => createAndOpenNote('Untitled Note', '')}
+            onClick={() => createAndOpenNote('', '')}
             className="inline-flex items-center gap-1 rounded-[7px] bg-[var(--lc-accent)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
           >
             <Plus className="h-3.5 w-3.5" />

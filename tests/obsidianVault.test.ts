@@ -37,6 +37,7 @@ function makeNote(partial: Partial<MemoryNote> & { id: string; title: string; co
 test('extractWikilinks parses targets, aliases, and skips code blocks', () => {
   const text = [
     'See [[Auth Flow]] and [[Database Schema|DB]] plus [[Auth Flow#Tokens]].',
+    'Placeholder [[Note Title]] and [[Untitled Note]] must be skipped.',
     'Inline `[[Ignored Link]]` should not match.',
     '```md',
     '[[Also Ignored]]',

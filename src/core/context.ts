@@ -77,6 +77,10 @@ export interface AssemblyOptions {
   safetyMarginPct: number;
   templateType: ChatTemplateType;
   allowEmptyUserMessage?: boolean;
+  /** Sticky watermark turn ID from the previous trim so the prompt prefix stays KV-cached across turns. */
+  stickyTrimBeforeTurnId?: string;
+  /** Low-water target ratio (0.4..0.95) used when Stage 3 trims old turns in a chunk (default 0.72). */
+  trimToTargetRatio?: number;
 }
 
 export type AssemblyResult =
@@ -369,13 +373,15 @@ function formatTaskStateLines(taskState: TaskStateCandidate | undefined): string
   return parts.join('\n');
 }
 
-function buildSystemText(
+/**
+ * Static KV-cache-friendly system prefix: ONLY core instructions + pinned rules.
+ * Dynamic per-turn sections (`[Active Task State]`, `[Retrieved Memory]`, `[Earlier History Summaries]`)
+ * are injected right before the current user turn so LM Studio never invalidates its cached prefix
+ * when BM25 retrieves different Vault notes or task state shifts.
+ */
+function buildStaticSystemText(
   coreInstruction: string,
   pinnedFacts: PinnedFactCandidate[],
-  taskState: TaskStateCandidate | undefined,
-  memories: MemoryExcerptCandidate[],
-  summaries: SummaryExcerptCandidate[],
-  useCompactSummaries: boolean,
 ): string {
   let systemText = coreInstruction.trim();
 
@@ -386,28 +392,41 @@ function buildSystemText(
     }
   }
 
+  return systemText;
+}
+
+function buildDynamicContextBlock(
+  taskState: TaskStateCandidate | undefined,
+  memories: MemoryExcerptCandidate[],
+  summaries: SummaryExcerptCandidate[],
+  useCompactSummaries: boolean,
+): string {
+  const sections: string[] = [];
+
   const formattedTask = formatTaskStateLines(taskState);
   if (formattedTask) {
-    systemText += `\n\n[Active Task State]\n${formattedTask}`;
+    sections.push(`[Active Task State]\n${formattedTask}`);
   }
 
   if (memories.length > 0) {
-    systemText += '\n\n[Retrieved Memory]';
+    const lines = ['[Retrieved Memory]'];
     for (const mem of memories) {
       const ref = mem.sourceMessageId ? ` [src:${mem.sourceMessageId.slice(0, 8)}]` : '';
-      systemText += `\n- ${mem.title}: ${mem.excerpt}${ref}`;
+      lines.push(`- ${mem.title}: ${mem.excerpt}${ref}`);
     }
+    sections.push(lines.join('\n'));
   }
 
   if (summaries.length > 0) {
-    systemText += '\n\n[Earlier History Summaries]';
+    const lines = ['[Earlier History Summaries]'];
     for (const sum of summaries) {
       const text = useCompactSummaries ? sum.compactText : sum.fullText;
-      systemText += `\n- (Turns ${sum.sourceTurnRange}) ${text}`;
+      lines.push(`- (Turns ${sum.sourceTurnRange}) ${text}`);
     }
+    sections.push(lines.join('\n'));
   }
 
-  return systemText;
+  return sections.join('\n\n');
 }
 
 function formatTurnForTemplate(turn: ConversationTurnCandidate): {
@@ -447,9 +466,8 @@ function renderStructuredAndPrompt(
   userMetadata: string | undefined,
   includeMetadata: boolean,
 ): { exactRenderedPrompt: string; structuredMessages: StructuredChatMessage[] } {
-  const systemText = buildSystemText(
-    coreInstruction,
-    pinnedFacts,
+  const staticSystemText = buildStaticSystemText(coreInstruction, pinnedFacts);
+  const dynamicContextBlock = buildDynamicContextBlock(
     taskState,
     memories,
     summaries,
@@ -466,7 +484,36 @@ function renderStructuredAndPrompt(
 
   const hasTrailingUserContent = finalUserText.length > 0 || userImageUrls.length > 0;
   const isContinuationWithoutNewUser = !hasTrailingUserContent && turns.length > 0;
-  const templateTurns = turns.map(formatTurnForTemplate);
+
+  // Keep `system` 100% static across BOTH normal user turns AND tool continuation rounds:
+  // attach dynamic context right before the active user message so Round 1 -> Round 2 -> Turn N
+  // keep an identical KV-cache prefix.
+  const systemText = staticSystemText;
+  let effectiveTurns = turns;
+  if (!isContinuationWithoutNewUser && dynamicContextBlock) {
+    finalUserText = finalUserText ? `${dynamicContextBlock}\n\n${finalUserText}` : dynamicContextBlock;
+  } else if (isContinuationWithoutNewUser && dynamicContextBlock) {
+    let targetUserIdx = -1;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i].role === 'user') {
+        targetUserIdx = i;
+        break;
+      }
+    }
+    if (targetUserIdx >= 0) {
+      effectiveTurns = turns.map((t, idx) =>
+        idx === targetUserIdx
+          ? {
+              ...t,
+              content: t.content.trim()
+                ? `${dynamicContextBlock}\n\n${t.content.trim()}`
+                : dynamicContextBlock,
+            }
+          : t,
+      );
+    }
+  }
+  const templateTurns = effectiveTurns.map(formatTurnForTemplate);
   const lastTemplateTurnIsUser =
     templateTurns.length > 0 && templateTurns[templateTurns.length - 1].role === 'user';
   const exactRenderedPrompt =
@@ -483,7 +530,7 @@ function renderStructuredAndPrompt(
   if (systemText.trim()) {
     structuredMessages.push({ role: 'system', content: systemText });
   }
-  for (const t of turns) {
+  for (const t of effectiveTurns) {
     if (t.role === 'tool') {
       structuredMessages.push({
         role: 'tool',
@@ -580,6 +627,38 @@ export function assembleContext(
   let useCompactSummaries = false;
   let includeMetadata = Boolean(candidates.currentUserMetadata?.trim());
   const excludedCandidates: ExcludedCandidate[] = [];
+  let didTrimTurns = false;
+
+  // Apply sticky KV-cache trim watermark from previous turn so the conversation prefix
+  // remains byte-for-byte identical across turns instead of shifting by 1 turn every send.
+  const watermarkId = options.stickyTrimBeforeTurnId;
+  if (watermarkId) {
+    const watermarkIdx = workingTurns.findIndex((t) => t.id === watermarkId);
+    if (watermarkIdx > 0) {
+      const kept: ConversationTurnCandidate[] = [];
+      for (let i = 0; i < workingTurns.length; i++) {
+        const turn = workingTurns[i];
+        if (i < watermarkIdx && !turn.isPinned) {
+          didTrimTurns = true;
+          const preview =
+            turn.content || turn.toolCalls?.map((c) => c.function.name).join(', ') || 'tool';
+          excludedCandidates.push({
+            id: turn.id,
+            kind: 'conversation_turn',
+            label: `Turn (${turn.role}): ${safeTruncateChars(preview, 28)}`,
+            estimatedTokens:
+              estimateTokensConservative(formatTurnForTemplate(turn).content) +
+              estimateImageTokensConservative(turn.imageUrls?.length ?? 0),
+            reason: `Trimmed via sticky cache watermark (kept prefix frozen to avoid full re-prefill).`,
+          });
+        } else {
+          kept.push(turn);
+        }
+      }
+      workingTurns.length = 0;
+      workingTurns.push(...kept);
+    }
+  }
 
   const calcRenderedTokens = (
     promptText: string,
@@ -702,10 +781,27 @@ export function assembleContext(
     currentTokens = calcRenderedTokens(rendered.exactRenderedPrompt, workingTurns);
   }
 
-  // Stage 3: Drop oldest unpinned conversation turns (keeping assistant tool_calls + tool results atomic)
-  while (currentTokens > promptBudget) {
+  // Stage 3: Hysteresis chunk trimming (keeps KV-cache prefix frozen for many turns!).
+  // Once overflow triggers (`currentTokens > promptBudget`), trim a chunk down to
+  // `lowWaterBudget` (~72% of promptBudget) instead of dropping 1 turn every message.
+  const clampedTargetRatio =
+    typeof options.trimToTargetRatio === 'number' && Number.isFinite(options.trimToTargetRatio)
+      ? Math.max(0.4, Math.min(0.95, options.trimToTargetRatio))
+      : 0.72;
+  const lowWaterBudget = Math.floor(promptBudget * clampedTargetRatio);
+  const trimTargetBudget = currentTokens > promptBudget ? lowWaterBudget : promptBudget;
+  let stage3Triggered = false;
+
+  while (currentTokens > (stage3Triggered ? trimTargetBudget : promptBudget)) {
+    const unpinnedCount = workingTurns.filter((t) => !t.isPinned).length;
+    // Once under promptBudget, always keep at least the newest 2 unpinned turns
+    if (stage3Triggered && currentTokens <= promptBudget && unpinnedCount <= 2) {
+      break;
+    }
+    stage3Triggered = true;
     const removeIdx = workingTurns.findIndex((t) => !t.isPinned);
     if (removeIdx === -1) break;
+    didTrimTurns = true;
 
     let removeCount = 1;
     const candidate = workingTurns[removeIdx];
@@ -1032,6 +1128,10 @@ export function assembleContext(
     ...workingSummaries.map((s) => s.id),
   ];
 
+  const nextTrimBeforeTurnId = didTrimTurns
+    ? workingTurns.find((t) => !t.isPinned)?.id
+    : options.stickyTrimBeforeTurnId;
+
   const inspection: PromptInspection = {
     exactRenderedPrompt: rendered.exactRenderedPrompt,
     structuredMessages: rendered.structuredMessages,
@@ -1046,6 +1146,7 @@ export function assembleContext(
     includedItems,
     excludedCandidates,
     includedMemoryIds,
+    ...(nextTrimBeforeTurnId ? { nextTrimBeforeTurnId } : {}),
   };
 
   // Stage 5: Mandatory Content Verification (NEVER silently clip, while exposing true overflow breakdown for preview)
