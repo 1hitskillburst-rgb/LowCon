@@ -11,7 +11,10 @@ import {
 } from '../src/core/agentPolicy.ts';
 import { buildReadToolSignature } from '../src/core/continuation.ts';
 import { InferenceController } from '../src/core/inference.ts';
-import { selectOptInLocalAndMcpTools } from '../src/core/localTools.ts';
+import {
+  reconcilePlanStepsAfterToolAction,
+  selectOptInLocalAndMcpTools,
+} from '../src/core/localTools.ts';
 import { DiagnosticLogger } from '../src/core/privacy.ts';
 import {
   createLiveRepetitionMonitor,
@@ -28,10 +31,12 @@ import {
   canEnableSwarmTool,
   formatSwarmBatchResultForPlanner,
   formatSwarmTriggerDisplay,
+  hasExplicitSwarmIntent,
   hasExplicitSwarmRequest,
   isSwarmRunActive,
   listAvailableSwarmWorkers,
   parseSwarmToolArgs,
+  resolveSwarmSubtaskVerification,
   resolveSwarmWorkerSampling,
   resolveSwarmWorkerTarget,
   selectSwarmWorkerTools,
@@ -753,5 +758,80 @@ test('Swarm worker sampling, prompts, round signature, and read-tool caching pre
     buildReadToolSignature('read_files_batch', '{"paths":[" src/a.ts ","src/b.ts"]}'),
     buildReadToolSignature('read_files_batch', '{"paths":["src/a.ts","src/b.ts"]}'),
   );
+});
+
+test('swarm follow-up intent, plan reconciliation, edit verification, and wrap-up tool ledger prevent loops and hallucinated edits', () => {
+  // 1. Follow-up turn inherits explicit swarm intent from recent user turns or plan steps
+  assert.equal(hasExplicitSwarmIntent('Back to work, Hugo.', ['Deploy and swarm a sub-agent into the Clicker app.']), true);
+  assert.equal(hasExplicitSwarmIntent('Continue', [], ['Swarm sub-agent to analyze code']), true);
+  assert.equal(hasExplicitSwarmIntent('Fix typo in README.md', ['Explain how arrays work'], ['Read README']), false);
+
+  // 2. Plan reconciliation marks swarm step done on ok=true (promoting next step) and failed on ok=false
+  const initialPlan = [
+    { title: 'Inspect project structure', status: 'done' as const },
+    { title: 'Swarm sub-agent to analyze bugs', status: 'in_progress' as const },
+    { title: 'Fix identified issues', status: 'pending' as const },
+  ];
+  const afterOk = reconcilePlanStepsAfterToolAction(initialPlan, { toolName: 'swarm', ok: true });
+  assert.equal(afterOk[1].status, 'done');
+  assert.equal(afterOk[2].status, 'in_progress');
+  const afterFail = reconcilePlanStepsAfterToolAction(initialPlan, { toolName: 'swarm', ok: false });
+  assert.equal(afterFail[1].status, 'failed');
+
+  // 3. Edit subtask with 0 files modified and failed edit_project_file calls is marked failed (no silent hallucinated ok)
+  const hallucinatedEdit = resolveSwarmSubtaskVerification({
+    mode: 'edit',
+    workerCancelled: false,
+    workerSummaryText: 'clicker-app/index.html was edited. Blockers: None.',
+    workerActions: ['Read clicker-app/index.html L1-200', 'Failed edit_project_file: old_text mismatch'],
+    filesModified: [],
+    actionEntries: [
+      { verb: 'Analyzed', label: 'index.html', status: 'ok' },
+      { verb: 'Failed', label: 'edit_project_file: old_text mismatch', status: 'failed' },
+    ],
+  });
+  assert.equal(hallucinatedEdit.status, 'failed');
+  assert.match(hallucinatedEdit.summary, /VERIFIED FAILURE/);
+  assert.equal(hallucinatedEdit.failedActions.length, 1);
+
+  // Successful edit subtask remains ok
+  const realEdit = resolveSwarmSubtaskVerification({
+    mode: 'edit',
+    workerCancelled: false,
+    workerSummaryText: 'Updated buyUpgrade in app.js.',
+    workerActions: ['Edited clicker-app/app.js (+1/-3)'],
+    filesModified: ['clicker-app/app.js'],
+    actionEntries: [{ verb: 'Edited', label: 'app.js', status: 'ok' }],
+  });
+  assert.equal(realEdit.status, 'ok');
+
+  // 4. Wrap-up prompt includes completed tool actions so small workers do not claim read files were unseen
+  const wrapUp = buildSwarmWrapUpPrompt(['Read clicker-app/app.js L1-200', 'Read clicker-app/server.js L1-31']);
+  assert.match(wrapUp, /clicker-app\/app\.js L1-200/);
+  assert.match(wrapUp, /Do NOT claim files listed there were not inspected/i);
+
+  // 5. Formatted result for planner surfaces failed_actions and warns not to re-run swarm
+  const formatted = JSON.parse(
+    formatSwarmBatchResultForPlanner({
+      workerDisplayName: 'Nemotron 4B',
+      backendType: 'lowcon_local',
+      durationMs: 5000,
+      tasks: [
+        {
+          id: 't1',
+          title: 'Fix UI',
+          status: 'failed',
+          summary: hallucinatedEdit.summary,
+          filesModified: [],
+          toolActions: ['Failed edit_project_file: old_text mismatch'],
+          failedActions: hallucinatedEdit.failedActions,
+          error: hallucinatedEdit.error,
+        },
+      ],
+    }),
+  ) as { status: string; next_step: string; tasks: Array<{ failed_actions?: string[] }> };
+  assert.equal(formatted.status, 'error');
+  assert.equal(formatted.tasks[0].failed_actions?.length, 1);
+  assert.match(formatted.next_step, /Do NOT re-run swarm/i);
 });
 

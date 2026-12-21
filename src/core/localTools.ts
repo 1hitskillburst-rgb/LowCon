@@ -1195,12 +1195,22 @@ export function reconcilePlanStepsAfterToolAction(
     return steps;
   }
 
-  // Handle failed check runs by marking the matching verification step failed (until a later pass)
+  // Handle failed check or swarm runs by marking the matching step failed (until a later pass)
   if (!action.ok) {
     if (action.toolName === RUN_CHECK_TOOL_NAME) {
       const idx = findPrioritizedPlanStepIndex(
         steps,
         (s) => isOpenPlanStatus(s.status) && PLAN_VERIFY_STEP_RE.test(s.title),
+      );
+      if (idx >= 0) {
+        return steps.map((s, i) => (i === idx ? { ...s, status: 'failed' as const } : s));
+      }
+    } else if (action.toolName === 'swarm') {
+      const idx = findPrioritizedPlanStepIndex(
+        steps,
+        (s) =>
+          isOpenPlanStatus(s.status) &&
+          /\b(swarm|sub-?agents?|delegate|worker\s*model)\b/i.test(s.title),
       );
       if (idx >= 0) {
         return steps.map((s, i) => (i === idx ? { ...s, status: 'failed' as const } : s));
@@ -1220,7 +1230,14 @@ export function reconcilePlanStepsAfterToolAction(
   const readSearchMaxIdx = firstOpenEditIdx >= 0 ? firstOpenEditIdx - 1 : steps.length - 1;
 
   let matchedIdx = -1;
-  if (SANDBOX_EXPLORE_TOOLS.has(action.toolName)) {
+  if (action.toolName === 'swarm') {
+    matchedIdx = findPrioritizedPlanStepIndex(
+      steps,
+      (s) =>
+        isReconcilablePlanStatus(s.status) &&
+        /\b(swarm|sub-?agents?|delegate|worker\s*model)\b/i.test(s.title),
+    );
+  } else if (SANDBOX_EXPLORE_TOOLS.has(action.toolName)) {
     if (readSearchMaxIdx >= 0) {
       matchedIdx = findPrioritizedPlanStepIndex(
         steps,

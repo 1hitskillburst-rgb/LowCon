@@ -56,6 +56,7 @@ export interface SwarmSubtaskResult {
   summary: string;
   filesModified: string[];
   toolActions: string[];
+  failedActions?: string[];
   error?: string;
 }
 
@@ -112,6 +113,112 @@ const EXPLICIT_SWARM_REQUEST_RE = /\b(swarm|sub-?agents?|worker\s*model|delegate
 
 export function hasExplicitSwarmRequest(rawUserText: string): boolean {
   return EXPLICIT_SWARM_REQUEST_RE.test(rawUserText || '');
+}
+
+/**
+ * Checks whether explicit swarm/subagent intent applies to the current turn —
+ * including follow-up prompts like "Get back to work" or "Back to work" when
+ * a recent user turn or the active execution plan explicitly requested a swarm/subagent.
+ */
+export function hasExplicitSwarmIntent(
+  rawInput: string,
+  recentUserTexts?: readonly string[],
+  planStepTitles?: readonly string[],
+): boolean {
+  if (hasExplicitSwarmRequest(rawInput)) {
+    return true;
+  }
+  if (Array.isArray(recentUserTexts)) {
+    const tail = recentUserTexts.slice(-4);
+    if (tail.some((t) => hasExplicitSwarmRequest(t))) {
+      return true;
+    }
+  }
+  if (Array.isArray(planStepTitles) && planStepTitles.some((t) => hasExplicitSwarmRequest(t))) {
+    return true;
+  }
+  return false;
+}
+
+const SWARM_EDIT_TOOL_NAMES = new Set([
+  'edit_project_file',
+  'write_project_file',
+  'delete_project_file',
+  'move_project_file',
+  'copy_project_file',
+  'edit_file',
+  'create_file',
+  'delete_file',
+]);
+
+/**
+ * Verifies a completed Swarm worker subtask against actual tool execution results
+ * so hallucinated "edited file X, blockers: none" summaries cannot silently pass as `ok`
+ * when 0 files were modified and edit tool calls failed.
+ */
+export function resolveSwarmSubtaskVerification(params: {
+  mode: SwarmTaskMode;
+  workerCancelled: boolean;
+  workerErrorText?: string;
+  workerSummaryText: string;
+  workerActions: readonly string[];
+  filesModified: readonly string[];
+  actionEntries: ReadonlyArray<{ verb?: string; label?: string; status?: string; kind?: string }>;
+}): {
+  status: 'ok' | 'failed' | 'cancelled';
+  summary: string;
+  error?: string;
+  failedActions: string[];
+} {
+  const failedActions = params.actionEntries
+    .filter((e) => e.status === 'failed')
+    .map((e) => `${e.verb || 'Failed'} ${e.label || 'tool'}`.trim());
+
+  const failedEditCount = failedActions.filter((lbl) => {
+    const lower = lbl.toLowerCase();
+    for (const toolName of SWARM_EDIT_TOOL_NAMES) {
+      if (lower.includes(toolName)) return true;
+    }
+    return false;
+  }).length;
+
+  const baseSummary = params.workerSummaryText.trim();
+
+  if (params.workerCancelled) {
+    return {
+      status: 'cancelled',
+      summary: baseSummary || 'Stopped by user.',
+      failedActions,
+    };
+  }
+  if (params.workerErrorText) {
+    return {
+      status: 'failed',
+      summary: baseSummary || params.workerErrorText,
+      error: params.workerErrorText,
+      failedActions,
+    };
+  }
+  if (params.mode === 'edit' && params.filesModified.length === 0 && failedEditCount > 0) {
+    const errMsg = `Edit subtask failed: 0 files were modified on disk and ${failedEditCount} edit/write tool call(s) failed.`;
+    const verifiedNote = `[VERIFIED FAILURE: ${errMsg} Failed action(s): ${failedActions.slice(0, 3).join(' | ')}]`;
+    return {
+      status: 'failed',
+      summary: baseSummary ? `${verifiedNote}\n\nUnverified worker note: ${baseSummary}` : verifiedNote,
+      error: errMsg,
+      failedActions,
+    };
+  }
+
+  return {
+    status: 'ok',
+    summary:
+      baseSummary ||
+      (params.workerActions.length > 0
+        ? `Completed ${params.workerActions.length} tool action(s): ${params.workerActions.join('; ')}`
+        : 'No summary returned.'),
+    failedActions,
+  };
 }
 
 export function canEnableSwarmTool(
@@ -462,14 +569,18 @@ export function buildSwarmWorkerSystemPrompt(params: {
 
   const header =
     profile.promptStyle === 'micro'
-      ? `You are a focused LowCon Swarm worker executing one subtask.\n${scopeNote}\n${modeNote}\nTools: ${toolNames || 'none'}.\nNever repeat prior thoughts, sentences, or identical tool calls. Stop as soon as you have the facts and write a short factual summary.`
-      : `You are a focused LowCon Swarm worker model executing a single bounded subtask delegated by the planner.\n- ${scopeNote}\n- ${modeNote}\n- Available tools: ${toolNames || 'none'}.\n- Do NOT invent file contents or test results.\n- Never repeat thoughts, sentences, or identical tool calls. Keep reasoning minimal and stop as soon as you have verified the facts, finishing with a concise factual summary listing exact paths inspected/edited and any blockers.`;
+      ? `You are a focused LowCon Swarm worker executing one subtask.\n${scopeNote}\n${modeNote}\nTools: ${toolNames || 'none'}.\nNever repeat prior thoughts, sentences, or identical tool calls. Only claim a file was edited if an edit/write tool returned status "ok". Stop as soon as you have the facts and write a short factual summary.`
+      : `You are a focused LowCon Swarm worker model executing a single bounded subtask delegated by the planner.\n- ${scopeNote}\n- ${modeNote}\n- Available tools: ${toolNames || 'none'}.\n- Do NOT invent file contents, edit results, or test results. Only claim a file was modified if its edit/write tool returned status "ok"; if an edit failed, explicitly report the failure.\n- Never repeat thoughts, sentences, or identical tool calls. Keep reasoning minimal and stop as soon as you have verified the facts, finishing with a concise factual summary listing exact paths inspected/edited and any blockers.`;
 
   return promptToolsBlock ? `${header}\n\n${promptToolsBlock}` : header;
 }
 
-export function buildSwarmWrapUpPrompt(): string {
-  return 'Stop calling tools now. Using only the file contents and tool results already gathered above, write a concise, non-repetitive factual summary of what you found or changed (listing exact paths and any blockers).';
+export function buildSwarmWrapUpPrompt(completedActions?: readonly string[]): string {
+  const actionsNote =
+    completedActions && completedActions.length > 0
+      ? ` Tool actions already executed this subtask: ${completedActions.slice(-12).join('; ')}. Do NOT claim files listed there were not inspected.`
+      : '';
+  return `Stop calling tools now. Using only the file contents and tool results already gathered above, write a concise, non-repetitive factual summary of what you found or changed (listing exact paths and any blockers). Never claim an edit succeeded if the edit tool failed.${actionsNote}`;
 }
 
 export function buildSwarmRepetitionRecoveryPrompt(options: {
@@ -584,12 +695,17 @@ export function formatSwarmBatchResultForPlanner(params: {
       summary: t.summary.slice(0, 1200),
       files_modified: t.filesModified,
       tool_actions: t.toolActions.slice(0, 10),
+      ...(t.failedActions && t.failedActions.length > 0
+        ? { failed_actions: t.failedActions.slice(0, 5) }
+        : {}),
       ...(t.error ? { error: t.error } : {}),
     })),
     next_step:
-      allModified.length > 0
-        ? 'Review the worker summaries and changed files (e.g. git_diff, read_file_lines, or run_check) before wrapping up.'
-        : 'Review the worker findings above and synthesize or continue your plan.',
+      failedCount > 0
+        ? 'One or more worker subtasks failed (check `status`, `failed_actions`, and `files_modified` carefully — do NOT trust claims of unverified edits). Handle failed edits directly yourself or inspect the target file before wrapping up. Do NOT re-run swarm for the same completed step.'
+        : allModified.length > 0
+          ? 'Review the worker summaries and changed files (e.g. git_diff, read_file_lines, or run_check) before wrapping up. Do NOT re-run swarm for this completed step.'
+          : 'Review the worker findings above and proceed directly to the next step of your plan (do NOT re-run swarm for this completed step).',
   });
 }
 
