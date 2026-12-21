@@ -47,11 +47,11 @@ export function getDefaultModelDisplayName(
 
   if (/\.gguf$/i.test(canonicalId)) {
     const repoName = extractGgufRepoDisplayName(canonicalId);
-    if (repoName) return repoName;
+    if (repoName) return formatCleanModelName(repoName) || repoName;
   }
   if (matchingProfile?.localFilePath && /\.gguf$/i.test(matchingProfile.localFilePath)) {
     const repoName = extractGgufRepoDisplayName(matchingProfile.localFilePath);
-    if (repoName) return repoName;
+    if (repoName) return formatCleanModelName(repoName) || repoName;
   }
 
   return formatCleanModelName(canonicalId) || canonicalId;

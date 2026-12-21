@@ -59,11 +59,11 @@ test('resolveModelDisplayName prefers user custom alias and falls back to auto-c
   // Clean GGUF repo path resolution for LowCon Runner & LM Studio
   assert.equal(
     resolveModelDisplayName('LowCon/LowCon1.3-4b/lowcon1.3-4b-Q8_0.gguf'),
-    'LowCon1.3-4b',
+    'LowCon 1.3 4B',
   );
   assert.equal(
     resolveModelDisplayName('lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf'),
-    'Qwen3.5-9B',
+    'Qwen 3.5 9B',
   );
   assert.equal(
     extractGgufRepoDisplayName(

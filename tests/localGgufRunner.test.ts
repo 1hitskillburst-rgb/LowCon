@@ -800,7 +800,7 @@ test('ggufModelSync unifies Native GGUF display names, symbols, legacy key clean
   };
 
   assert.equal(getCanonicalModelKey(ggufProfile), relId);
-  assert.equal(getDefaultModelDisplayName(relId, ggufProfile), 'Qwen3.5-9B');
+  assert.equal(getDefaultModelDisplayName(relId, ggufProfile), 'Qwen 3.5 9B');
 
   // Updating name & symbol from Servers updates aliases, icons, and ModelProfile.name while pruning legacy lowcon_gguf_ keys
   const updated = syncModelIdentityUpdate(
@@ -833,7 +833,7 @@ test('ggufModelSync unifies Native GGUF display names, symbols, legacy key clean
     {},
     {},
   );
-  assert.equal(resetFromSettings.models[0].name, 'Qwen3.5-9B');
+  assert.equal(resetFromSettings.models[0].name, 'Qwen 3.5 9B');
   assert.deepEqual(resetFromSettings.modelDisplayAliases, {});
   assert.deepEqual(resetFromSettings.modelIconOverrides, {});
 

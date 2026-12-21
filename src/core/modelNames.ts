@@ -279,7 +279,7 @@ export function resolveModelDisplayName(
   if (custom) return custom;
   if (/\.gguf$/i.test(rawModelId.trim())) {
     const repoName = extractGgufRepoDisplayName(rawModelId);
-    if (repoName) return repoName;
+    if (repoName) return formatCleanModelName(repoName) || repoName;
   }
   const cleaned = formatCleanModelName(rawModelId);
   return cleaned || rawModelId;
