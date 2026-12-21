@@ -29,6 +29,15 @@ import {
   type GgufLibraryFilter,
 } from '../../core/ggufModelSync';
 import type { LocalGgufRuntimeStatus } from '../../core/inference';
+import {
+  estimateGgufVramUsage,
+  FLASH_ATTENTION_MODES,
+  getModelLoadOverride,
+  isEffectiveFlashAttentionForcedOn,
+  KV_CACHE_TYPES,
+  resolveEffectiveGgufLoadSettings,
+  validateExtraArgsClient,
+} from '../../core/localGgufConfig';
 import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
 import {
   extractGgufRepoDisplayName,
@@ -40,6 +49,9 @@ import { createUuid } from '../../core/storage';
 import type {
   BackendType,
   ChatTemplateType,
+  GgufFlashAttentionMode,
+  GgufKvCacheType,
+  LocalGgufModelLoadSettings,
   LocalGgufSettings,
   ModelProfile,
   WorkerStatus,
@@ -61,7 +73,13 @@ interface ModelsViewProps {
   ggufRuntimeStatus?: LocalGgufRuntimeStatus | null;
   isScanningGguf?: boolean;
   ggufScanNotice?: { kind: 'ok' | 'err'; text: string } | null;
-  availableMmprojFiles?: Array<{ path: string; relativePath: string; filename: string }>;
+  availableMmprojFiles?: Array<{
+    path: string;
+    relativePath: string;
+    filename: string;
+    sizeBytes?: number;
+  }>;
+  gpuVram?: { totalBytes: number; freeBytes: number; gpuName?: string } | null;
   modelDisplayAliases?: Record<string, string>;
   modelIconOverrides?: Record<string, ModelOrigin>;
   pinnedModels?: string[];
@@ -74,7 +92,7 @@ interface ModelsViewProps {
   onToggleLeftSidebar?: () => void;
   hideTopHeader?: boolean;
   onSelectActiveModel: (modelId: string) => void;
-  onLoadModel: (modelId: string) => void;
+  onLoadModel: (modelId: string, options?: { forceReload?: boolean }) => void;
   onUnloadModel: () => void;
   onAddModel: (profile: ModelProfile) => void;
   onUpdateModel: (modelId: string, patch: Partial<ModelProfile>) => void;
@@ -108,10 +126,28 @@ interface GgufCustomizeDrawerProps {
   activeOrigin: ModelOrigin;
   autoOrigin: ModelOrigin;
   hasCustomIcon: boolean;
-  availableMmprojFiles: Array<{ path: string; relativePath: string; filename: string }>;
+  availableMmprojFiles: Array<{
+    path: string;
+    relativePath: string;
+    filename: string;
+    sizeBytes?: number;
+  }>;
+  globalContextOverride: number;
+  localGgufSettings?: LocalGgufSettings;
+  onUpdateLocalGgufSettings?: (patch: Partial<LocalGgufSettings>) => void;
+  ggufRuntimeStatus?: LocalGgufRuntimeStatus | null;
+  isLoadedInWorker?: boolean;
+  gpuVram?: { totalBytes: number; freeBytes: number; gpuName?: string } | null;
+  onReloadModel?: () => void;
   onUpdateIdentity: (patch: { alias?: string | null; iconOrigin?: ModelOrigin | null }) => void;
   onUpdateModel: (modelId: string, patch: Partial<ModelProfile>) => void;
 }
+
+const COMPACT_SELECT_CLASS =
+  'h-7 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 text-[12px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none';
+
+const COMPACT_INPUT_CLASS =
+  'h-7 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 text-[12px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none';
 
 const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
   model,
@@ -123,6 +159,13 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
   autoOrigin,
   hasCustomIcon,
   availableMmprojFiles,
+  globalContextOverride,
+  localGgufSettings,
+  onUpdateLocalGgufSettings,
+  ggufRuntimeStatus,
+  isLoadedInWorker = false,
+  gpuVram = null,
+  onReloadModel,
   onUpdateIdentity,
   onUpdateModel,
 }) => {
@@ -136,15 +179,136 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
     }
   }, [displayName]);
 
+  const modelOverride = getModelLoadOverride(model, localGgufSettings);
+  const effectiveLoad = resolveEffectiveGgufLoadSettings(
+    model,
+    localGgufSettings,
+    globalContextOverride,
+  );
+  const extraArgsValidation = useMemo(
+    () => validateExtraArgsClient(modelOverride?.extraArgs ?? localGgufSettings?.extraArgs),
+    [modelOverride?.extraArgs, localGgufSettings?.extraArgs],
+  );
+  const flashForcedOn = isEffectiveFlashAttentionForcedOn(
+    effectiveLoad.flashAttention,
+    effectiveLoad.cacheTypeV,
+  );
+
+  const selectedMmprojMeta = useMemo(
+    () => availableMmprojFiles.find((mm) => mm.path === model.mmprojPath),
+    [availableMmprojFiles, model.mmprojPath],
+  );
+  const vramEstimate = useMemo(
+    () =>
+      estimateGgufVramUsage({
+        modelFileSizeBytes: model.fileSizeBytes,
+        mmprojSizeBytes: selectedMmprojMeta?.sizeBytes ?? model.mmprojSizeBytes,
+        hasMmproj: Boolean(model.mmprojPath),
+        hasDraftModel: Boolean(effectiveLoad.draftModelPath?.trim()),
+        ctxSize: effectiveLoad.contextLength,
+        cacheTypeK: effectiveLoad.cacheTypeK,
+        cacheTypeV: effectiveLoad.cacheTypeV,
+        gpuLayers: effectiveLoad.gpuLayers,
+        kvGeometry: model.kvGeometry,
+        quantization: model.quantization,
+        vramTotalBytes: gpuVram?.totalBytes ?? null,
+        vramFreeBytes: gpuVram?.freeBytes ?? null,
+      }),
+    [
+      effectiveLoad.cacheTypeK,
+      effectiveLoad.cacheTypeV,
+      effectiveLoad.contextLength,
+      effectiveLoad.draftModelPath,
+      effectiveLoad.gpuLayers,
+      gpuVram?.freeBytes,
+      gpuVram?.totalBytes,
+      model.fileSizeBytes,
+      model.kvGeometry,
+      model.mmprojPath,
+      model.mmprojSizeBytes,
+      model.quantization,
+      selectedMmprojMeta?.sizeBytes,
+    ],
+  );
+
+  const runtimeDiffers = useMemo(() => {
+    if (!isLoadedInWorker || !ggufRuntimeStatus || ggufRuntimeStatus.status !== 'ready') {
+      return false;
+    }
+    const rFlash = ggufRuntimeStatus.flashAttention ?? 'auto';
+    const rK = ggufRuntimeStatus.cacheTypeK ?? 'f16';
+    const rV = ggufRuntimeStatus.cacheTypeV ?? 'f16';
+    const rThreads = ggufRuntimeStatus.threads ?? undefined;
+    const rBatch = ggufRuntimeStatus.batchSize ?? undefined;
+    const rUbatch = ggufRuntimeStatus.ubatchSize ?? undefined;
+    const rDraft = ggufRuntimeStatus.draftModelPath ?? '';
+    const rExtra = ggufRuntimeStatus.extraArgs ?? '';
+    const gpuDiff =
+      effectiveLoad.gpuLayers !== 'auto' &&
+      String(ggufRuntimeStatus.gpuLayers) !== String(effectiveLoad.gpuLayers);
+    return (
+      gpuDiff ||
+      ggufRuntimeStatus.ctxSize !== effectiveLoad.contextLength ||
+      rFlash !== effectiveLoad.effectiveFlashAttention ||
+      rK !== effectiveLoad.cacheTypeK ||
+      rV !== effectiveLoad.cacheTypeV ||
+      rThreads !== effectiveLoad.threads ||
+      rBatch !== effectiveLoad.batchSize ||
+      rUbatch !== effectiveLoad.ubatchSize ||
+      rDraft !== (effectiveLoad.draftModelPath ?? '') ||
+      rExtra !== (effectiveLoad.extraArgs ?? '')
+    );
+  }, [effectiveLoad, ggufRuntimeStatus, isLoadedInWorker]);
+
+  const patchLoadOverride = (patch: Partial<LocalGgufModelLoadSettings>) => {
+    if (!onUpdateLocalGgufSettings) return;
+    const existingMap = { ...(localGgufSettings?.modelLoadOverrides ?? {}) };
+    const nextEntry: LocalGgufModelLoadSettings = {
+      ...(existingMap[canonicalKey] ?? {}),
+      ...patch,
+    };
+    (Object.keys(nextEntry) as Array<keyof LocalGgufModelLoadSettings>).forEach((k) => {
+      if (nextEntry[k] === undefined || nextEntry[k] === '') {
+        delete nextEntry[k];
+      }
+    });
+    if (Object.keys(nextEntry).length === 0) {
+      delete existingMap[canonicalKey];
+    } else {
+      existingMap[canonicalKey] = nextEntry;
+    }
+    onUpdateLocalGgufSettings({
+      modelLoadOverrides: Object.keys(existingMap).length > 0 ? existingMap : undefined,
+    });
+  };
+
+  const handleResetLoadDefaults = () => {
+    if (onUpdateLocalGgufSettings && localGgufSettings?.modelLoadOverrides?.[canonicalKey]) {
+      const existingMap = { ...localGgufSettings.modelLoadOverrides };
+      delete existingMap[canonicalKey];
+      onUpdateLocalGgufSettings({
+        modelLoadOverrides: Object.keys(existingMap).length > 0 ? existingMap : undefined,
+      });
+    }
+    if (model.contextOverride !== undefined) {
+      onUpdateModel(model.id, { contextOverride: undefined });
+    }
+  };
+
+  const handleApplyQ8Preset = () => {
+    patchLoadOverride({
+      cacheTypeK: 'q8_0',
+      cacheTypeV: 'q8_0',
+      flashAttention: 'on',
+    });
+  };
+
   const handleNameChange = (val: string) => {
     setNameDraft(val);
     const trimmed = val.trim();
     if (trimmed && trimmed !== defaultDisplayName) {
       lastCommittedRef.current = trimmed;
       onUpdateIdentity({ alias: trimmed });
-    } else if (!trimmed) {
-      lastCommittedRef.current = defaultDisplayName;
-      onUpdateIdentity({ alias: null });
     } else {
       lastCommittedRef.current = defaultDisplayName;
       onUpdateIdentity({ alias: null });
@@ -163,6 +327,30 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
     lastCommittedRef.current = defaultDisplayName;
     onUpdateIdentity({ alias: null, iconOrigin: null });
   };
+
+  const hasAnyLoadOverride = effectiveLoad.hasOverride || model.contextOverride !== undefined;
+  const fitColorClass =
+    vramEstimate.fit === 'over'
+      ? 'text-[var(--lc-danger)]'
+      : vramEstimate.fit === 'tight'
+        ? 'text-[var(--lc-warn)]'
+        : vramEstimate.fit === 'good'
+          ? 'text-[var(--lc-success)]'
+          : 'text-[var(--lc-mute)]';
+  const fitBarClass =
+    vramEstimate.fit === 'over'
+      ? 'bg-[var(--lc-danger)]'
+      : vramEstimate.fit === 'tight'
+        ? 'bg-[var(--lc-warn)]'
+        : 'bg-[var(--lc-accent)]';
+  const fitLabel =
+    vramEstimate.fit === 'over'
+      ? 'Exceeds VRAM'
+      : vramEstimate.fit === 'tight'
+        ? 'Tight fit'
+        : vramEstimate.fit === 'good'
+          ? 'Fits in VRAM'
+          : 'Estimate';
 
   return (
     <div
@@ -233,18 +421,21 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
             </label>
             <input
               id={`ctx-override-${model.id}`}
+              data-testid={`gguf-ctx-slider-${model.id}`}
               type="range"
               min={256}
               max={Math.max(256, model.contextLimit)}
               step={256}
-              value={model.contextOverride ?? model.contextLimit}
-              onChange={(e) =>
-                onUpdateModel(model.id, { contextOverride: Number(e.target.value) })
-              }
+              value={effectiveLoad.contextLength}
+              onChange={(e) => {
+                const nextCtx = Number(e.target.value);
+                onUpdateModel(model.id, { contextOverride: nextCtx });
+                patchLoadOverride({ contextLength: nextCtx });
+              }}
               className="min-w-[80px] flex-1 accent-[var(--lc-accent)]"
             />
             <span className="shrink-0 font-medium text-[var(--lc-ink2)] tabular-nums">
-              {formatNumber(model.contextOverride ?? model.contextLimit)} /{' '}
+              {formatNumber(effectiveLoad.contextLength)} /{' '}
               {formatNumber(model.contextLimit)}
             </span>
           </div>
@@ -265,7 +456,7 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                     chatTemplate: e.target.value as ChatTemplateType,
                   })
                 }
-                className="h-7 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 text-[12px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                className={COMPACT_SELECT_CLASS}
               >
                 {CHAT_TEMPLATES.map((tpl) => (
                   <option key={tpl} value={tpl}>
@@ -286,11 +477,14 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                 <select
                   id={`mmproj-select-${model.id}`}
                   value={model.mmprojPath ?? ''}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextPath = e.target.value || undefined;
+                    const matched = availableMmprojFiles.find((mm) => mm.path === nextPath);
                     onUpdateModel(model.id, {
-                      mmprojPath: e.target.value || undefined,
-                    })
-                  }
+                      mmprojPath: nextPath,
+                      mmprojSizeBytes: nextPath ? matched?.sizeBytes : undefined,
+                    });
+                  }}
                   className="h-7 min-w-[140px] flex-1 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] pr-6 pl-2 font-mono text-[11.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
                 >
                   <option value="">None (Text-only)</option>
@@ -312,6 +506,359 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Per-Model Load Settings (Remembered per canonical key) */}
+      <div className="mt-4 border-t border-[var(--lc-line)]/70 pt-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[11.5px] font-semibold tracking-wide text-[var(--lc-mute)] uppercase">
+              Load Settings
+            </span>
+            {hasAnyLoadOverride && (
+              <span className="rounded-[5px] bg-[var(--lc-accent)]/12 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--lc-accent)]">
+                Remembered
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {runtimeDiffers && onReloadModel && (
+              <button
+                type="button"
+                data-testid={`gguf-reload-apply-${model.id}`}
+                onClick={onReloadModel}
+                className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-[var(--lc-accent)] px-2 text-[11.5px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Reload to apply</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid={`gguf-preset-q8-${model.id}`}
+              onClick={handleApplyQ8Preset}
+              disabled={!onUpdateLocalGgufSettings}
+              className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 text-[11.5px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:opacity-50"
+              title="Set K/V cache to q8_0 and Flash Attention to on for lower VRAM usage"
+            >
+              <span>q8_0 KV + FA On</span>
+            </button>
+            {hasAnyLoadOverride && (
+              <button
+                type="button"
+                data-testid={`gguf-reset-load-${model.id}`}
+                onClick={handleResetLoadDefaults}
+                className="inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-[11.5px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset to defaults</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Row 1: Attention, KV Cache, GPU Layers */}
+        <div className="mt-2.5 grid grid-cols-2 gap-2.5 text-[12px] sm:grid-cols-4">
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--lc-mute)]">Flash Attention</span>
+            <select
+              data-testid={`gguf-fa-select-${model.id}`}
+              value={modelOverride?.flashAttention ?? ''}
+              disabled={!onUpdateLocalGgufSettings}
+              onChange={(e) =>
+                patchLoadOverride({
+                  flashAttention: e.target.value
+                    ? (e.target.value as GgufFlashAttentionMode)
+                    : undefined,
+                })
+              }
+              className={COMPACT_SELECT_CLASS}
+            >
+              <option value="">Default ({localGgufSettings?.flashAttention ?? 'auto'})</option>
+              {FLASH_ATTENTION_MODES.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--lc-mute)]">KV Cache K</span>
+            <select
+              data-testid={`gguf-ctk-select-${model.id}`}
+              value={modelOverride?.cacheTypeK ?? ''}
+              disabled={!onUpdateLocalGgufSettings}
+              onChange={(e) =>
+                patchLoadOverride({
+                  cacheTypeK: e.target.value ? (e.target.value as GgufKvCacheType) : undefined,
+                })
+              }
+              className={COMPACT_SELECT_CLASS}
+            >
+              <option value="">Default ({localGgufSettings?.cacheTypeK ?? 'f16'})</option>
+              {KV_CACHE_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--lc-mute)]">KV Cache V</span>
+            <select
+              data-testid={`gguf-ctv-select-${model.id}`}
+              value={modelOverride?.cacheTypeV ?? ''}
+              disabled={!onUpdateLocalGgufSettings}
+              onChange={(e) =>
+                patchLoadOverride({
+                  cacheTypeV: e.target.value ? (e.target.value as GgufKvCacheType) : undefined,
+                })
+              }
+              className={COMPACT_SELECT_CLASS}
+            >
+              <option value="">Default ({localGgufSettings?.cacheTypeV ?? 'f16'})</option>
+              {KV_CACHE_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--lc-mute)]">GPU Layers</span>
+            <div className="flex items-center gap-1">
+              <select
+                data-testid={`gguf-ngl-mode-${model.id}`}
+                value={
+                  modelOverride?.gpuLayers === undefined
+                    ? 'default'
+                    : modelOverride.gpuLayers === 'auto'
+                      ? 'auto'
+                      : 'fixed'
+                }
+                disabled={!onUpdateLocalGgufSettings}
+                onChange={(e) => {
+                  const mode = e.target.value;
+                  if (mode === 'default') patchLoadOverride({ gpuLayers: undefined });
+                  else if (mode === 'auto') patchLoadOverride({ gpuLayers: 'auto' });
+                  else
+                    patchLoadOverride({
+                      gpuLayers:
+                        typeof localGgufSettings?.gpuLayers === 'number'
+                          ? localGgufSettings.gpuLayers
+                          : 99,
+                    });
+                }}
+                className={`${COMPACT_SELECT_CLASS} min-w-0 flex-1`}
+              >
+                <option value="default">
+                  Default ({localGgufSettings?.gpuLayers ?? 'auto'})
+                </option>
+                <option value="auto">Auto</option>
+                <option value="fixed">Fixed</option>
+              </select>
+              {typeof modelOverride?.gpuLayers === 'number' && (
+                <input
+                  type="number"
+                  min={0}
+                  max={999}
+                  data-testid={`gguf-ngl-input-${model.id}`}
+                  value={modelOverride.gpuLayers}
+                  disabled={!onUpdateLocalGgufSettings}
+                  onChange={(e) => {
+                    const num = Number(e.target.value);
+                    patchLoadOverride({
+                      gpuLayers: Number.isFinite(num)
+                        ? Math.max(0, Math.min(999, Math.floor(num)))
+                        : 0,
+                    });
+                  }}
+                  aria-label="GPU layers count"
+                  className={`${COMPACT_INPUT_CLASS} w-[56px] tabular-nums`}
+                />
+              )}
+            </div>
+          </label>
+        </div>
+
+        {flashForcedOn && (
+          <p className="mt-1.5 text-[11px] text-[var(--lc-warn)]">
+            Quantized V cache ({effectiveLoad.cacheTypeV}) requires Flash Attention —{' '}
+            <code className="font-mono">--flash-attn on</code> will be applied automatically.
+          </p>
+        )}
+
+        {/* Row 2: Threads, Batch, UBatch, Draft Model */}
+        <div className="mt-2.5 grid grid-cols-3 gap-2.5 text-[12px] sm:grid-cols-6">
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--lc-mute)]">Threads (-t)</span>
+            <input
+              type="number"
+              min={1}
+              max={256}
+              data-testid={`gguf-threads-input-${model.id}`}
+              value={modelOverride?.threads ?? ''}
+              disabled={!onUpdateLocalGgufSettings}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                patchLoadOverride({
+                  threads: raw === '' ? undefined : Math.max(1, Math.min(256, Math.floor(Number(raw) || 1))),
+                });
+              }}
+              placeholder={localGgufSettings?.threads ? String(localGgufSettings.threads) : 'Auto'}
+              className={`${COMPACT_INPUT_CLASS} tabular-nums`}
+            />
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--lc-mute)]">Batch (-b)</span>
+            <input
+              type="number"
+              min={32}
+              max={16384}
+              data-testid={`gguf-batch-input-${model.id}`}
+              value={modelOverride?.batchSize ?? ''}
+              disabled={!onUpdateLocalGgufSettings}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                patchLoadOverride({
+                  batchSize:
+                    raw === '' ? undefined : Math.max(32, Math.min(16384, Math.floor(Number(raw) || 2048))),
+                });
+              }}
+              placeholder={localGgufSettings?.batchSize ? String(localGgufSettings.batchSize) : '2048'}
+              className={`${COMPACT_INPUT_CLASS} tabular-nums`}
+            />
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--lc-mute)]">UBatch (-ub)</span>
+            <input
+              type="number"
+              min={32}
+              max={8192}
+              data-testid={`gguf-ubatch-input-${model.id}`}
+              value={modelOverride?.ubatchSize ?? ''}
+              disabled={!onUpdateLocalGgufSettings}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                patchLoadOverride({
+                  ubatchSize:
+                    raw === '' ? undefined : Math.max(32, Math.min(8192, Math.floor(Number(raw) || 512))),
+                });
+              }}
+              placeholder={localGgufSettings?.ubatchSize ? String(localGgufSettings.ubatchSize) : '512'}
+              className={`${COMPACT_INPUT_CLASS} tabular-nums`}
+            />
+          </label>
+
+          <label className="col-span-3 flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--lc-mute)]">
+              Draft Model (-md, optional speculative decoding)
+            </span>
+            <input
+              type="text"
+              data-testid={`gguf-draft-input-${model.id}`}
+              value={modelOverride?.draftModelPath ?? ''}
+              disabled={!onUpdateLocalGgufSettings}
+              onChange={(e) =>
+                patchLoadOverride({
+                  draftModelPath: e.target.value.trim() ? e.target.value : undefined,
+                })
+              }
+              placeholder="C:\path\to\draft-model.gguf"
+              className={`${COMPACT_INPUT_CLASS} font-mono text-[11.5px]`}
+            />
+          </label>
+        </div>
+
+        {/* Row 3: Extra safe llama-server args */}
+        <div className="mt-2.5">
+          <label className="flex flex-col gap-1 text-[12px]">
+            <span className="text-[11px] font-medium text-[var(--lc-mute)]">
+              Extra Args (allowlisted flags only; network/host/port flags rejected)
+            </span>
+            <input
+              type="text"
+              data-testid={`gguf-extra-args-input-${model.id}`}
+              value={modelOverride?.extraArgs ?? ''}
+              disabled={!onUpdateLocalGgufSettings}
+              onChange={(e) =>
+                patchLoadOverride({
+                  extraArgs: e.target.value.trim() ? e.target.value : undefined,
+                })
+              }
+              placeholder={localGgufSettings?.extraArgs || 'e.g. --mlock --no-context-shift'}
+              className={`${COMPACT_INPUT_CLASS} font-mono text-[11.5px]`}
+            />
+          </label>
+          {!extraArgsValidation.ok && (
+            <p
+              role="alert"
+              data-testid={`gguf-extra-args-error-${model.id}`}
+              className="mt-1 text-[11px] text-[var(--lc-danger)]"
+            >
+              {extraArgsValidation.error}
+            </p>
+          )}
+        </div>
+
+        {/* Pre-load VRAM Estimate */}
+        <div
+          data-testid={`gguf-vram-estimate-${model.id}`}
+          className="mt-3 rounded-[8px] border border-[var(--lc-line)]/80 bg-[var(--lc-surface)]/75 px-3 py-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+              <span className="font-semibold text-[var(--lc-ink2)]">
+                Est. VRAM: {formatBytes(vramEstimate.totalEstimatedBytes)}
+                {gpuVram?.totalBytes ? ` / ${formatBytes(gpuVram.totalBytes)}` : ''}
+              </span>
+              {vramEstimate.pctOfTotal !== null && (
+                <span className="text-[var(--lc-mute)]">({vramEstimate.pctOfTotal}%)</span>
+              )}
+              <span className={`font-medium ${fitColorClass}`}>· {fitLabel}</span>
+            </div>
+            {gpuVram && (
+              <span className="text-[11px] text-[var(--lc-mute)] tabular-nums">
+                {formatBytes(gpuVram.freeBytes)} free
+                {gpuVram.gpuName ? ` · ${gpuVram.gpuName}` : ''}
+              </span>
+            )}
+          </div>
+
+          {vramEstimate.pctOfTotal !== null && (
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--lc-line)]/60">
+              <div
+                className={`h-full transition-all ${fitBarClass}`}
+                style={{ width: `${Math.min(100, Math.max(2, vramEstimate.pctOfTotal))}%` }}
+              />
+            </div>
+          )}
+
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--lc-mute)] tabular-nums">
+            <span>Weights {formatBytes(vramEstimate.weightsBytes)}</span>
+            <span>
+              · KV {formatBytes(vramEstimate.kvCacheBytes)} ({effectiveLoad.cacheTypeK}/
+              {effectiveLoad.cacheTypeV} @ {formatNumber(effectiveLoad.contextLength)})
+            </span>
+            {vramEstimate.mmprojBytes > 0 && (
+              <span>· mmproj {formatBytes(vramEstimate.mmprojBytes)}</span>
+            )}
+            {vramEstimate.draftBytes > 0 && (
+              <span>· Draft ~{formatBytes(vramEstimate.draftBytes)}</span>
+            )}
+            {vramEstimate.computeOverheadBytes > 0 && (
+              <span>· Scratch {formatBytes(vramEstimate.computeOverheadBytes)}</span>
+            )}
+            {!vramEstimate.usedHeaderGeometry && (
+              <span className="italic">(rescan for exact KV geometry)</span>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 };
@@ -330,6 +877,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   isScanningGguf = false,
   ggufScanNotice = null,
   availableMmprojFiles = [],
+  gpuVram: gpuVramProp,
   modelDisplayAliases,
   modelIconOverrides,
   pinnedModels = [],
@@ -418,6 +966,44 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   });
 
   const effectiveTab: 'gguf' | 'servers' = showNativeGgufSection ? activeSectionTab : 'servers';
+  const [polledVram, setPolledVram] = useState<{
+    totalBytes: number;
+    freeBytes: number;
+    gpuName?: string;
+  } | null>(null);
+  useEffect(() => {
+    if (gpuVramProp !== undefined || effectiveTab !== 'gguf' || typeof fetch !== 'function') {
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const resp = await fetch('/api/system/metrics', { method: 'GET' });
+        if (!resp.ok) return;
+        const json = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          metrics?: { vram?: { usedBytes: number; totalBytes: number; gpuName?: string } | null };
+        } | null;
+        const v = json?.metrics?.vram;
+        if (!cancelled && v && v.totalBytes > 0) {
+          setPolledVram({
+            totalBytes: v.totalBytes,
+            freeBytes: Math.max(0, v.totalBytes - v.usedBytes),
+            gpuName: v.gpuName,
+          });
+        }
+      } catch {
+        // Metrics optional
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 8000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [effectiveTab, gpuVramProp]);
+  const activeGpuVram = gpuVramProp !== undefined ? gpuVramProp : polledVram;
 
   const pinnedSet = useMemo(() => new Set(sanitizePinnedModels(pinnedModels)), [pinnedModels]);
   const visionCount = useMemo(
@@ -1019,10 +1605,12 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                         const isLoadedInWorker = loadedModelId === model.id;
                         const isSelectedActive = activeModelId === model.id;
                         const isExpanded = Boolean(expandedGgufIds[model.id]);
-                        const effectiveLimit = Math.min(
-                          model.contextOverride ?? model.contextLimit,
+                        const effectiveCfg = resolveEffectiveGgufLoadSettings(
+                          model,
+                          localGgufSettings,
                           globalContextOverride,
                         );
+                        const effectiveLimit = effectiveCfg.contextLength;
 
                         const metadataParts: string[] = [];
                         if (model.quantization && model.quantization !== 'Unknown') {
@@ -1031,6 +1619,11 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                         metadataParts.push(`${formatNumber(effectiveLimit)} ctx`);
                         if (model.fileSizeBytes > 0) {
                           metadataParts.push(formatBytes(model.fileSizeBytes));
+                        }
+                        if (effectiveCfg.cacheTypeK !== 'f16' || effectiveCfg.cacheTypeV !== 'f16') {
+                          metadataParts.push(`${effectiveCfg.cacheTypeK}/${effectiveCfg.cacheTypeV} KV`);
+                        } else if (effectiveCfg.hasOverride) {
+                          metadataParts.push('Custom load');
                         }
 
                         return (
@@ -1195,6 +1788,13 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                                 autoOrigin={autoOrigin}
                                 hasCustomIcon={hasCustomIcon}
                                 availableMmprojFiles={availableMmprojFiles}
+                                globalContextOverride={globalContextOverride}
+                                localGgufSettings={localGgufSettings}
+                                onUpdateLocalGgufSettings={onUpdateLocalGgufSettings}
+                                ggufRuntimeStatus={ggufRuntimeStatus}
+                                isLoadedInWorker={isLoadedInWorker}
+                                gpuVram={activeGpuVram}
+                                onReloadModel={() => onLoadModel(model.id, { forceReload: true })}
                                 onUpdateIdentity={(patch) => handleIdentityUpdate(model, patch)}
                                 onUpdateModel={onUpdateModel}
                               />

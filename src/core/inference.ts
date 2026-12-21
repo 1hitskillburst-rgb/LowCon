@@ -47,6 +47,10 @@ import type {
   BackendType,
   ChatTemplateType,
   EffortLevel,
+  GgufFlashAttentionMode,
+  GgufKvCacheType,
+  GgufKvGeometry,
+  GpuLayersSetting,
   ModelProfile,
   StructuredChatMessage,
   ToolCallRecord,
@@ -61,12 +65,14 @@ export interface DiscoveredGgufModel {
   relativePath: string;
   modelPath: string;
   mmprojPath?: string;
+  mmprojSizeBytes?: number;
   visionSupported: boolean;
   architecture: string;
   quantization: string;
   contextLength: number;
   fileSizeBytes: number;
   tensorCount?: number;
+  kvGeometry?: GgufKvGeometry;
   chatTemplate?: string;
   inferredTemplateType: ChatTemplateType;
   shardCount: number;
@@ -95,6 +101,14 @@ export interface LocalGgufRuntimeStatus {
   modelId: string;
   ctxSize: number;
   gpuLayers: number | string;
+  flashAttention?: GgufFlashAttentionMode;
+  cacheTypeK?: GgufKvCacheType;
+  cacheTypeV?: GgufKvCacheType;
+  threads?: number;
+  batchSize?: number;
+  ubatchSize?: number;
+  draftModelPath?: string;
+  extraArgs?: string;
   backendVariant: string;
   lastError?: string;
   logs: string[];
@@ -116,7 +130,15 @@ export interface GenerationParams {
   backendType?: BackendType;
   localFilePath?: string;
   mmprojPath?: string;
-  gpuLayers?: number;
+  gpuLayers?: GpuLayersSetting;
+  flashAttention?: GgufFlashAttentionMode;
+  cacheTypeK?: GgufKvCacheType;
+  cacheTypeV?: GgufKvCacheType;
+  threads?: number;
+  batchSize?: number;
+  ubatchSize?: number;
+  draftModelPath?: string;
+  extraArgs?: string;
   llamaServerPath?: string;
   reasoningEffort?: EffortLevel;
   tools?: ToolDefinition[];
@@ -2341,7 +2363,15 @@ export async function loadLocalGgufModel(params: {
   mmprojPath?: string;
   modelId?: string;
   contextLength?: number;
-  gpuLayers?: number;
+  gpuLayers?: GpuLayersSetting;
+  flashAttention?: GgufFlashAttentionMode;
+  cacheTypeK?: GgufKvCacheType;
+  cacheTypeV?: GgufKvCacheType;
+  threads?: number;
+  batchSize?: number;
+  ubatchSize?: number;
+  draftModelPath?: string;
+  extraArgs?: string;
   llamaServerPath?: string;
   forceReload?: boolean;
   signal?: AbortSignal;
@@ -2352,6 +2382,15 @@ export async function loadLocalGgufModel(params: {
       port: number;
       pid: number | null;
       ctxSize: number;
+      gpuLayers?: number | string;
+      flashAttention?: GgufFlashAttentionMode;
+      cacheTypeK?: GgufKvCacheType;
+      cacheTypeV?: GgufKvCacheType;
+      threads?: number;
+      batchSize?: number;
+      ubatchSize?: number;
+      draftModelPath?: string;
+      extraArgs?: string;
       modelId: string;
       backendVariant: string;
       reloaded?: boolean;
@@ -2372,6 +2411,15 @@ export async function loadLocalGgufModel(params: {
       port?: number;
       pid?: number | null;
       ctxSize?: number;
+      gpuLayers?: number | string;
+      flashAttention?: GgufFlashAttentionMode;
+      cacheTypeK?: GgufKvCacheType;
+      cacheTypeV?: GgufKvCacheType;
+      threads?: number;
+      batchSize?: number;
+      ubatchSize?: number;
+      draftModelPath?: string;
+      extraArgs?: string;
       modelId?: string;
       backendVariant?: string;
       reloaded?: boolean;
@@ -2386,6 +2434,15 @@ export async function loadLocalGgufModel(params: {
       port: data.port ?? 0,
       pid: data.pid ?? null,
       ctxSize: data.ctxSize ?? params.contextLength ?? 8192,
+      gpuLayers: data.gpuLayers,
+      flashAttention: data.flashAttention,
+      cacheTypeK: data.cacheTypeK,
+      cacheTypeV: data.cacheTypeV,
+      threads: data.threads,
+      batchSize: data.batchSize,
+      ubatchSize: data.ubatchSize,
+      draftModelPath: data.draftModelPath,
+      extraArgs: data.extraArgs,
       modelId: data.modelId ?? params.modelId ?? params.modelPath,
       backendVariant: data.backendVariant ?? 'Native',
       reloaded: data.reloaded,
@@ -2969,7 +3026,15 @@ export class InferenceController {
         model: modelName,
         ...(localFilePath ? { localFilePath } : {}),
         ...(mmprojPath ? { mmprojPath } : {}),
-        ...(typeof params.gpuLayers === 'number' ? { gpuLayers: params.gpuLayers } : {}),
+        ...(params.gpuLayers !== undefined ? { gpuLayers: params.gpuLayers } : {}),
+        ...(params.flashAttention ? { flashAttention: params.flashAttention } : {}),
+        ...(params.cacheTypeK ? { cacheTypeK: params.cacheTypeK } : {}),
+        ...(params.cacheTypeV ? { cacheTypeV: params.cacheTypeV } : {}),
+        ...(typeof params.threads === 'number' ? { threads: params.threads } : {}),
+        ...(typeof params.batchSize === 'number' ? { batchSize: params.batchSize } : {}),
+        ...(typeof params.ubatchSize === 'number' ? { ubatchSize: params.ubatchSize } : {}),
+        ...(params.draftModelPath ? { draftModelPath: params.draftModelPath } : {}),
+        ...(params.extraArgs ? { extraArgs: params.extraArgs } : {}),
         ...(params.llamaServerPath ? { llamaServerPath: params.llamaServerPath } : {}),
         messages: toUpstreamOpenAiMessages(params.structuredMessages),
         temperature: params.temperature,

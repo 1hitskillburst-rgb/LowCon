@@ -12,6 +12,130 @@ const STOP_GRACE_TIMEOUT_MS = 2000;
 const MAX_LOG_LINES = 80;
 
 const SHARD_NAME_RE = /^(.+)-(\d{5})-of-(\d{5})\.gguf$/i;
+const VALID_FLASH_ATTN = new Set(['auto', 'on', 'off']);
+const VALID_KV_CACHE_TYPES = new Set(['f16', 'q8_0', 'q4_0']);
+const MAX_EXTRA_ARGS_LEN = 512;
+const MAX_EXTRA_ARGS_TOKENS = 32;
+
+const ALLOWED_EXTRA_BOOL_FLAGS = new Set([
+  '--mlock',
+  '--no-mmap',
+  '--mmap',
+  '--no-kv-offload',
+  '-nkvo',
+  '--kv-offload',
+  '--no-warmup',
+  '--no-context-shift',
+  '--context-shift',
+  '--cont-batching',
+  '--no-cont-batching',
+  '--perf',
+  '--no-perf',
+  '--kv-unified',
+  '--no-kv-unified',
+  '-kvu',
+  '--swa-full',
+  '--no-swa-full',
+  '--no-host',
+  '--direct-io',
+  '--no-direct-io',
+  '--cpu-strict',
+  '--verbose',
+  '-v',
+  '--log-disable',
+  '--no-op-offload',
+  '--op-offload',
+  '--no-spec-draft-backend-sampling',
+  '--spec-draft-backend-sampling',
+  '--spec-default',
+  '--no-escape',
+  '--escape',
+  '--no-repack',
+  '--repack',
+  '--special',
+  '-sp',
+  '--cpu-moe',
+  '-cmoe',
+  '--check-tensors',
+]);
+
+const ALLOWED_EXTRA_VALUE_FLAGS = new Set([
+  '-tb',
+  '--threads-batch',
+  '-cram',
+  '--cache-ram',
+  '--rope-scaling',
+  '--rope-scale',
+  '--rope-freq-base',
+  '--rope-freq-scale',
+  '--yarn-orig-ctx',
+  '--yarn-ext-factor',
+  '--yarn-attn-factor',
+  '--yarn-beta-slow',
+  '--yarn-beta-fast',
+  '--grp-attn-n',
+  '--grp-attn-w',
+  '--n-keep',
+  '--keep',
+  '--split-mode',
+  '-sm',
+  '--main-gpu',
+  '-mg',
+  '--tensor-split',
+  '-ts',
+  '--n-cpu-moe',
+  '-ncmoe',
+  '--defrag-thold',
+  '-dt',
+  '--cache-reuse',
+  '--seed',
+  '-s',
+  '--numa',
+  '--prio',
+  '--poll',
+  '--cpu-mask',
+  '-C',
+  '--cpu-range',
+  '-Cr',
+  '--spec-type',
+  '--spec-draft-n-max',
+  '--spec-draft-n-min',
+  '--spec-draft-ngl',
+  '-ngld',
+  '--n-gpu-layers-draft',
+  '--gpu-layers-draft',
+  '--spec-draft-type-k',
+  '-ctkd',
+  '--cache-type-k-draft',
+  '--spec-draft-type-v',
+  '-ctvd',
+  '--cache-type-v-draft',
+  '--spec-draft-p-min',
+  '--draft-p-min',
+  '--spec-draft-threads',
+  '-td',
+  '--threads-draft',
+  '--spec-draft-threads-batch',
+  '-tbd',
+  '--threads-batch-draft',
+  '--spec-draft-n-ubatch',
+  '--spec-ngram-mod-n-min',
+  '--spec-ngram-mod-n-max',
+  '--spec-ngram-mod-n-match',
+  '--spec-ngram-simple-size-n',
+  '--spec-ngram-simple-size-m',
+  '--spec-ngram-simple-min-hits',
+  '--override-kv',
+  '--override-tensor',
+  '-ot',
+  '--reasoning-format',
+  '--reasoning-budget',
+  '--reasoning',
+  '--chat-template-kwargs',
+]);
+
+const FORBIDDEN_NETWORK_FLAGS_RE =
+  /^(?:--host|-H|--port|-p|--path|--public|--api-key|--api-key-file|--ssl-key-file|--ssl-cert-file|--webui|--webui-config|--webui-config-file|--webui-mcp-proxy|--cors|--cors-allow-origin|--proxy|--hf-repo|-hf|--hf-file|-hff|--hf-token|-hft|--model-url|-mu|--log-file|--slot-save-path|--alias|-a)$/i;
 
 const runnerState = {
   child: null,
@@ -24,6 +148,15 @@ const runnerState = {
   modelId: '',
   ctxSize: 0,
   gpuLayers: 'auto',
+  flashAttention: 'auto',
+  cacheTypeK: 'f16',
+  cacheTypeV: 'f16',
+  threads: null,
+  batchSize: null,
+  ubatchSize: null,
+  draftModelPath: '',
+  extraArgs: '',
+  extraArgsTokens: [],
   backendVariant: '',
   binaryPath: '',
   lastError: '',
@@ -416,6 +549,16 @@ async function stopRunnerInternal() {
   runnerState.mmprojPath = '';
   runnerState.modelId = '';
   runnerState.ctxSize = 0;
+  runnerState.gpuLayers = 'auto';
+  runnerState.flashAttention = 'auto';
+  runnerState.cacheTypeK = 'f16';
+  runnerState.cacheTypeV = 'f16';
+  runnerState.threads = null;
+  runnerState.batchSize = null;
+  runnerState.ubatchSize = null;
+  runnerState.draftModelPath = '';
+  runnerState.extraArgs = '';
+  runnerState.extraArgsTokens = [];
 
   if (!child && !pid) {
     return { ok: true, stopped: false, pid: null };
@@ -476,13 +619,194 @@ async function checkEndpointHealth(port, timeoutMs = 1200) {
   }
 }
 
+function parseAndValidateExtraArgs(rawExtraArgs) {
+  if (rawExtraArgs === undefined || rawExtraArgs === null || rawExtraArgs === '') {
+    return { ok: true, tokens: [], canonical: '' };
+  }
+  if (Array.isArray(rawExtraArgs)) {
+    const joined = rawExtraArgs.map((t) => String(t)).join(' ');
+    return parseAndValidateExtraArgs(joined);
+  }
+  if (typeof rawExtraArgs !== 'string') {
+    return { ok: false, error: 'extraArgs must be a string.' };
+  }
+  const input = rawExtraArgs.trim();
+  if (!input) {
+    return { ok: true, tokens: [], canonical: '' };
+  }
+  if (input.length > MAX_EXTRA_ARGS_LEN) {
+    return { ok: false, error: `extraArgs exceeds ${MAX_EXTRA_ARGS_LEN} characters.` };
+  }
+  if (/[\0\r\n;|&<>`]|[$][(]/.test(input)) {
+    return {
+      ok: false,
+      error: 'extraArgs contains forbidden shell metacharacters (;, |, &, <, >, `, $(), newlines).',
+    };
+  }
+
+  const rawTokens = [];
+  let i = 0;
+  while (i < input.length) {
+    while (i < input.length && /\s/.test(input[i])) i += 1;
+    if (i >= input.length) break;
+    let tok = '';
+    let quote = null;
+    while (i < input.length) {
+      const ch = input[i];
+      if (quote) {
+        if (ch === quote) {
+          quote = null;
+          i += 1;
+        } else {
+          tok += ch;
+          i += 1;
+        }
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        i += 1;
+      } else if (/\s/.test(ch)) {
+        break;
+      } else {
+        tok += ch;
+        i += 1;
+      }
+    }
+    if (quote) {
+      return { ok: false, error: 'Unclosed quote in extraArgs.' };
+    }
+    if (tok) rawTokens.push(tok);
+    if (rawTokens.length > MAX_EXTRA_ARGS_TOKENS) {
+      return { ok: false, error: `Too many extraArgs tokens (max ${MAX_EXTRA_ARGS_TOKENS}).` };
+    }
+  }
+
+  const normalized = [];
+  for (let idx = 0; idx < rawTokens.length; idx += 1) {
+    const rawTok = rawTokens[idx];
+    if (!rawTok.startsWith('-')) {
+      return { ok: false, error: `Unexpected positional argument '${rawTok}' in extraArgs.` };
+    }
+    const eqIdx = rawTok.indexOf('=');
+    const flag = eqIdx > 0 ? rawTok.slice(0, eqIdx) : rawTok;
+    const inlineVal = eqIdx > 0 ? rawTok.slice(eqIdx + 1) : undefined;
+
+    if (FORBIDDEN_NETWORK_FLAGS_RE.test(flag)) {
+      return {
+        ok: false,
+        error: `Flag '${flag}' is blocked to preserve loopback-only llama-server safety.`,
+      };
+    }
+    if (ALLOWED_EXTRA_BOOL_FLAGS.has(flag)) {
+      if (inlineVal !== undefined) {
+        return { ok: false, error: `Flag '${flag}' does not take a value.` };
+      }
+      normalized.push(flag);
+      continue;
+    }
+    if (ALLOWED_EXTRA_VALUE_FLAGS.has(flag)) {
+      const val = inlineVal !== undefined ? inlineVal : rawTokens[idx + 1];
+      if (inlineVal === undefined) idx += 1;
+      if (val === undefined || val === '' || (val.startsWith('--') && !/^-\d/.test(val))) {
+        return { ok: false, error: `Flag '${flag}' requires a value.` };
+      }
+      normalized.push(flag, val);
+      continue;
+    }
+    return { ok: false, error: `Flag '${flag}' is not in the safe llama-server allowlist.` };
+  }
+
+  return { ok: true, tokens: normalized, canonical: normalized.join(' ') };
+}
+
+function validateDraftModelPath(rawPath) {
+  if (rawPath === undefined || rawPath === null || String(rawPath).trim() === '') {
+    return { ok: true, resolved: '' };
+  }
+  const str = String(rawPath);
+  if (str.includes('\0')) {
+    return { ok: false, error: 'Draft model path contains an invalid null byte.' };
+  }
+  const norm = normalizePathSafe(str);
+  if (!norm) {
+    return { ok: true, resolved: '' };
+  }
+  if (!/\.gguf$/i.test(norm)) {
+    return { ok: false, error: `Draft model must be a .gguf file: ${norm}` };
+  }
+  try {
+    if (!fs.existsSync(norm) || !fs.statSync(norm).isFile()) {
+      return { ok: false, error: `Draft model file not found: ${norm}` };
+    }
+  } catch {
+    return { ok: false, error: `Draft model file cannot be accessed: ${norm}` };
+  }
+  return { ok: true, resolved: norm };
+}
+
+function clampOptionalInt(val, min, max) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+  return Math.max(min, Math.min(max, Math.floor(val)));
+}
+
+function normalizeFlashAttention(raw, cacheTypeV) {
+  const base = typeof raw === 'string' && VALID_FLASH_ATTN.has(raw.trim().toLowerCase())
+    ? raw.trim().toLowerCase()
+    : 'auto';
+  // llama-server requires Flash Attention ON when V KV cache is quantized (q8_0 / q4_0)
+  if (cacheTypeV && cacheTypeV !== 'f16') {
+    return 'on';
+  }
+  return base;
+}
+
+function normalizeKvCacheType(raw) {
+  if (typeof raw !== 'string') return 'f16';
+  const lower = raw.trim().toLowerCase();
+  return VALID_KV_CACHE_TYPES.has(lower) ? lower : 'f16';
+}
+
+function normalizeLoadOptions(raw = {}) {
+  const cacheTypeK = normalizeKvCacheType(raw.cacheTypeK);
+  const cacheTypeV = normalizeKvCacheType(raw.cacheTypeV);
+  const flashAttention = normalizeFlashAttention(raw.flashAttention, cacheTypeV);
+  const threads = clampOptionalInt(raw.threads, 1, 256);
+  const batchSize = clampOptionalInt(raw.batchSize, 32, 16384);
+  const ubatchSize = clampOptionalInt(raw.ubatchSize, 32, 8192);
+  const requestedGpuLayers =
+    raw.gpuLayers === 'auto'
+      ? 'auto'
+      : typeof raw.gpuLayers === 'number' && Number.isFinite(raw.gpuLayers)
+        ? Math.max(0, Math.min(999, Math.floor(raw.gpuLayers)))
+        : undefined;
+  return {
+    cacheTypeK,
+    cacheTypeV,
+    flashAttention,
+    threads,
+    batchSize,
+    ubatchSize,
+    requestedGpuLayers,
+  };
+}
+
 function buildLlamaServerArgs({
   port,
   modelPath,
   mmprojPath,
   ctxSize,
   gpuLayers,
+  flashAttention = 'auto',
+  cacheTypeK = 'f16',
+  cacheTypeV = 'f16',
+  threads = null,
+  batchSize = null,
+  ubatchSize = null,
+  draftModelPath = '',
+  extraArgs = '',
 }) {
+  const normK = normalizeKvCacheType(cacheTypeK);
+  const normV = normalizeKvCacheType(cacheTypeV);
+  const effFlash = normalizeFlashAttention(flashAttention, normV);
   const args = [
     '--host',
     '127.0.0.1',
@@ -495,16 +819,65 @@ function buildLlamaServerArgs({
     '--n-gpu-layers',
     String(gpuLayers),
     '--flash-attn',
-    'auto',
+    effFlash,
     '--jinja',
     '--no-webui',
     '--parallel',
     '1',
   ];
+  if (normK !== 'f16') {
+    args.push('-ctk', normK);
+  }
+  if (normV !== 'f16') {
+    args.push('-ctv', normV);
+  }
+  const safeThreads = clampOptionalInt(threads, 1, 256);
+  if (safeThreads !== null) {
+    args.push('-t', String(safeThreads));
+  }
+  const safeBatch = clampOptionalInt(batchSize, 32, 16384);
+  if (safeBatch !== null) {
+    args.push('-b', String(safeBatch));
+  }
+  const safeUbatch = clampOptionalInt(ubatchSize, 32, 8192);
+  if (safeUbatch !== null) {
+    args.push('-ub', String(safeUbatch));
+  }
   if (mmprojPath) {
     args.push('-mm', mmprojPath);
   }
+  if (draftModelPath && String(draftModelPath).trim()) {
+    args.push('-md', String(draftModelPath).trim());
+  }
+  const extraCheck = parseAndValidateExtraArgs(extraArgs);
+  if (!extraCheck.ok) {
+    throw new Error(extraCheck.error);
+  }
+  if (extraCheck.tokens.length > 0) {
+    args.push(...extraCheck.tokens);
+  }
   return args;
+}
+
+function shouldReloadRunner(state, next) {
+  if (!state || state.status !== 'ready' || !state.child || !state.port) {
+    return true;
+  }
+  if (state.modelPath !== next.modelPath) return true;
+  if ((state.mmprojPath || '') !== (next.mmprojPath || '')) return true;
+  if (state.ctxSize < next.requestedCtx) return true;
+  if (next.requestedGpuLayers !== undefined && state.gpuLayers !== next.requestedGpuLayers) {
+    return true;
+  }
+  if ((state.flashAttention || 'auto') !== (next.flashAttention || 'auto')) return true;
+  if ((state.cacheTypeK || 'f16') !== (next.cacheTypeK || 'f16')) return true;
+  if ((state.cacheTypeV || 'f16') !== (next.cacheTypeV || 'f16')) return true;
+  if ((state.threads ?? null) !== (next.threads ?? null)) return true;
+  if ((state.batchSize ?? null) !== (next.batchSize ?? null)) return true;
+  if ((state.ubatchSize ?? null) !== (next.ubatchSize ?? null)) return true;
+  if ((state.draftModelPath || '') !== (next.draftModelPath || '')) return true;
+  if ((state.extraArgs || '') !== (next.extraArgs || '')) return true;
+  return false;
 }
 
 function isOomLogText(text) {
@@ -520,11 +893,34 @@ async function spawnAndWaitReady({
   modelId,
   ctxSize,
   gpuLayers,
+  flashAttention = 'auto',
+  cacheTypeK = 'f16',
+  cacheTypeV = 'f16',
+  threads = null,
+  batchSize = null,
+  ubatchSize = null,
+  draftModelPath = '',
+  extraArgs = '',
+  extraArgsTokens = [],
   startupTimeoutMs,
   signal,
 }) {
   const port = await getFreeLoopbackPort();
-  const args = buildLlamaServerArgs({ port, modelPath, mmprojPath, ctxSize, gpuLayers });
+  const args = buildLlamaServerArgs({
+    port,
+    modelPath,
+    mmprojPath,
+    ctxSize,
+    gpuLayers,
+    flashAttention,
+    cacheTypeK,
+    cacheTypeV,
+    threads,
+    batchSize,
+    ubatchSize,
+    draftModelPath,
+    extraArgs,
+  });
   const childEnv = buildRunnerChildEnv(runtime.binaryPath, runtime.envPathDirs);
 
   runnerState.logs = [];
@@ -537,6 +933,15 @@ async function spawnAndWaitReady({
   runnerState.modelId = modelId || path.basename(modelPath);
   runnerState.ctxSize = ctxSize;
   runnerState.gpuLayers = gpuLayers;
+  runnerState.flashAttention = flashAttention;
+  runnerState.cacheTypeK = cacheTypeK;
+  runnerState.cacheTypeV = cacheTypeV;
+  runnerState.threads = threads;
+  runnerState.batchSize = batchSize;
+  runnerState.ubatchSize = ubatchSize;
+  runnerState.draftModelPath = draftModelPath || '';
+  runnerState.extraArgs = extraArgs || '';
+  runnerState.extraArgsTokens = Array.isArray(extraArgsTokens) ? extraArgsTokens : [];
   runnerState.backendVariant = runtime.backendVariant;
   runnerState.binaryPath = runtime.binaryPath;
 
@@ -617,6 +1022,14 @@ async function spawnAndWaitReady({
         pid: child.pid || null,
         ctxSize,
         gpuLayers,
+        flashAttention,
+        cacheTypeK,
+        cacheTypeV,
+        threads: threads ?? undefined,
+        batchSize: batchSize ?? undefined,
+        ubatchSize: ubatchSize ?? undefined,
+        draftModelPath: draftModelPath || undefined,
+        extraArgs: extraArgs || undefined,
         modelId: runnerState.modelId,
         modelPath,
         mmprojPath: mmprojPath || undefined,
@@ -700,6 +1113,14 @@ async function ensureModelLoadedInternal({
   targetContextLength = 8192,
   minRequiredContextLength = 1024,
   gpuLayers,
+  flashAttention,
+  cacheTypeK,
+  cacheTypeV,
+  threads,
+  batchSize,
+  ubatchSize,
+  draftModelPath,
+  extraArgs,
   llamaServerPath,
   forceReload = false,
   startupTimeoutMs = DEFAULT_STARTUP_TIMEOUT_MS,
@@ -719,6 +1140,15 @@ async function ensureModelLoadedInternal({
   const resolvedMmproj =
     normMmproj && fs.existsSync(normMmproj) && fs.statSync(normMmproj).isFile() ? normMmproj : '';
 
+  const draftCheck = validateDraftModelPath(draftModelPath);
+  if (!draftCheck.ok) {
+    return { ok: false, error: draftCheck.error };
+  }
+  const extraCheck = parseAndValidateExtraArgs(extraArgs);
+  if (!extraCheck.ok) {
+    return { ok: false, error: extraCheck.error };
+  }
+
   const runtime = findLlamaServerBinary(llamaServerPath);
   if (!runtime) {
     return {
@@ -732,22 +1162,34 @@ async function ensureModelLoadedInternal({
     typeof targetContextLength === 'number' && Number.isFinite(targetContextLength) && targetContextLength >= 256
       ? Math.min(131072, Math.floor(targetContextLength))
       : 8192;
-  const requestedGpuLayers =
-    typeof gpuLayers === 'number' && Number.isFinite(gpuLayers)
-      ? Math.max(0, Math.min(999, Math.floor(gpuLayers)))
-      : undefined;
+  const opts = normalizeLoadOptions({
+    gpuLayers,
+    flashAttention,
+    cacheTypeK,
+    cacheTypeV,
+    threads,
+    batchSize,
+    ubatchSize,
+  });
 
-  // Reuse active runner if same model, mmproj, compatible GPU layer setting, and sufficient ctx
-  if (
-    !forceReload &&
-    runnerState.status === 'ready' &&
-    runnerState.child &&
-    runnerState.port &&
-    runnerState.modelPath === normModel &&
-    runnerState.mmprojPath === resolvedMmproj &&
-    runnerState.ctxSize >= requestedCtx &&
-    (requestedGpuLayers === undefined || runnerState.gpuLayers === requestedGpuLayers)
-  ) {
+  const nextCheck = {
+    modelPath: normModel,
+    mmprojPath: resolvedMmproj,
+    requestedCtx,
+    requestedGpuLayers: opts.requestedGpuLayers,
+    flashAttention: opts.flashAttention,
+    cacheTypeK: opts.cacheTypeK,
+    cacheTypeV: opts.cacheTypeV,
+    threads: opts.threads,
+    batchSize: opts.batchSize,
+    ubatchSize: opts.ubatchSize,
+    draftModelPath: draftCheck.resolved,
+    extraArgs: extraCheck.canonical,
+  };
+
+  // Reuse active runner only if model, mmproj, GPU layers, KV cache, flash-attn, threads/batch,
+  // draft model, extraArgs all match and ctxSize is sufficient
+  if (!forceReload && !shouldReloadRunner(runnerState, nextCheck)) {
     const stillHealthy = await checkEndpointHealth(runnerState.port, 1000);
     if (stillHealthy) {
       return {
@@ -758,6 +1200,14 @@ async function ensureModelLoadedInternal({
         pid: runnerState.pid,
         ctxSize: runnerState.ctxSize,
         gpuLayers: runnerState.gpuLayers,
+        flashAttention: runnerState.flashAttention,
+        cacheTypeK: runnerState.cacheTypeK,
+        cacheTypeV: runnerState.cacheTypeV,
+        threads: runnerState.threads ?? undefined,
+        batchSize: runnerState.batchSize ?? undefined,
+        ubatchSize: runnerState.ubatchSize ?? undefined,
+        draftModelPath: runnerState.draftModelPath || undefined,
+        extraArgs: runnerState.extraArgs || undefined,
         modelId: runnerState.modelId,
         modelPath: runnerState.modelPath,
         mmprojPath: runnerState.mmprojPath || undefined,
@@ -774,7 +1224,7 @@ async function ensureModelLoadedInternal({
     modelPath: normModel,
     targetContextLength: requestedCtx,
     minRequiredContextLength,
-    gpuLayers: requestedGpuLayers,
+    gpuLayers: opts.requestedGpuLayers,
   });
 
   let attempt = await spawnAndWaitReady({
@@ -784,6 +1234,15 @@ async function ensureModelLoadedInternal({
     modelId: modelId || path.basename(normModel),
     ctxSize: launchPlan.ctxSize,
     gpuLayers: launchPlan.gpuLayers,
+    flashAttention: opts.flashAttention,
+    cacheTypeK: opts.cacheTypeK,
+    cacheTypeV: opts.cacheTypeV,
+    threads: opts.threads,
+    batchSize: opts.batchSize,
+    ubatchSize: opts.ubatchSize,
+    draftModelPath: draftCheck.resolved,
+    extraArgs: extraCheck.canonical,
+    extraArgsTokens: extraCheck.tokens,
     startupTimeoutMs,
     signal,
   });
@@ -803,6 +1262,15 @@ async function ensureModelLoadedInternal({
       modelId: modelId || path.basename(normModel),
       ctxSize: fallbackCtx,
       gpuLayers: fallbackGpuLayers,
+      flashAttention: opts.flashAttention,
+      cacheTypeK: opts.cacheTypeK,
+      cacheTypeV: opts.cacheTypeV,
+      threads: opts.threads,
+      batchSize: opts.batchSize,
+      ubatchSize: opts.ubatchSize,
+      draftModelPath: draftCheck.resolved,
+      extraArgs: extraCheck.canonical,
+      extraArgsTokens: extraCheck.tokens,
       startupTimeoutMs,
       signal,
     });
@@ -841,6 +1309,14 @@ function getRuntimeStatus(customPath, options = {}) {
     modelId: runnerState.modelId,
     ctxSize: runnerState.ctxSize,
     gpuLayers: runnerState.gpuLayers,
+    flashAttention: runnerState.flashAttention,
+    cacheTypeK: runnerState.cacheTypeK,
+    cacheTypeV: runnerState.cacheTypeV,
+    threads: runnerState.threads ?? undefined,
+    batchSize: runnerState.batchSize ?? undefined,
+    ubatchSize: runnerState.ubatchSize ?? undefined,
+    draftModelPath: runnerState.draftModelPath || undefined,
+    extraArgs: runnerState.extraArgs || undefined,
     backendVariant: runnerState.backendVariant,
     lastError: runnerState.lastError || undefined,
     logs: [...runnerState.logs],
@@ -857,5 +1333,9 @@ module.exports = {
   findLlamaServerBinary,
   getManagedRuntimeRootDir,
   getRuntimeStatus,
+  normalizeLoadOptions,
+  parseAndValidateExtraArgs,
+  shouldReloadRunner,
   stopRunner,
+  validateDraftModelPath,
 };

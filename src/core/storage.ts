@@ -1,5 +1,6 @@
 import { deleteIdbItem, getIdbItem, setIdbItem } from './idbStorage';
 import { isValidImageDataUrl } from './imageAttachments';
+import { sanitizeLocalGgufSettings } from './localGgufConfig';
 import {
   createDefaultProviderEndpoints,
   getLocalProviderMeta,
@@ -655,20 +656,7 @@ function sanitizeLoadedSettings(
         ? { avatarColor: normalizeAvatarColor(rawSettings?.userProfile?.avatarColor) }
         : {}),
     },
-    localGguf: {
-      modelsDir:
-        typeof rawSettings?.localGguf?.modelsDir === 'string'
-          ? rawSettings.localGguf.modelsDir.trim()
-          : '',
-      llamaServerPath:
-        typeof rawSettings?.localGguf?.llamaServerPath === 'string'
-          ? rawSettings.localGguf.llamaServerPath.trim()
-          : '',
-      ...(typeof rawSettings?.localGguf?.gpuLayers === 'number' &&
-      Number.isFinite(rawSettings.localGguf.gpuLayers)
-        ? { gpuLayers: Math.max(0, Math.min(999, Math.floor(rawSettings.localGguf.gpuLayers))) }
-        : {}),
-    },
+    localGguf: sanitizeLocalGgufSettings(rawSettings?.localGguf),
     swarm: sanitizeSwarmSettings(rawSettings?.swarm),
     voiceDictation: sanitizeVoiceDictationSettings(rawSettings?.voiceDictation),
     webSearch: sanitizeWebSearchSettings(rawSettings?.webSearch),
@@ -1256,9 +1244,22 @@ export function mergeWorkspacesForSync(
     ...newer.settings,
     pinnedModels: mergedPinned,
     connectedLmModels: mergedConnected,
-    localGguf: newer.settings.localGguf?.modelsDir
-      ? newer.settings.localGguf
-      : older.settings.localGguf ?? newer.settings.localGguf,
+    localGguf: sanitizeLocalGgufSettings({
+      ...(older.settings.localGguf ?? { modelsDir: '' }),
+      ...(newer.settings.localGguf ?? { modelsDir: '' }),
+      modelsDir:
+        newer.settings.localGguf?.modelsDir?.trim() ||
+        older.settings.localGguf?.modelsDir?.trim() ||
+        '',
+      llamaServerPath:
+        newer.settings.localGguf?.llamaServerPath?.trim() ||
+        older.settings.localGguf?.llamaServerPath?.trim() ||
+        '',
+      modelLoadOverrides: {
+        ...(older.settings.localGguf?.modelLoadOverrides ?? {}),
+        ...(newer.settings.localGguf?.modelLoadOverrides ?? {}),
+      },
+    }),
     voiceDictation: sanitizeVoiceDictationSettings({
       ...(older.settings.voiceDictation ?? {}),
       ...(newer.settings.voiceDictation ?? {}),

@@ -88,7 +88,25 @@ const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
     mmprojPath?: string;
     ctxSize: number;
     gpuLayers: number | string;
+    flashAttention?: string;
+    cacheTypeK?: string;
+    cacheTypeV?: string;
+    threads?: number | null;
+    batchSize?: number | null;
+    ubatchSize?: number | null;
+    draftModelPath?: string;
+    extraArgs?: string;
   }) => string[];
+  parseAndValidateExtraArgs: (raw?: string | string[] | null) =>
+    | { ok: true; tokens: string[]; canonical: string }
+    | { ok: false; error: string };
+  validateDraftModelPath: (raw?: string | null) =>
+    | { ok: true; resolved: string }
+    | { ok: false; error: string };
+  shouldReloadRunner: (
+    state: Record<string, unknown>,
+    next: Record<string, unknown>,
+  ) => boolean;
   collectVendorDllDirs: (binaryPath: string) => string[];
   detectLlamaServerRuntimes: (
     customPath?: string,
@@ -901,4 +919,336 @@ test('lmStudioContext exports queryNvidiaFreeVramBytes for localGgufRunner VRAM 
     result === null ||
       (typeof result.freeBytes === 'number' && typeof result.totalBytes === 'number'),
   );
+});
+
+test('localGgufRunner buildLlamaServerArgs emits KV cache, FA auto-upgrade, threads/batch/ubatch, draft model, and allowlisted extraArgs', () => {
+  const args = localGgufRunner.buildLlamaServerArgs({
+    port: 41741,
+    modelPath: 'C:\\models\\qwen.gguf',
+    mmprojPath: 'C:\\models\\mmproj.gguf',
+    ctxSize: 16384,
+    gpuLayers: 40,
+    flashAttention: 'off', // Must auto-upgrade to 'on' when cacheTypeV is quantized
+    cacheTypeK: 'q8_0',
+    cacheTypeV: 'q4_0',
+    threads: 8,
+    batchSize: 1024,
+    ubatchSize: 256,
+    draftModelPath: 'C:\\models\\draft.gguf',
+    extraArgs: '--mlock --no-context-shift --rope-scale=1.5',
+  });
+
+  const valueOf = (flag: string) => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 ? args[idx + 1] : undefined;
+  };
+  assert.equal(valueOf('--host'), '127.0.0.1');
+  assert.equal(valueOf('--flash-attn'), 'on');
+  assert.equal(valueOf('-ctk'), 'q8_0');
+  assert.equal(valueOf('-ctv'), 'q4_0');
+  assert.equal(valueOf('-t'), '8');
+  assert.equal(valueOf('-b'), '1024');
+  assert.equal(valueOf('-ub'), '256');
+  assert.equal(valueOf('-mm'), 'C:\\models\\mmproj.gguf');
+  assert.equal(valueOf('-md'), 'C:\\models\\draft.gguf');
+  assert.ok(args.includes('--mlock'));
+  assert.ok(args.includes('--no-context-shift'));
+  assert.equal(valueOf('--rope-scale'), '1.5');
+
+  // Default f16 omits -ctk/-ctv and respects explicit flashAttention: 'off'
+  const defArgs = localGgufRunner.buildLlamaServerArgs({
+    port: 41742,
+    modelPath: 'C:\\models\\qwen.gguf',
+    ctxSize: 8192,
+    gpuLayers: 'auto',
+    flashAttention: 'off',
+    cacheTypeK: 'f16',
+    cacheTypeV: 'f16',
+  });
+  assert.equal(defArgs[defArgs.indexOf('--flash-attn') + 1], 'off');
+  assert.equal(defArgs.includes('-ctk'), false);
+  assert.equal(defArgs.includes('-ctv'), false);
+});
+
+test('localGgufRunner extraArgs blocks host/port/network/shell/managed flags and allows safe tuning flags', () => {
+  for (const bad of [
+    '--host 0.0.0.0',
+    '-H 0.0.0.0',
+    '--port 8080',
+    '-p 8080',
+    '--api-key secret',
+    '--webui',
+    '--cors *',
+    '--ssl-cert-file cert.pem',
+    '--mlock; whoami',
+    '--mlock | cat',
+    '--no-mmap $(id)',
+    '--unknown-weird-flag',
+    '--ctx-size 4096',
+    'positional-arg',
+    '"--mlock',
+  ]) {
+    const res = localGgufRunner.parseAndValidateExtraArgs(bad);
+    assert.equal(res.ok, false, `Expected '${bad}' to be rejected`);
+  }
+
+  const good = localGgufRunner.parseAndValidateExtraArgs('--mlock --cache-ram 2048 --spec-draft-n-max=4');
+  assert.equal(good.ok, true);
+  if (good.ok) {
+    assert.deepEqual(good.tokens, ['--mlock', '--cache-ram', '2048', '--spec-draft-n-max', '4']);
+  }
+
+  assert.throws(() =>
+    localGgufRunner.buildLlamaServerArgs({
+      port: 41743,
+      modelPath: 'C:\\models\\qwen.gguf',
+      ctxSize: 8192,
+      gpuLayers: 'auto',
+      extraArgs: '--host 0.0.0.0',
+    }),
+  );
+});
+
+test('localGgufRunner validateDraftModelPath rejects missing files, directories, and non-gguf files', () => {
+  const tmpDir = makeTempDir('lowcon-draft-');
+  try {
+    const validDraft = path.join(tmpDir, 'draft.gguf');
+    const txtFile = path.join(tmpDir, 'notes.txt');
+    fs.writeFileSync(validDraft, 'stub');
+    fs.writeFileSync(txtFile, 'not a model');
+
+    assert.equal(localGgufRunner.validateDraftModelPath('').ok, true);
+    const okRes = localGgufRunner.validateDraftModelPath(validDraft);
+    assert.equal(okRes.ok, true);
+    assert.equal(localGgufRunner.validateDraftModelPath(path.join(tmpDir, 'missing.gguf')).ok, false);
+    assert.equal(localGgufRunner.validateDraftModelPath(txtFile).ok, false);
+    assert.equal(localGgufRunner.validateDraftModelPath(tmpDir).ok, false);
+    assert.equal(localGgufRunner.validateDraftModelPath(`${validDraft}\0bad`).ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('localGgufRunner shouldReloadRunner invalidates on any load-affecting option change', () => {
+  const baseState = {
+    status: 'ready',
+    child: {},
+    port: 41741,
+    modelPath: 'C:\\models\\qwen.gguf',
+    mmprojPath: '',
+    ctxSize: 16384,
+    gpuLayers: 32,
+    flashAttention: 'on',
+    cacheTypeK: 'q8_0',
+    cacheTypeV: 'q8_0',
+    threads: 8,
+    batchSize: 1024,
+    ubatchSize: 512,
+    draftModelPath: '',
+    extraArgs: '--mlock',
+  };
+  const baseNext = {
+    modelPath: 'C:\\models\\qwen.gguf',
+    mmprojPath: '',
+    requestedCtx: 8192,
+    requestedGpuLayers: 32,
+    flashAttention: 'on',
+    cacheTypeK: 'q8_0',
+    cacheTypeV: 'q8_0',
+    threads: 8,
+    batchSize: 1024,
+    ubatchSize: 512,
+    draftModelPath: '',
+    extraArgs: '--mlock',
+  };
+  // Identical (with sufficient ctx) reuses active process
+  assert.equal(localGgufRunner.shouldReloadRunner(baseState, baseNext), false);
+
+  // Every single load-affecting change forces reload
+  const diffs: Array<[string, Record<string, unknown>]> = [
+    ['ctx larger', { requestedCtx: 32768 }],
+    ['gpuLayers', { requestedGpuLayers: 20 }],
+    ['flashAttention', { flashAttention: 'auto' }],
+    ['cacheTypeK', { cacheTypeK: 'f16' }],
+    ['cacheTypeV', { cacheTypeV: 'q4_0' }],
+    ['threads', { threads: 12 }],
+    ['batchSize', { batchSize: 2048 }],
+    ['ubatchSize', { ubatchSize: 256 }],
+    ['draftModelPath', { draftModelPath: 'C:\\models\\draft.gguf' }],
+    ['extraArgs', { extraArgs: '--no-mmap' }],
+    ['mmprojPath', { mmprojPath: 'C:\\models\\mmproj.gguf' }],
+    ['modelPath', { modelPath: 'C:\\models\\other.gguf' }],
+  ];
+  for (const [label, patch] of diffs) {
+    assert.equal(
+      localGgufRunner.shouldReloadRunner(baseState, { ...baseNext, ...patch }),
+      true,
+      `Expected reload when ${label} changes`,
+    );
+  }
+});
+
+test('localGgufConfig sanitizes per-model overrides, resolves fallbacks, validates extraArgs, and estimates VRAM accurately', async () => {
+  const {
+    estimateGgufVramUsage,
+    resolveEffectiveGgufLoadSettings,
+    sanitizeLocalGgufSettings,
+    validateExtraArgsClient,
+  } = await import('../src/core/localGgufConfig.ts');
+
+  const sanitized = sanitizeLocalGgufSettings({
+    modelsDir: '  C:\\Models  ',
+    gpuLayers: 9999,
+    flashAttention: 'on',
+    cacheTypeK: 'q8_0',
+    cacheTypeV: 'q4_0',
+    threads: 0,
+    batchSize: 2048,
+    ubatchSize: 512,
+    extraArgs: '  --mlock  ',
+    modelLoadOverrides: {
+      'lowcon_gguf_owner/repo/model.gguf': {
+        flashAttention: 'off',
+        cacheTypeK: 'f16',
+        cacheTypeV: 'f16',
+        gpuLayers: 'auto',
+        contextLength: 24576,
+        threads: 6,
+        draftModelPath: '  C:\\draft.gguf  ',
+      },
+      'bad/empty.gguf': {},
+    },
+  });
+  assert.equal(sanitized.gpuLayers, 999);
+  assert.equal(sanitized.threads, 1);
+  assert.equal(sanitized.extraArgs, '--mlock');
+  assert.equal(sanitized.modelLoadOverrides?.['lowcon_gguf_owner/repo/model.gguf'], undefined);
+  const ov = sanitized.modelLoadOverrides?.['owner/repo/model.gguf'];
+  assert.ok(ov);
+  assert.equal(ov.gpuLayers, 'auto');
+  assert.equal(ov.contextLength, 24576);
+  assert.equal(ov.draftModelPath, 'C:\\draft.gguf');
+  assert.equal(sanitized.modelLoadOverrides?.['bad/empty.gguf'], undefined);
+
+  const profile = {
+    id: 'lowcon_gguf_owner/repo/model.gguf',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 32768,
+    contextOverride: 8192,
+  };
+  const resolved = resolveEffectiveGgufLoadSettings(profile, sanitized, 16384);
+  assert.equal(resolved.flashAttention, 'off');
+  assert.equal(resolved.cacheTypeK, 'f16');
+  assert.equal(resolved.gpuLayers, 'auto');
+  assert.equal(resolved.contextLength, 24576);
+  assert.equal(resolved.batchSize, 2048); // inherited from global default
+  assert.equal(resolved.hasOverride, true);
+
+  // Quantized V auto-upgrades effectiveFlashAttention to 'on'
+  const fallbackProfile = {
+    id: 'lowcon_gguf_owner/other/m.gguf',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 32768,
+  };
+  const fbResolved = resolveEffectiveGgufLoadSettings(fallbackProfile, sanitized, 16384);
+  assert.equal(fbResolved.cacheTypeK, 'q8_0');
+  assert.equal(fbResolved.cacheTypeV, 'q4_0');
+  assert.equal(fbResolved.effectiveFlashAttention, 'on');
+  assert.equal(fbResolved.hasOverride, false);
+
+  // Client extraArgs validator mirrors server loopback safety
+  assert.equal(validateExtraArgsClient('--host 0.0.0.0').ok, false);
+  assert.equal(validateExtraArgsClient('--mlock --no-warmup').ok, true);
+
+  // VRAM estimator responds to quantization, context length, mmproj, and gpuLayers
+  const geom = { blockCount: 32, headCountKv: 8, keyLength: 128, valueLength: 128 };
+  const estF16 = estimateGgufVramUsage({
+    modelFileSizeBytes: 5 * 1024 ** 3,
+    mmprojSizeBytes: 600 * 1024 ** 2,
+    hasMmproj: true,
+    ctxSize: 16384,
+    cacheTypeK: 'f16',
+    cacheTypeV: 'f16',
+    gpuLayers: 'auto',
+    kvGeometry: geom,
+    vramTotalBytes: 12 * 1024 ** 3,
+    vramFreeBytes: 10.5 * 1024 ** 3,
+  });
+  const estQ8 = estimateGgufVramUsage({
+    modelFileSizeBytes: 5 * 1024 ** 3,
+    mmprojSizeBytes: 600 * 1024 ** 2,
+    hasMmproj: true,
+    ctxSize: 16384,
+    cacheTypeK: 'q8_0',
+    cacheTypeV: 'q8_0',
+    gpuLayers: 'auto',
+    kvGeometry: geom,
+    vramTotalBytes: 12 * 1024 ** 3,
+    vramFreeBytes: 10.5 * 1024 ** 3,
+  });
+  assert.equal(estF16.usedHeaderGeometry, true);
+  assert.ok(estQ8.kvCacheBytes < estF16.kvCacheBytes * 0.6);
+  assert.ok(estQ8.totalEstimatedBytes < estF16.totalEstimatedBytes);
+  assert.equal(estF16.mmprojBytes, 600 * 1024 ** 2);
+
+  // CPU-only (gpuLayers = 0) removes weights/KV/overhead from VRAM
+  const estCpu = estimateGgufVramUsage({
+    modelFileSizeBytes: 5 * 1024 ** 3,
+    hasMmproj: false,
+    ctxSize: 16384,
+    cacheTypeK: 'f16',
+    cacheTypeV: 'f16',
+    gpuLayers: 0,
+    kvGeometry: geom,
+    vramTotalBytes: 12 * 1024 ** 3,
+  });
+  assert.equal(estCpu.weightsBytes, 0);
+  assert.equal(estCpu.kvCacheBytes, 0);
+  assert.equal(estCpu.fit, 'good');
+});
+
+test('ggufRunner extraArgs loopback safety is enforced over HTTP /api/local-gguf/load', async () => {
+  const tmpDir = makeTempDir('lowcon-gguf-sec-');
+  const distDir = path.join(tmpDir, 'dist');
+  const modelsDir = path.join(tmpDir, 'models');
+  fs.mkdirSync(distDir, { recursive: true });
+  fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><body>ok</body></html>');
+  const modelPath = path.join(modelsDir, 'Sample-4B-Q8_0.gguf');
+  writeFakeGgufFile(modelPath, { arch: 'qwen2', name: 'Sample-4B', ctx: 8192, fileType: 7 });
+
+  const expressApp = createApiApp();
+  const expressSrv = http.createServer(expressApp);
+  await new Promise<void>((resolve) => expressSrv.listen(0, '127.0.0.1', resolve));
+  const expressUrl = `http://127.0.0.1:${(expressSrv.address() as AddressInfo).port}`;
+  const desktopStarted = await desktopServer.startDesktopServer(distDir, { port: 0 });
+
+  try {
+    for (const baseUrl of [expressUrl, desktopStarted.url]) {
+      const badExtra = await fetch(`${baseUrl}/api/local-gguf/load`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modelPath, extraArgs: '--host 0.0.0.0 --port 9999' }),
+      });
+      assert.equal(badExtra.status, 400);
+      const badExtraJson = (await badExtra.json()) as { ok: boolean; error: string };
+      assert.equal(badExtraJson.ok, false);
+      assert.match(badExtraJson.error, /blocked|loopback/i);
+
+      const badDraft = await fetch(`${baseUrl}/api/local-gguf/load`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modelPath, draftModelPath: path.join(modelsDir, 'nope.gguf') }),
+      });
+      assert.equal(badDraft.status, 400);
+      const badDraftJson = (await badDraft.json()) as { ok: boolean; error: string };
+      assert.equal(badDraftJson.ok, false);
+      assert.match(badDraftJson.error, /draft model/i);
+    }
+  } finally {
+    desktopStarted.server.closeAllConnections?.();
+    await new Promise<void>((resolve) => desktopStarted.server.close(() => resolve()));
+    expressSrv.closeAllConnections?.();
+    await new Promise<void>((resolve) => expressSrv.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

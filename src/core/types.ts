@@ -356,12 +356,21 @@ export interface MemoryNote {
   updatedAt: number;
 }
 
+export interface GgufKvGeometry {
+  blockCount: number;
+  headCountKv: number;
+  keyLength: number;
+  valueLength: number;
+}
+
 export interface ModelProfile {
   id: string;
   name: string;
   filePath: string;
   localFilePath?: string;
   mmprojPath?: string;
+  mmprojSizeBytes?: number;
+  kvGeometry?: GgufKvGeometry;
   backendType: BackendType;
   architecture: string;
   quantization: string;
@@ -425,10 +434,37 @@ export interface ProjectToolsSettings {
   runCheckEnabled: boolean;
 }
 
+export type GgufFlashAttentionMode = 'auto' | 'on' | 'off';
+
+export type GgufKvCacheType = 'f16' | 'q8_0' | 'q4_0';
+
+export type GpuLayersSetting = 'auto' | number;
+
+export interface LocalGgufModelLoadSettings {
+  flashAttention?: GgufFlashAttentionMode;
+  cacheTypeK?: GgufKvCacheType;
+  cacheTypeV?: GgufKvCacheType;
+  contextLength?: number;
+  gpuLayers?: GpuLayersSetting;
+  threads?: number;
+  batchSize?: number;
+  ubatchSize?: number;
+  draftModelPath?: string;
+  extraArgs?: string;
+}
+
 export interface LocalGgufSettings {
   modelsDir: string;
   llamaServerPath?: string;
   gpuLayers?: number;
+  flashAttention?: GgufFlashAttentionMode;
+  cacheTypeK?: GgufKvCacheType;
+  cacheTypeV?: GgufKvCacheType;
+  threads?: number;
+  batchSize?: number;
+  ubatchSize?: number;
+  extraArgs?: string;
+  modelLoadOverrides?: Record<string, LocalGgufModelLoadSettings>;
 }
 
 export interface SwarmSettings {

@@ -1651,6 +1651,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     className={`${INPUT_CLASS} w-[92px] tabular-nums`}
                                   />
                                 </div>
+                                <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[12px]">
+                                  <label className="flex items-center gap-1.5 text-[var(--lc-mute)]">
+                                    <span>Flash Attention:</span>
+                                    <select
+                                      data-testid="settings-gguf-flash-attn"
+                                      value={localGgufCfg.flashAttention ?? 'auto'}
+                                      onChange={(e) =>
+                                        onUpdateSettings({
+                                          localGguf: {
+                                            ...localGgufCfg,
+                                            flashAttention: e.target.value as 'auto' | 'on' | 'off',
+                                          },
+                                        })
+                                      }
+                                      className={`${INPUT_CLASS} h-8 px-2`}
+                                    >
+                                      <option value="auto">auto</option>
+                                      <option value="on">on</option>
+                                      <option value="off">off</option>
+                                    </select>
+                                  </label>
+                                  <label className="flex items-center gap-1.5 text-[var(--lc-mute)]">
+                                    <span>KV K:</span>
+                                    <select
+                                      data-testid="settings-gguf-ctk"
+                                      value={localGgufCfg.cacheTypeK ?? 'f16'}
+                                      onChange={(e) =>
+                                        onUpdateSettings({
+                                          localGguf: {
+                                            ...localGgufCfg,
+                                            cacheTypeK: e.target.value as 'f16' | 'q8_0' | 'q4_0',
+                                          },
+                                        })
+                                      }
+                                      className={`${INPUT_CLASS} h-8 px-2`}
+                                    >
+                                      <option value="f16">f16</option>
+                                      <option value="q8_0">q8_0</option>
+                                      <option value="q4_0">q4_0</option>
+                                    </select>
+                                  </label>
+                                  <label className="flex items-center gap-1.5 text-[var(--lc-mute)]">
+                                    <span>KV V:</span>
+                                    <select
+                                      data-testid="settings-gguf-ctv"
+                                      value={localGgufCfg.cacheTypeV ?? 'f16'}
+                                      onChange={(e) =>
+                                        onUpdateSettings({
+                                          localGguf: {
+                                            ...localGgufCfg,
+                                            cacheTypeV: e.target.value as 'f16' | 'q8_0' | 'q4_0',
+                                          },
+                                        })
+                                      }
+                                      className={`${INPUT_CLASS} h-8 px-2`}
+                                    >
+                                      <option value="f16">f16</option>
+                                      <option value="q8_0">q8_0</option>
+                                      <option value="q4_0">q4_0</option>
+                                    </select>
+                                  </label>
+                                </div>
                               </SettingRow>
                             </>
                           ) : (

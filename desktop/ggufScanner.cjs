@@ -473,6 +473,31 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
       ? kvMap.get('tokenizer.chat_template')
       : undefined;
 
+  const getArchNum = (suffix) => {
+    let val = kvMap.get(`${architecture}.${suffix}`);
+    if (typeof val !== 'number') {
+      for (const [k, v] of kvMap.entries()) {
+        if (k.endsWith(`.${suffix}`) && typeof v === 'number' && Number.isFinite(v)) {
+          val = v;
+          break;
+        }
+      }
+    }
+    return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
+  };
+
+  const blockCount = Math.floor(getArchNum('block_count'));
+  const embeddingLength = Math.floor(getArchNum('embedding_length'));
+  const headCount = Math.floor(getArchNum('attention.head_count'));
+  const headCountKv = Math.floor(getArchNum('attention.head_count_kv')) || headCount;
+  const derivedHeadDim = headCount > 0 && embeddingLength > 0 ? Math.floor(embeddingLength / headCount) : 0;
+  const keyLength = Math.floor(getArchNum('attention.key_length')) || derivedHeadDim;
+  const valueLength = Math.floor(getArchNum('attention.value_length')) || keyLength;
+  const kvGeometry =
+    blockCount > 0 && headCountKv > 0 && keyLength > 0 && valueLength > 0
+      ? { blockCount, headCountKv, keyLength, valueLength }
+      : undefined;
+
   const archLower = architecture.toLowerCase();
   const generalType =
     typeof kvMap.get('general.type') === 'string' ? kvMap.get('general.type').toLowerCase() : '';
@@ -505,6 +530,7 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
     isProjector,
     isEmbedding,
     hasVisionKeys: hasClipOrVisionKeys,
+    ...(kvGeometry ? { kvGeometry } : {}),
   };
 }
 
@@ -679,6 +705,7 @@ function pairMmprojFiles(chatModels, mmprojEntries) {
     return {
       ...model,
       mmprojPath: bestMatch ? bestMatch.path : undefined,
+      mmprojSizeBytes: bestMatch ? bestMatch.sizeBytes : undefined,
       visionSupported: Boolean(bestMatch),
     };
   });
@@ -985,6 +1012,7 @@ function scanGgufFolder(rootDir, options = {}) {
       contextLength: (parsed && parsed.contextLength) || 4096,
       fileSizeBytes: file.totalSizeBytes,
       tensorCount: parsed ? parsed.tensorCount : undefined,
+      kvGeometry: parsed ? parsed.kvGeometry : undefined,
       chatTemplate: parsed ? parsed.chatTemplate : undefined,
       inferredTemplateType: parsed
         ? parsed.inferredTemplateType

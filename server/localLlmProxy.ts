@@ -135,6 +135,14 @@ const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
     modelId: string;
     ctxSize: number;
     gpuLayers: number | string;
+    flashAttention?: string;
+    cacheTypeK?: string;
+    cacheTypeV?: string;
+    threads?: number;
+    batchSize?: number;
+    ubatchSize?: number;
+    draftModelPath?: string;
+    extraArgs?: string;
     backendVariant: string;
     lastError?: string;
     logs: string[];
@@ -145,7 +153,15 @@ const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
     modelId?: string;
     targetContextLength?: number;
     minRequiredContextLength?: number;
-    gpuLayers?: number;
+    gpuLayers?: number | 'auto';
+    flashAttention?: string;
+    cacheTypeK?: string;
+    cacheTypeV?: string;
+    threads?: number;
+    batchSize?: number;
+    ubatchSize?: number;
+    draftModelPath?: string;
+    extraArgs?: string;
     llamaServerPath?: string;
     forceReload?: boolean;
     signal?: AbortSignal;
@@ -157,6 +173,14 @@ const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
     pid?: number | null;
     ctxSize?: number;
     gpuLayers?: number | string;
+    flashAttention?: string;
+    cacheTypeK?: string;
+    cacheTypeV?: string;
+    threads?: number;
+    batchSize?: number;
+    ubatchSize?: number;
+    draftModelPath?: string;
+    extraArgs?: string;
     modelId?: string;
     modelPath?: string;
     mmprojPath?: string;
@@ -952,10 +976,34 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
       const mmprojPath = typeof body.mmprojPath === 'string' ? body.mmprojPath.trim() : '';
       const llamaServerPath =
         typeof body.llamaServerPath === 'string' ? body.llamaServerPath.trim() : undefined;
-      const gpuLayers =
-        typeof body.gpuLayers === 'number' && Number.isFinite(body.gpuLayers)
-          ? body.gpuLayers
+      const gpuLayers: number | 'auto' | undefined =
+        body.gpuLayers === 'auto'
+          ? 'auto'
+          : typeof body.gpuLayers === 'number' && Number.isFinite(body.gpuLayers)
+            ? body.gpuLayers
+            : undefined;
+      const flashAttention =
+        typeof body.flashAttention === 'string' ? body.flashAttention.trim() : undefined;
+      const cacheTypeK =
+        typeof body.cacheTypeK === 'string' ? body.cacheTypeK.trim() : undefined;
+      const cacheTypeV =
+        typeof body.cacheTypeV === 'string' ? body.cacheTypeV.trim() : undefined;
+      const threads =
+        typeof body.threads === 'number' && Number.isFinite(body.threads)
+          ? body.threads
           : undefined;
+      const batchSize =
+        typeof body.batchSize === 'number' && Number.isFinite(body.batchSize)
+          ? body.batchSize
+          : undefined;
+      const ubatchSize =
+        typeof body.ubatchSize === 'number' && Number.isFinite(body.ubatchSize)
+          ? body.ubatchSize
+          : undefined;
+      const draftModelPath =
+        typeof body.draftModelPath === 'string' ? body.draftModelPath.trim() : undefined;
+      const extraArgs =
+        typeof body.extraArgs === 'string' ? body.extraArgs.trim() : undefined;
       const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
       const runnerSnapshot = localGgufRunner.getRuntimeStatus(llamaServerPath);
       const endpointMatchesRunner =
@@ -1054,6 +1102,14 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
           targetContextLength: targetContextLength ?? 8192,
           minRequiredContextLength,
           gpuLayers,
+          flashAttention,
+          cacheTypeK,
+          cacheTypeV,
+          threads,
+          batchSize,
+          ubatchSize,
+          draftModelPath,
+          extraArgs,
           llamaServerPath,
           signal: controller.signal,
         });
@@ -1215,6 +1271,14 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
                 targetContextLength,
                 minRequiredContextLength: retryMinRequired,
                 gpuLayers,
+                flashAttention,
+                cacheTypeK,
+                cacheTypeV,
+                threads,
+                batchSize,
+                ubatchSize,
+                draftModelPath,
+                extraArgs,
                 llamaServerPath,
                 forceReload: true,
                 signal: controller.signal,
@@ -1733,9 +1797,28 @@ export function createLocalGgufRouter(): Router {
             ? body.contextLength
             : 8192,
         gpuLayers:
-          typeof body.gpuLayers === 'number' && Number.isFinite(body.gpuLayers)
-            ? body.gpuLayers
+          body.gpuLayers === 'auto'
+            ? 'auto'
+            : typeof body.gpuLayers === 'number' && Number.isFinite(body.gpuLayers)
+              ? body.gpuLayers
+              : undefined,
+        flashAttention: typeof body.flashAttention === 'string' ? body.flashAttention : undefined,
+        cacheTypeK: typeof body.cacheTypeK === 'string' ? body.cacheTypeK : undefined,
+        cacheTypeV: typeof body.cacheTypeV === 'string' ? body.cacheTypeV : undefined,
+        threads:
+          typeof body.threads === 'number' && Number.isFinite(body.threads)
+            ? body.threads
             : undefined,
+        batchSize:
+          typeof body.batchSize === 'number' && Number.isFinite(body.batchSize)
+            ? body.batchSize
+            : undefined,
+        ubatchSize:
+          typeof body.ubatchSize === 'number' && Number.isFinite(body.ubatchSize)
+            ? body.ubatchSize
+            : undefined,
+        draftModelPath: typeof body.draftModelPath === 'string' ? body.draftModelPath : undefined,
+        extraArgs: typeof body.extraArgs === 'string' ? body.extraArgs : undefined,
         llamaServerPath:
           typeof body.llamaServerPath === 'string' ? body.llamaServerPath : undefined,
         forceReload: body.forceReload === true,

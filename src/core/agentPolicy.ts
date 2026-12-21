@@ -739,7 +739,7 @@ export function isToolPayloadRejectionError(rawError: string): boolean {
   }
   const hasHttp4xxOr5xx = /\b(http\s*400|http\s*422|http\s*500|400|422|500)\b/.test(lower);
   const explicitToolOrTemplateRejection =
-    /does not support tools|tools? (?:are |is )?not supported|cannot use tools|model does not support function|function calling.*not|unsupported role[:\s]*['"]?tool|error rendering prompt|jinja template|chat template|template error|roles must alternate|no user query found|fromjson|failed to parse tool call|cannot apply filter/i.test(
+    /does not support tools|tools? (?:are |is )?not supported|cannot use tools|model does not support function|function calling.*not|unsupported role[:\s]*['"]?tool|error rendering prompt|jinja template|chat template|template error|roles must alternate|no user query found|fromjson|failed to parse tool call|cannot apply filter|peg[-_\s]*native/i.test(
       lower,
     );
   const mentionsToolsOrGrammar =

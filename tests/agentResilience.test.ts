@@ -275,6 +275,10 @@ test('isToolPayloadRejectionError catches real LM Studio / llama.cpp Jinja templ
     true,
   );
   assert.equal(
+    isToolPayloadRejectionError('Local server returned HTTP 500: Invalid peg-native format for tool calling'),
+    true,
+  );
+  assert.equal(
     isToolPayloadRejectionError('exceed_context_size_error: request exceeds the available context size (4096 tokens)'),
     false,
   );

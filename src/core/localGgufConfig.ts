@@ -1,0 +1,591 @@
+import { getCanonicalModelKey } from './ggufModelSync';
+import type {
+  GgufFlashAttentionMode,
+  GgufKvCacheType,
+  GgufKvGeometry,
+  GpuLayersSetting,
+  LocalGgufModelLoadSettings,
+  LocalGgufSettings,
+  ModelProfile,
+} from './types';
+
+export const FLASH_ATTENTION_MODES: readonly GgufFlashAttentionMode[] = ['auto', 'on', 'off'];
+export const KV_CACHE_TYPES: readonly GgufKvCacheType[] = ['f16', 'q8_0', 'q4_0'];
+
+export const MAX_EXTRA_ARGS_LEN = 512;
+export const MAX_EXTRA_ARGS_TOKENS = 32;
+
+const ALLOWED_BOOL_FLAGS = new Set([
+  '--mlock',
+  '--no-mmap',
+  '--mmap',
+  '--no-kv-offload',
+  '-nkvo',
+  '--kv-offload',
+  '--no-warmup',
+  '--no-context-shift',
+  '--context-shift',
+  '--cont-batching',
+  '--no-cont-batching',
+  '--perf',
+  '--no-perf',
+  '--kv-unified',
+  '--no-kv-unified',
+  '-kvu',
+  '--swa-full',
+  '--no-swa-full',
+  '--no-host',
+  '--direct-io',
+  '--no-direct-io',
+  '--cpu-strict',
+  '--verbose',
+  '-v',
+  '--log-disable',
+  '--no-op-offload',
+  '--op-offload',
+  '--no-spec-draft-backend-sampling',
+  '--spec-draft-backend-sampling',
+  '--spec-default',
+  '--no-escape',
+  '--escape',
+  '--no-repack',
+  '--repack',
+  '--special',
+  '-sp',
+  '--cpu-moe',
+  '-cmoe',
+  '--check-tensors',
+]);
+
+const ALLOWED_VALUE_FLAGS = new Set([
+  '-tb',
+  '--threads-batch',
+  '-cram',
+  '--cache-ram',
+  '--rope-scaling',
+  '--rope-scale',
+  '--rope-freq-base',
+  '--rope-freq-scale',
+  '--yarn-orig-ctx',
+  '--yarn-ext-factor',
+  '--yarn-attn-factor',
+  '--yarn-beta-slow',
+  '--yarn-beta-fast',
+  '--grp-attn-n',
+  '--grp-attn-w',
+  '--n-keep',
+  '--keep',
+  '--split-mode',
+  '-sm',
+  '--main-gpu',
+  '-mg',
+  '--tensor-split',
+  '-ts',
+  '--n-cpu-moe',
+  '-ncmoe',
+  '--defrag-thold',
+  '-dt',
+  '--cache-reuse',
+  '--seed',
+  '-s',
+  '--numa',
+  '--prio',
+  '--poll',
+  '--cpu-mask',
+  '-C',
+  '--cpu-range',
+  '-Cr',
+  '--spec-type',
+  '--spec-draft-n-max',
+  '--spec-draft-n-min',
+  '--spec-draft-ngl',
+  '-ngld',
+  '--n-gpu-layers-draft',
+  '--gpu-layers-draft',
+  '--spec-draft-type-k',
+  '-ctkd',
+  '--cache-type-k-draft',
+  '--spec-draft-type-v',
+  '-ctvd',
+  '--cache-type-v-draft',
+  '--spec-draft-p-min',
+  '--draft-p-min',
+  '--spec-draft-threads',
+  '-td',
+  '--threads-draft',
+  '--spec-draft-threads-batch',
+  '-tbd',
+  '--threads-batch-draft',
+  '--spec-draft-n-ubatch',
+  '--spec-ngram-mod-n-min',
+  '--spec-ngram-mod-n-max',
+  '--spec-ngram-mod-n-match',
+  '--spec-ngram-simple-size-n',
+  '--spec-ngram-simple-size-m',
+  '--spec-ngram-simple-min-hits',
+  '--override-kv',
+  '--override-tensor',
+  '-ot',
+  '--reasoning-format',
+  '--reasoning-budget',
+  '--reasoning',
+  '--chat-template-kwargs',
+]);
+
+const FORBIDDEN_FLAG_HINT_RE =
+  /^(?:--host|-H|--port|-p|--path|--public|--api-key|--api-key-file|--ssl-key-file|--ssl-cert-file|--webui|--webui-config|--webui-config-file|--webui-mcp-proxy|--cors|--cors-allow-origin|--proxy|--hf-repo|-hf|--hf-file|-hff|--hf-token|-hft|--model-url|-mu|--log-file|--slot-save-path|--alias|-a)$/i;
+
+export function isValidFlashAttentionMode(val: unknown): val is GgufFlashAttentionMode {
+  return val === 'auto' || val === 'on' || val === 'off';
+}
+
+export function isValidKvCacheType(val: unknown): val is GgufKvCacheType {
+  return val === 'f16' || val === 'q8_0' || val === 'q4_0';
+}
+
+export function isEffectiveFlashAttentionForcedOn(
+  flashAttention: GgufFlashAttentionMode,
+  cacheTypeV: GgufKvCacheType,
+): boolean {
+  return cacheTypeV !== 'f16' && flashAttention !== 'on';
+}
+
+export function resolveEffectiveFlashAttention(
+  flashAttention: GgufFlashAttentionMode,
+  cacheTypeV: GgufKvCacheType,
+): GgufFlashAttentionMode {
+  return cacheTypeV !== 'f16' ? 'on' : flashAttention;
+}
+
+export function sanitizeIntRange(val: unknown, min: number, max: number): number | undefined {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
+  return Math.max(min, Math.min(max, Math.floor(val)));
+}
+
+export function sanitizeGpuLayersSetting(val: unknown): GpuLayersSetting | undefined {
+  if (val === 'auto') return 'auto';
+  return sanitizeIntRange(val, 0, 999);
+}
+
+export function sanitizeModelLoadOverridesEntry(
+  raw: unknown,
+): LocalGgufModelLoadSettings | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const out: LocalGgufModelLoadSettings = {};
+
+  if (isValidFlashAttentionMode(rec.flashAttention)) {
+    out.flashAttention = rec.flashAttention;
+  }
+  if (isValidKvCacheType(rec.cacheTypeK)) {
+    out.cacheTypeK = rec.cacheTypeK;
+  }
+  if (isValidKvCacheType(rec.cacheTypeV)) {
+    out.cacheTypeV = rec.cacheTypeV;
+  }
+  const ctx = sanitizeIntRange(rec.contextLength, 256, 131072);
+  if (ctx !== undefined) {
+    out.contextLength = ctx;
+  }
+  const gpuLayers = sanitizeGpuLayersSetting(rec.gpuLayers);
+  if (gpuLayers !== undefined) {
+    out.gpuLayers = gpuLayers;
+  }
+  const threads = sanitizeIntRange(rec.threads, 1, 256);
+  if (threads !== undefined) {
+    out.threads = threads;
+  }
+  const batchSize = sanitizeIntRange(rec.batchSize, 32, 16384);
+  if (batchSize !== undefined) {
+    out.batchSize = batchSize;
+  }
+  const ubatchSize = sanitizeIntRange(rec.ubatchSize, 32, 8192);
+  if (ubatchSize !== undefined) {
+    out.ubatchSize = ubatchSize;
+  }
+  if (typeof rec.draftModelPath === 'string') {
+    const trimmed = rec.draftModelPath.replace(/\0/g, '').trim().slice(0, 1024);
+    if (trimmed) out.draftModelPath = trimmed;
+  }
+  if (typeof rec.extraArgs === 'string') {
+    const trimmed = rec.extraArgs.replace(/\0/g, '').trim().slice(0, MAX_EXTRA_ARGS_LEN);
+    if (trimmed) out.extraArgs = trimmed;
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function sanitizeModelLoadOverridesMap(
+  raw: unknown,
+): Record<string, LocalGgufModelLoadSettings> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, LocalGgufModelLoadSettings> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const canonical = getCanonicalModelKey(k);
+    if (!canonical) continue;
+    const cleaned = sanitizeModelLoadOverridesEntry(v);
+    if (cleaned) {
+      out[canonical] = cleaned;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function sanitizeLocalGgufSettings(raw?: Partial<LocalGgufSettings>): LocalGgufSettings {
+  const modelsDir = typeof raw?.modelsDir === 'string' ? raw.modelsDir.trim() : '';
+  const llamaServerPath =
+    typeof raw?.llamaServerPath === 'string' ? raw.llamaServerPath.trim() : '';
+  const gpuLayers = sanitizeIntRange(raw?.gpuLayers, 0, 999);
+  const flashAttention = isValidFlashAttentionMode(raw?.flashAttention)
+    ? raw.flashAttention
+    : undefined;
+  const cacheTypeK = isValidKvCacheType(raw?.cacheTypeK) ? raw.cacheTypeK : undefined;
+  const cacheTypeV = isValidKvCacheType(raw?.cacheTypeV) ? raw.cacheTypeV : undefined;
+  const threads = sanitizeIntRange(raw?.threads, 1, 256);
+  const batchSize = sanitizeIntRange(raw?.batchSize, 32, 16384);
+  const ubatchSize = sanitizeIntRange(raw?.ubatchSize, 32, 8192);
+  const extraArgs =
+    typeof raw?.extraArgs === 'string'
+      ? raw.extraArgs.replace(/\0/g, '').trim().slice(0, MAX_EXTRA_ARGS_LEN)
+      : '';
+  const modelLoadOverrides = sanitizeModelLoadOverridesMap(raw?.modelLoadOverrides);
+
+  return {
+    modelsDir,
+    llamaServerPath,
+    ...(gpuLayers !== undefined ? { gpuLayers } : {}),
+    ...(flashAttention !== undefined ? { flashAttention } : {}),
+    ...(cacheTypeK !== undefined ? { cacheTypeK } : {}),
+    ...(cacheTypeV !== undefined ? { cacheTypeV } : {}),
+    ...(threads !== undefined ? { threads } : {}),
+    ...(batchSize !== undefined ? { batchSize } : {}),
+    ...(ubatchSize !== undefined ? { ubatchSize } : {}),
+    ...(extraArgs ? { extraArgs } : {}),
+    ...(modelLoadOverrides ? { modelLoadOverrides } : {}),
+  };
+}
+
+export interface EffectiveGgufLoadSettings {
+  flashAttention: GgufFlashAttentionMode;
+  effectiveFlashAttention: GgufFlashAttentionMode;
+  cacheTypeK: GgufKvCacheType;
+  cacheTypeV: GgufKvCacheType;
+  contextLength: number;
+  gpuLayers: GpuLayersSetting;
+  threads?: number;
+  batchSize?: number;
+  ubatchSize?: number;
+  draftModelPath?: string;
+  extraArgs?: string;
+  hasOverride: boolean;
+}
+
+export function getModelLoadOverride(
+  profileOrKey: Pick<ModelProfile, 'id' | 'backendType'> | string,
+  localGguf?: LocalGgufSettings,
+): LocalGgufModelLoadSettings | undefined {
+  const key = getCanonicalModelKey(profileOrKey);
+  if (!key || !localGguf?.modelLoadOverrides) return undefined;
+  return localGguf.modelLoadOverrides[key];
+}
+
+export function resolveEffectiveGgufLoadSettings(
+  model: Pick<ModelProfile, 'id' | 'backendType' | 'contextLimit' | 'contextOverride'>,
+  localGguf: LocalGgufSettings | undefined,
+  globalContextOverride: number,
+): EffectiveGgufLoadSettings {
+  const override = getModelLoadOverride(model, localGguf);
+  const flashAttention: GgufFlashAttentionMode =
+    override?.flashAttention ?? localGguf?.flashAttention ?? 'auto';
+  const cacheTypeK: GgufKvCacheType = override?.cacheTypeK ?? localGguf?.cacheTypeK ?? 'f16';
+  const cacheTypeV: GgufKvCacheType = override?.cacheTypeV ?? localGguf?.cacheTypeV ?? 'f16';
+  const effectiveFlashAttention = resolveEffectiveFlashAttention(flashAttention, cacheTypeV);
+
+  const baseMaxCtx = model.contextLimit || 131072;
+  const effectiveGlobalCap = globalContextOverride > 0 ? globalContextOverride : baseMaxCtx;
+  const contextLength = override?.contextLength
+    ? Math.max(256, Math.min(baseMaxCtx, override.contextLength))
+    : model.contextOverride
+      ? Math.max(256, Math.min(baseMaxCtx, Math.min(model.contextOverride, effectiveGlobalCap)))
+      : Math.max(256, Math.min(baseMaxCtx, effectiveGlobalCap));
+
+  const gpuLayers: GpuLayersSetting =
+    override?.gpuLayers !== undefined
+      ? override.gpuLayers
+      : localGguf?.gpuLayers !== undefined
+        ? localGguf.gpuLayers
+        : 'auto';
+  const threads = override?.threads ?? localGguf?.threads;
+  const batchSize = override?.batchSize ?? localGguf?.batchSize;
+  const ubatchSize = override?.ubatchSize ?? localGguf?.ubatchSize;
+  const draftModelPath = override?.draftModelPath || undefined;
+  const extraArgs =
+    override?.extraArgs !== undefined ? override.extraArgs || undefined : localGguf?.extraArgs || undefined;
+
+  const hasOverride = Boolean(
+    override &&
+      Object.values(override).some((v) => v !== undefined && v !== ''),
+  );
+
+  return {
+    flashAttention,
+    effectiveFlashAttention,
+    cacheTypeK,
+    cacheTypeV,
+    contextLength,
+    gpuLayers,
+    ...(threads !== undefined ? { threads } : {}),
+    ...(batchSize !== undefined ? { batchSize } : {}),
+    ...(ubatchSize !== undefined ? { ubatchSize } : {}),
+    ...(draftModelPath ? { draftModelPath } : {}),
+    ...(extraArgs ? { extraArgs } : {}),
+    hasOverride,
+  };
+}
+
+export function validateExtraArgsClient(
+  raw: string | undefined,
+): { ok: true; tokens: string[] } | { ok: false; error: string } {
+  const input = typeof raw === 'string' ? raw.trim() : '';
+  if (!input) return { ok: true, tokens: [] };
+  if (input.length > MAX_EXTRA_ARGS_LEN) {
+    return { ok: false, error: `Extra args exceeds ${MAX_EXTRA_ARGS_LEN} characters.` };
+  }
+  if (/[\0\r\n;|&<>`]|[$][(]/.test(input)) {
+    return { ok: false, error: 'Shell metacharacters (;, |, &, <, >, `, $(), newlines) are not allowed.' };
+  }
+
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < input.length) {
+    while (i < input.length && /\s/.test(input[i])) i += 1;
+    if (i >= input.length) break;
+    let tok = '';
+    let quote: string | null = null;
+    while (i < input.length) {
+      const ch = input[i];
+      if (quote) {
+        if (ch === quote) {
+          quote = null;
+          i += 1;
+        } else {
+          tok += ch;
+          i += 1;
+        }
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        i += 1;
+      } else if (/\s/.test(ch)) {
+        break;
+      } else {
+        tok += ch;
+        i += 1;
+      }
+    }
+    if (quote) {
+      return { ok: false, error: 'Unclosed quote in extra args.' };
+    }
+    if (tok) tokens.push(tok);
+    if (tokens.length > MAX_EXTRA_ARGS_TOKENS) {
+      return { ok: false, error: `Too many extra arg tokens (max ${MAX_EXTRA_ARGS_TOKENS}).` };
+    }
+  }
+
+  const normalized: string[] = [];
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    const rawTok = tokens[idx];
+    if (!rawTok.startsWith('-')) {
+      return { ok: false, error: `Unexpected positional argument '${rawTok}'.` };
+    }
+    const eqIdx = rawTok.indexOf('=');
+    const flag = eqIdx > 0 ? rawTok.slice(0, eqIdx) : rawTok;
+    const inlineVal = eqIdx > 0 ? rawTok.slice(eqIdx + 1) : undefined;
+
+    if (FORBIDDEN_FLAG_HINT_RE.test(flag)) {
+      return { ok: false, error: `Flag '${flag}' is blocked to preserve loopback-only safety.` };
+    }
+    if (ALLOWED_BOOL_FLAGS.has(flag)) {
+      if (inlineVal !== undefined) {
+        return { ok: false, error: `Flag '${flag}' does not take a value.` };
+      }
+      normalized.push(flag);
+      continue;
+    }
+    if (ALLOWED_VALUE_FLAGS.has(flag)) {
+      const val = inlineVal !== undefined ? inlineVal : tokens[idx + 1];
+      if (inlineVal === undefined) idx += 1;
+      if (val === undefined || val === '' || (val.startsWith('--') && !/^-\d/.test(val))) {
+        return { ok: false, error: `Flag '${flag}' requires a value.` };
+      }
+      normalized.push(flag, val);
+      continue;
+    }
+    return { ok: false, error: `Flag '${flag}' is not in the safe llama-server allowlist.` };
+  }
+
+  return { ok: true, tokens: normalized };
+}
+
+export function kvCacheBytesPerElement(cacheType: GgufKvCacheType): number {
+  if (cacheType === 'q8_0') return 34 / 32; // ~1.0625 B/elem
+  if (cacheType === 'q4_0') return 18 / 32; // ~0.5625 B/elem
+  return 2.0; // f16
+}
+
+export interface VramEstimateResult {
+  weightsBytes: number;
+  mmprojBytes: number;
+  kvCacheBytes: number;
+  draftBytes: number;
+  computeOverheadBytes: number;
+  totalEstimatedBytes: number;
+  usedHeaderGeometry: boolean;
+  fit: 'good' | 'tight' | 'over' | 'unknown';
+  pctOfTotal: number | null;
+  pctOfFree: number | null;
+}
+
+const DEFAULT_COMPUTE_OVERHEAD_BYTES = 512 * 1024 * 1024; // 512 MiB compute scratchpad
+
+function estimateFallbackKvPerTokenF16Bytes(modelFileSizeBytes: number, quantization?: string): number {
+  const q = (quantization || '').toUpperCase();
+  // Approximate bits per weight to estimate parameter count (in B) from file size
+  const bpw =
+    q.includes('IQ2') || q.includes('TQ') || q.includes('Q2')
+      ? 2.6
+      : q.includes('IQ3') || q.includes('Q3')
+        ? 3.4
+        : q.includes('Q4') || q.includes('IQ4')
+          ? 4.7
+          : q.includes('Q5')
+            ? 5.6
+            : q.includes('Q6')
+              ? 6.6
+              : q.includes('Q8')
+                ? 8.5
+                : q.includes('BF16') || q.includes('F16')
+                  ? 16.0
+                  : 5.0;
+  const approxParamsB = modelFileSizeBytes > 0 ? (modelFileSizeBytes * 8) / bpw / 1e9 : 7;
+  // Rough GQA KV footprint in f16 bytes/token across modern 1B-70B models
+  if (approxParamsB <= 2.5) return 32 * 1024; // ~32 KiB/tok
+  if (approxParamsB <= 5.5) return 64 * 1024; // ~64 KiB/tok
+  if (approxParamsB <= 11) return 112 * 1024; // ~112 KiB/tok
+  if (approxParamsB <= 18) return 144 * 1024; // ~144 KiB/tok
+  if (approxParamsB <= 36) return 192 * 1024; // ~192 KiB/tok
+  return 256 * 1024; // ~256 KiB/tok
+}
+
+export function estimateGgufVramUsage(params: {
+  modelFileSizeBytes: number;
+  mmprojSizeBytes?: number;
+  hasMmproj?: boolean;
+  draftFileSizeBytes?: number;
+  hasDraftModel?: boolean;
+  ctxSize: number;
+  cacheTypeK: GgufKvCacheType;
+  cacheTypeV: GgufKvCacheType;
+  gpuLayers: GpuLayersSetting;
+  kvGeometry?: GgufKvGeometry;
+  quantization?: string;
+  vramTotalBytes?: number | null;
+  vramFreeBytes?: number | null;
+}): VramEstimateResult {
+  const safeCtx = Math.max(256, Math.floor(params.ctxSize || 8192));
+  const fullWeightsBytes = Math.max(0, params.modelFileSizeBytes || 0);
+  const blockCount = params.kvGeometry?.blockCount || 0;
+
+  // Estimate GPU offload fraction based on gpuLayers
+  let offloadFraction = 1;
+  if (typeof params.gpuLayers === 'number') {
+    if (params.gpuLayers <= 0) {
+      offloadFraction = 0;
+    } else if (blockCount > 0) {
+      offloadFraction = Math.min(1, params.gpuLayers / Math.max(1, blockCount + 1));
+    } else {
+      // Without blockCount, assume ~32-40 layers heuristic for typical LLMs
+      offloadFraction = Math.min(1, params.gpuLayers / 36);
+    }
+  }
+
+  const weightsBytes = Math.round(fullWeightsBytes * offloadFraction);
+  const mmprojBytes = params.hasMmproj
+    ? params.mmprojSizeBytes && params.mmprojSizeBytes > 0
+      ? params.mmprojSizeBytes
+      : 650 * 1024 * 1024
+    : 0;
+  const draftBytes = params.hasDraftModel
+    ? params.draftFileSizeBytes && params.draftFileSizeBytes > 0
+      ? params.draftFileSizeBytes
+      : 450 * 1024 * 1024
+    : 0;
+
+  let kvCacheBytes = 0;
+  let usedHeaderGeometry = false;
+  const bK = kvCacheBytesPerElement(params.cacheTypeK);
+  const bV = kvCacheBytesPerElement(params.cacheTypeV);
+
+  if (
+    params.kvGeometry &&
+    params.kvGeometry.blockCount > 0 &&
+    params.kvGeometry.headCountKv > 0 &&
+    params.kvGeometry.keyLength > 0 &&
+    params.kvGeometry.valueLength > 0
+  ) {
+    usedHeaderGeometry = true;
+    const perTokenBytes =
+      params.kvGeometry.blockCount *
+      params.kvGeometry.headCountKv *
+      (params.kvGeometry.keyLength * bK + params.kvGeometry.valueLength * bV);
+    kvCacheBytes = Math.round(safeCtx * perTokenBytes * offloadFraction);
+  } else {
+    const f16PerToken = estimateFallbackKvPerTokenF16Bytes(fullWeightsBytes, params.quantization);
+    const scale = (bK + bV) / 4.0;
+    kvCacheBytes = Math.round(safeCtx * f16PerToken * scale * offloadFraction);
+  }
+
+  const computeOverheadBytes = offloadFraction > 0 ? DEFAULT_COMPUTE_OVERHEAD_BYTES : 0;
+  const totalEstimatedBytes =
+    weightsBytes + mmprojBytes + kvCacheBytes + draftBytes + computeOverheadBytes;
+
+  const totalVram =
+    typeof params.vramTotalBytes === 'number' && params.vramTotalBytes > 0
+      ? params.vramTotalBytes
+      : null;
+  const freeVram =
+    typeof params.vramFreeBytes === 'number' && params.vramFreeBytes >= 0
+      ? params.vramFreeBytes
+      : null;
+
+  let fit: VramEstimateResult['fit'] = 'unknown';
+  let pctOfTotal: number | null = null;
+  let pctOfFree: number | null = null;
+
+  if (totalVram) {
+    pctOfTotal = Math.round((totalEstimatedBytes / totalVram) * 100);
+    if (freeVram !== null && freeVram > 0) {
+      pctOfFree = Math.round((totalEstimatedBytes / freeVram) * 100);
+    }
+    const compareBudget = totalVram * 0.94;
+    if (totalEstimatedBytes > compareBudget) {
+      fit = 'over';
+    } else if (totalEstimatedBytes > totalVram * 0.78) {
+      fit = 'tight';
+    } else {
+      fit = 'good';
+    }
+  }
+
+  return {
+    weightsBytes,
+    mmprojBytes,
+    kvCacheBytes,
+    draftBytes,
+    computeOverheadBytes,
+    totalEstimatedBytes,
+    usedHeaderGeometry,
+    fit,
+    pctOfTotal,
+    pctOfFree,
+  };
+}
