@@ -7,9 +7,19 @@ import { SwarmInspectorPanel } from '../src/components/chat/SwarmInspectorPanel.
 import { SettingsView } from '../src/components/views/SettingsView.tsx';
 import {
   compactOlderAgentToolTurns,
+  detectUnfulfilledToolPromise,
   resolveAgentExecutionProfile,
 } from '../src/core/agentPolicy.ts';
-import { buildReadToolSignature } from '../src/core/continuation.ts';
+import {
+  assembleContext,
+  didAssembleDropInTurnCandidates,
+} from '../src/core/context.ts';
+import {
+  buildReadToolSignature,
+  dedupeContinuationOverlap,
+  isCompactedToolResultContent,
+  isReadResultVerbatimInMessages,
+} from '../src/core/continuation.ts';
 import { InferenceController, stripFallbackToolCallMarkup } from '../src/core/inference.ts';
 import {
   reconcilePlanStepsAfterToolAction,
@@ -31,6 +41,8 @@ import {
   buildSwarmWorkerTaskPrompt,
   buildSwarmWrapUpPrompt,
   canEnableSwarmTool,
+  computeNextSwarmWorkerLoopLimit,
+  extractSwarmThinkingFallbackSummary,
   formatSwarmBatchResultForPlanner,
   formatSwarmTriggerDisplay,
   hasExplicitSwarmIntent,
@@ -956,5 +968,177 @@ test('compactOlderAgentToolTurns keeps swarm summaries, stripFallbackToolCallMar
   );
   assert.match(settingsHtml, /value="auto"/);
   assert.match(settingsHtml, /Auto — Let planner model choose/);
+});
+
+test('read deduplication prevents already_in_context deadlock after compaction, catches "start by reading", and preserves sentence spacing on continuation', () => {
+  // 1. Compacted / suppressed tool outputs are detected so re-reads deliver real content
+  assert.equal(
+    isCompactedToolResultContent(
+      '{"status":"ok","path":"app.js","note":"Older read compacted. See [Working State] or re-read lines if exact text is needed."}',
+    ),
+    true,
+  );
+  assert.equal(isCompactedToolResultContent('{"status":"already_in_context","message":"..."}'), true);
+  assert.equal(isCompactedToolResultContent('{"status":"ok","content":"console.log(1)","truncated_for_budget":true}'), true);
+  assert.equal(isCompactedToolResultContent('{"status":"ok","path":"app.js","content":"function addScore() {}"}'), false);
+
+  const msgs = [
+    { role: 'tool', tool_call_id: 'call_real', content: '{"status":"ok","path":"app.js","content":"const x = 1;"}' },
+    { role: 'tool', tool_call_id: 'call_stub', content: '{"status":"ok","path":"styles.css","note":"Older read compacted."}' },
+  ];
+  assert.equal(isReadResultVerbatimInMessages(msgs, 'call_real'), true);
+  assert.equal(isReadResultVerbatimInMessages(msgs, 'call_stub'), false);
+  assert.equal(isReadResultVerbatimInMessages(msgs, 'call_dropped'), false);
+
+  // 2. Unfulfilled promise detector catches "I'll start by reading..."
+  assert.equal(
+    detectUnfulfilledToolPromise(
+      "I'll start by reading the files to understand the current state of the application.",
+    ),
+    true,
+  );
+  assert.equal(
+    detectUnfulfilledToolPromise("Let's inspect everything later if you want."),
+    false,
+  );
+
+  // 3. Continuation overlap prevents gluing sentences ("first." + "Yes — ...")
+  assert.equal(
+    dedupeContinuationOverlap('Reading it in full first.', 'Yes — continuing from that.'),
+    '\n\nYes — continuing from that.',
+  );
+  // Mid-word cut without sentence terminator stays seamless
+  assert.equal(
+    dedupeContinuationOverlap('continu', 'ing seamlessly'),
+    'ing seamlessly',
+  );
+  // Exact overlap trims cleanly
+  assert.equal(
+    dedupeContinuationOverlap('The bug is inside buyUpgrade.', 'inside buyUpgrade. We should fix it.'),
+    ' We should fix it.',
+  );
+});
+
+test('swarm worker recovery grants wrap-up rounds after final-round guards, trims cut-off thinking fallback cleanly, and rejects empty read-only runs', () => {
+  // 1. Recovery round grants up to maxExtraRecoveryRounds past maxWorkerRounds
+  const r0 = computeNextSwarmWorkerLoopLimit(6, 6, 6, 2);
+  assert.deepEqual(r0, { canContinue: true, nextLoopLimit: 7 });
+  const r1 = computeNextSwarmWorkerLoopLimit(7, 7, 6, 2);
+  assert.deepEqual(r1, { canContinue: true, nextLoopLimit: 8 });
+  const r2 = computeNextSwarmWorkerLoopLimit(8, 8, 6, 2);
+  assert.deepEqual(r2, { canContinue: false, nextLoopLimit: 8 });
+
+  // Mid-loop continues without bumping limit
+  const rMid = computeNextSwarmWorkerLoopLimit(2, 6, 6, 2);
+  assert.deepEqual(rMid, { canContinue: true, nextLoopLimit: 6 });
+
+  // 2. Fallback summary extraction strips markup, keeps structured headings/lists intact,
+  // and drops trailing incomplete fragments and dangling numbered markers like "\n8."
+  const rawThinking =
+    '<|channel>thought\nLet me double check everything carefully.\n\n### Bugs identified in app.js:\n1. server.js does not sanitize req.url against path traversal.\n2. git_status failed because directory is not a git repo.\n3. renderUpgrades appends without clearing.\n8.';
+  const extracted = extractSwarmThinkingFallbackSummary(rawThinking, 200);
+  assert.doesNotMatch(extracted, /<\|channel>thought/);
+  assert.doesNotMatch(extracted, /\n8\.\s*$/);
+  assert.match(extracted, /### Bugs identified in app\.js:/);
+  assert.match(extracted, /path traversal\./);
+  assert.match(extracted, /renderUpgrades appends without clearing\./);
+
+  const danglingTail = extractSwarmThinkingFallbackSummary(
+    'Found issue 1: server.js does not sanitize req.url against path traversal.\nFound issue 2: git_status failed because directory is not a git repo.\n\nAlso note',
+  );
+  assert.doesNotMatch(danglingTail, /Also note$/);
+  assert.match(danglingTail, /git_status failed/);
+
+  // 3. Empty-summary read_only subtask is flagged failed (never ok) so planner won't hallucinate
+  const emptyReadOnly = resolveSwarmSubtaskVerification({
+    mode: 'read_only',
+    workerCancelled: false,
+    workerSummaryText: '',
+    workerActions: ['Read clicker-app/app.js L1-200', 'Read clicker-app/server.js L1-31'],
+    filesModified: [],
+    actionEntries: [],
+  });
+  assert.equal(emptyReadOnly.status, 'failed');
+  assert.match(emptyReadOnly.summary, /NO ANALYSIS RETURNED/);
+  assert.match(emptyReadOnly.summary, /Do NOT invent or assume findings/);
+
+  // Real summary still passes as ok
+  const goodReadOnly = resolveSwarmSubtaskVerification({
+    mode: 'read_only',
+    workerCancelled: false,
+    workerSummaryText: 'server.js serves static files without path traversal validation.',
+    workerActions: ['Read clicker-app/server.js L1-31'],
+    filesModified: [],
+    actionEntries: [],
+  });
+  assert.equal(goodReadOnly.status, 'ok');
+
+  // 4. Wrap-up prompt suppresses re-opening <think> and guessing unseen files
+  const wrapPrompt = buildSwarmWrapUpPrompt(['Read clicker-app/server.js L1-31']);
+  assert.match(wrapPrompt, /Do NOT re-open <think>/);
+  assert.match(wrapPrompt, /Never guess contents/);
+
+  // 5. Stage 3 silent dropping of live tool turns is detected so compaction runs instead of deleting reads
+  const filler = 'x'.repeat(2500);
+  const workerTurns = [
+    { id: 'task', role: 'user' as const, content: 'Inspect app.js', isPinned: true },
+    {
+      id: 'a1',
+      role: 'assistant' as const,
+      content: '',
+      toolCalls: [{ id: 'c1', type: 'function' as const, function: { name: 'read_file_lines', arguments: '{"path":"app.js"}' } }],
+    },
+    { id: 't1', role: 'tool' as const, toolCallId: 'c1', name: 'read_file_lines', content: JSON.stringify({ status: 'ok', content: filler }) },
+    {
+      id: 'a2',
+      role: 'assistant' as const,
+      content: '',
+      toolCalls: [{ id: 'c2', type: 'function' as const, function: { name: 'read_file_lines', arguments: '{"path":"styles.css"}' } }],
+    },
+    { id: 't2', role: 'tool' as const, toolCallId: 'c2', name: 'read_file_lines', content: JSON.stringify({ status: 'ok', content: filler }) },
+  ];
+  const workerTurnIds = new Set(workerTurns.map((t) => t.id));
+  const rawOverflow = assembleContext(
+    {
+      coreInstruction: 'Worker prompt',
+      pinnedFacts: [],
+      retrievedMemories: [],
+      summaries: [],
+      currentUserMessage: '',
+      conversationTurns: workerTurns,
+    },
+    {
+      modelContextLimit: 2048,
+      outputReservePct: 20,
+      safetyMarginPct: 5,
+      templateType: 'ChatML',
+      allowEmptyUserMessage: true,
+      trimToTargetRatio: 0.92,
+    },
+  );
+  assert.equal(rawOverflow.ok, true);
+  assert.equal(didAssembleDropInTurnCandidates(rawOverflow, workerTurnIds), true);
+
+  const compactedTurns = compactOlderAgentToolTurns(workerTurns, 1, true);
+  const afterCompact = assembleContext(
+    {
+      coreInstruction: 'Worker prompt',
+      pinnedFacts: [],
+      retrievedMemories: [],
+      summaries: [],
+      currentUserMessage: '',
+      conversationTurns: compactedTurns,
+    },
+    {
+      modelContextLimit: 2048,
+      outputReservePct: 20,
+      safetyMarginPct: 5,
+      templateType: 'ChatML',
+      allowEmptyUserMessage: true,
+      trimToTargetRatio: 0.92,
+    },
+  );
+  assert.equal(afterCompact.ok, true);
+  assert.equal(didAssembleDropInTurnCandidates(afterCompact, workerTurnIds), false);
 });
 

@@ -587,6 +587,16 @@ function renderStructuredAndPrompt(
  * Enforces deterministic priority packing, 4-stage overflow trimming,
  * zero silent clipping of user message/pinned facts, and accurate segment mapping.
  */
+export function didAssembleDropInTurnCandidates(
+  result: AssemblyResult,
+  inTurnCandidateIds: ReadonlySet<string>,
+): boolean {
+  if (!result.ok || inTurnCandidateIds.size === 0) return false;
+  return result.inspection.excludedCandidates.some(
+    (c) => c.kind === 'conversation_turn' && inTurnCandidateIds.has(c.id),
+  );
+}
+
 export function assembleContext(
   candidates: AssemblyCandidates,
   options: AssemblyOptions,

@@ -213,9 +213,124 @@ const SWARM_EDIT_TOOL_NAMES = new Set([
 ]);
 
 /**
+ * Extracts a clean, sentence- and list-aligned fallback summary from a worker's
+ * `<think>` trace when thinking/repetition guards stop generation before visible
+ * output is emitted, preventing both silent empty handoffs and mid-word cutoffs.
+ */
+export function extractSwarmThinkingFallbackSummary(
+  thinkingText: string,
+  maxChars = 2800,
+): string {
+  let cleaned = (thinkingText || '')
+    .replace(/<\|channel>thought/gi, '')
+    .replace(/<channel\|>/gi, '')
+    .replace(/<\/?think>/gi, '')
+    .trim();
+  if (!cleaned) return '';
+
+  // Keep the most recent substantive section when reasoning is very long,
+  // preferring clean headings / findings starts so numbered lists stay intact.
+  if (cleaned.length > maxChars) {
+    const windowStart = cleaned.length - maxChars;
+    const searchFrom = Math.max(0, windowStart - 400);
+    const slice = cleaned.slice(searchFrom);
+
+    let bestRelativeStart = -1;
+    // 1. Prefer the last structured findings heading near the window start.
+    const headingMatches = [...slice.matchAll(/(?:^|\n)(#{2,4}\s+[^\n]+|\*\*Key findings[^\n]*)/gi)];
+    for (const m of headingMatches) {
+      const pos = (m.index ?? 0) + (m[0].startsWith('\n') ? 1 : 0);
+      if (pos >= 0 && searchFrom + pos >= Math.max(0, cleaned.length - maxChars - 300)) {
+        bestRelativeStart = pos;
+        break;
+      }
+    }
+    // 2. Otherwise align to a "1. " list start, paragraph break, line break, or sentence break.
+    if (bestRelativeStart === -1) {
+      const offsetInSlice = windowStart - searchFrom;
+      const tailSlice = slice.slice(offsetInSlice);
+      const listStart = /(?:^|\n)1\.\s+/.exec(tailSlice);
+      const paraBreak = tailSlice.indexOf('\n\n');
+      const lineBreak = tailSlice.indexOf('\n');
+      const sentBreak = tailSlice.indexOf('. ');
+      if (listStart && (listStart.index ?? 0) <= 600) {
+        bestRelativeStart =
+          offsetInSlice + (listStart.index ?? 0) + (listStart[0].startsWith('\n') ? 1 : 0);
+      } else if (paraBreak !== -1 && paraBreak <= 320) {
+        bestRelativeStart = offsetInSlice + paraBreak + 2;
+      } else if (lineBreak !== -1 && lineBreak <= 240) {
+        bestRelativeStart = offsetInSlice + lineBreak + 1;
+      } else if (sentBreak !== -1 && sentBreak <= 240) {
+        bestRelativeStart = offsetInSlice + sentBreak + 2;
+      } else {
+        bestRelativeStart = offsetInSlice;
+      }
+    }
+    cleaned = cleaned.slice(searchFrom + bestRelativeStart).trim();
+  }
+
+  // Iteratively strip trailing dangling list markers (e.g. "\n8.", "\n-"),
+  // empty headings, and incomplete sentence fragments left by abrupt guard aborts.
+  for (let i = 0; i < 4; i += 1) {
+    const prev = cleaned;
+    cleaned = cleaned
+      .replace(/(?:^|\n)\s*\d+[.)]\s*(?:\*\*[^*\n]{0,40}\*\*[:\s]*)?$/g, '')
+      .replace(/(?:^|\n)\s*[-*•]\s*$/g, '')
+      .replace(/(?:^|\n)\s*#{1,6}\s*[^\n]{0,40}$/g, '')
+      .trim();
+
+    if (
+      cleaned.length >= 120 &&
+      (!/[.!?"'`),\]:;]$/.test(cleaned) || /(?:^|\n)\s*\d+\.$/.test(cleaned))
+    ) {
+      const lastBreak = Math.max(
+        cleaned.lastIndexOf('\n\n'),
+        cleaned.lastIndexOf('\n'),
+        cleaned.lastIndexOf('. '),
+        cleaned.lastIndexOf('! '),
+        cleaned.lastIndexOf('? '),
+      );
+      if (lastBreak >= 100) {
+        const candidate =
+          cleaned[lastBreak] === '\n'
+            ? cleaned.slice(0, lastBreak).trim()
+            : cleaned.slice(0, lastBreak + 1).trim();
+        if (candidate.length >= 80) {
+          cleaned = candidate;
+        }
+      }
+    }
+    if (cleaned === prev) break;
+  }
+
+  return cleaned.trim();
+}
+
+/**
+ * Computes whether a Swarm worker loop can grant one more recovery/wrap-up round
+ * when a guard or fallback triggers at or near `maxWorkerRounds`.
+ */
+export function computeNextSwarmWorkerLoopLimit(
+  currentRound: number,
+  currentLoopLimit: number,
+  maxWorkerRounds: number,
+  maxExtraRecoveryRounds = 2,
+): { canContinue: boolean; nextLoopLimit: number } {
+  if (currentRound < currentLoopLimit) {
+    return { canContinue: true, nextLoopLimit: currentLoopLimit };
+  }
+  const hardCap = maxWorkerRounds + Math.max(0, maxExtraRecoveryRounds);
+  if (currentRound + 1 <= hardCap) {
+    return { canContinue: true, nextLoopLimit: currentRound + 1 };
+  }
+  return { canContinue: false, nextLoopLimit: currentLoopLimit };
+}
+
+/**
  * Verifies a completed Swarm worker subtask against actual tool execution results
  * so hallucinated "edited file X, blockers: none" summaries cannot silently pass as `ok`
- * when 0 files were modified and edit tool calls failed.
+ * when 0 files were modified and edit tool calls failed, and empty read-only runs
+ * cannot pass as `ok` (which invites planner hallucinations).
  */
 export function resolveSwarmSubtaskVerification(params: {
   mode: SwarmTaskMode;
@@ -266,6 +381,22 @@ export function resolveSwarmSubtaskVerification(params: {
     return {
       status: 'failed',
       summary: baseSummary ? `${verifiedNote}\n\nUnverified worker note: ${baseSummary}` : verifiedNote,
+      error: errMsg,
+      failedActions,
+    };
+  }
+  if (params.mode === 'read_only' && !baseSummary) {
+    const errMsg =
+      params.workerActions.length > 0
+        ? `Worker ran ${params.workerActions.length} tool action(s) but returned no written findings summary.`
+        : 'Worker exited without running any tools or returning a findings summary.';
+    const actionsDetail =
+      params.workerActions.length > 0
+        ? ` Actions executed: ${params.workerActions.join('; ')}`
+        : '';
+    return {
+      status: 'failed',
+      summary: `[NO ANALYSIS RETURNED — ${errMsg} Do NOT invent or assume findings; inspect the target files directly.]${actionsDetail}`,
       error: errMsg,
       failedActions,
     };
@@ -703,7 +834,7 @@ export function buildSwarmWrapUpPrompt(completedActions?: readonly string[]): st
     completedActions && completedActions.length > 0
       ? ` Tool actions already executed this subtask: ${completedActions.slice(-12).join('; ')}. Do NOT claim files listed there were not inspected.`
       : '';
-  return `Stop calling tools now. Using only the file contents and tool results already gathered above, write a concise, non-repetitive factual summary of what you found or changed (listing exact paths and any blockers). Never claim an edit succeeded if the edit tool failed.${actionsNote}`;
+  return `Stop calling tools now. Do NOT re-open <think>. Using only the file contents and tool results already visible above, immediately write a concise, non-repetitive factual summary of what you found or changed (listing exact paths, concrete issues observed, and any blockers or compacted/unseen sections). Never guess contents of files you did not see in full, and never claim an edit succeeded if the edit tool failed.${actionsNote}`;
 }
 
 export function buildSwarmRepetitionRecoveryPrompt(options: {
@@ -815,7 +946,7 @@ export function formatSwarmBatchResultForPlanner(params: {
       id: t.id,
       title: t.title,
       status: t.status,
-      summary: t.summary.slice(0, 1200),
+      summary: t.summary.slice(0, 2800),
       files_modified: t.filesModified,
       tool_actions: t.toolActions.slice(0, 10),
       ...(t.failedActions && t.failedActions.length > 0
@@ -828,7 +959,7 @@ export function formatSwarmBatchResultForPlanner(params: {
         ? 'One or more worker subtasks failed (check `status`, `failed_actions`, and `files_modified` carefully — do NOT trust claims of unverified edits). Handle failed edits directly yourself or inspect the target file before wrapping up. Do NOT re-run swarm for the same completed step.'
         : allModified.length > 0
           ? 'Review the worker summaries and changed files (e.g. git_diff, read_file_lines, or run_check) before wrapping up. Do NOT re-run swarm for this completed step.'
-          : 'Review the worker findings above and proceed directly to the next step of your plan (do NOT re-run swarm for this completed step).',
+          : 'Summarize ONLY the concrete worker findings actually reported above (do NOT invent or assume unmentioned issues in other files). Proceed directly to the next step of your plan (do NOT re-run swarm for this completed step).',
   });
 }
 

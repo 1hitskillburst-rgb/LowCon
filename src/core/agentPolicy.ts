@@ -814,7 +814,7 @@ export function buildFinalRoundWrapUpPrompt(maxRounds: number): string {
 }
 
 const UNFULFILLED_PROMISE_ACTION_RE =
-  /\b(?:let me|i(?:'ll| will|'m going to)|now let me|now i(?:'ll| will)|next,?\s+(?:let me|i(?:'ll| will)))\s+(?:check|read|inspect|open|search|find|list|look\s+(?:at|into|up)|examine|edit|fix|patch|update|modify|write|create|run|test|verify|restart|reload|launch|start|debug|trace)\b/i;
+  /\b(?:let me|i(?:'ll| will|'m going to)|now let me|now i(?:'ll| will)|next,?\s+(?:let me|i(?:'ll| will)))\s+(?:(?:start|begin|proceed|continue)\s+(?:by|with)\s+)?(?:check(?:ing)?|read(?:ing)?|inspect(?:ing)?|open(?:ing)?|search(?:ing)?|find(?:ing)?|list(?:ing)?|look(?:ing)?\s+(?:at|into|up)|examin(?:e|ing)|edit(?:ing)?|fix(?:ing)?|patch(?:ing)?|updat(?:e|ing)|modif(?:y|ying)|writ(?:e|ing)|creat(?:e|ing)|run(?:ning)?|test(?:ing)?|verif(?:y|ying)|restart(?:ing)?|reload(?:ing)?|launch(?:ing)?|start(?:ing)?|debug(?:ging)?|trac(?:e|ing))\b/i;
 
 /**
  * Detects when an Agent response stops cleanly without emitting any tool call right after

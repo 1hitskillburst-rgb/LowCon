@@ -220,6 +220,41 @@ export function buildContinuationInstruction(partialContent: string, tailChars =
   return `Your previous response stopped at the token limit mid-output. Continue seamlessly from the exact end below without repeating any text, headings, or code already written:\n\n[Already written tail]\n${tail}`;
 }
 
+const COMPACTED_TOOL_NOTE_RE =
+  /"note"\s*:\s*"Older\s+(?:read|batch read|directory listing|search results|git output|web search|fetched webpage|vault search|swarm output)\s+compacted/i;
+
+/**
+ * Detects whether a `role: "tool"` message payload was compacted into a stub
+ * or is a suppression marker rather than verbatim file/tool content.
+ */
+export function isCompactedToolResultContent(content: string | null | undefined): boolean {
+  if (typeof content !== 'string' || !content.trim()) return true;
+  if (COMPACTED_TOOL_NOTE_RE.test(content)) return true;
+  if (/"status"\s*:\s*"already_in_context"/i.test(content)) return true;
+  if (/"compacted"\s*:\s*true/i.test(content)) return true;
+  if (/"truncated_for_budget"\s*:\s*true/i.test(content)) return true;
+  return false;
+}
+
+/**
+ * Checks whether a prior read-only tool call's verbatim (uncompacted) result is
+ * actually still present in the active `structuredMessages` sent to the model.
+ * Prevents `already_in_context` deadlocks after compaction or silent turn trimming.
+ */
+export function isReadResultVerbatimInMessages(
+  messages: ReadonlyArray<{ role?: string; tool_call_id?: string; content?: unknown }> | undefined,
+  toolCallId: string | undefined,
+): boolean {
+  if (!messages || !toolCallId) return false;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg && msg.role === 'tool' && msg.tool_call_id === toolCallId) {
+      return typeof msg.content === 'string' && !isCompactedToolResultContent(msg.content);
+    }
+  }
+  return false;
+}
+
 /**
  * Trims any accidental overlap when a continuation pass echoes the trailing
  * phrase or lines of the already-streamed response.
@@ -241,6 +276,11 @@ export function dedupeContinuationOverlap(existingContent: string, nextChunk: st
       const idx = nextChunk.indexOf(lastLine);
       return nextChunk.slice(idx + lastLine.length).replace(/^\r?\n/, '');
     }
+  }
+  // Prevent gluing a brand-new sentence directly onto the end of a sentence terminator
+  // (e.g. "first." + "Yes — continuing...") when no exact prefix overlap was matched.
+  if (/[.!?]$/.test(existingContent.trimEnd()) && /^[A-Z]/.test(nextChunk)) {
+    return `\n\n${nextChunk}`;
   }
   return nextChunk;
 }
