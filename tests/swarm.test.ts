@@ -10,7 +10,7 @@ import {
   resolveAgentExecutionProfile,
 } from '../src/core/agentPolicy.ts';
 import { buildReadToolSignature } from '../src/core/continuation.ts';
-import { InferenceController } from '../src/core/inference.ts';
+import { InferenceController, stripFallbackToolCallMarkup } from '../src/core/inference.ts';
 import {
   reconcilePlanStepsAfterToolAction,
   selectOptInLocalAndMcpTools,
@@ -23,7 +23,9 @@ import {
 } from '../src/core/repetitionGuard.ts';
 import { createDefaultSettings } from '../src/core/storage.ts';
 import {
+  AUTO_SWARM_WORKER_ID,
   buildSwarmRepetitionRecoveryPrompt,
+  buildSwarmToolDefinition,
   buildSwarmWorkerRoundSignature,
   buildSwarmWorkerSystemPrompt,
   buildSwarmWorkerTaskPrompt,
@@ -33,6 +35,7 @@ import {
   formatSwarmTriggerDisplay,
   hasExplicitSwarmIntent,
   hasExplicitSwarmRequest,
+  isAutoSwarmWorker,
   isSwarmRunActive,
   listAvailableSwarmWorkers,
   parseSwarmToolArgs,
@@ -833,5 +836,125 @@ test('swarm follow-up intent, plan reconciliation, edit verification, and wrap-u
   assert.equal(formatted.status, 'error');
   assert.equal(formatted.tasks[0].failed_actions?.length, 1);
   assert.match(formatted.next_step, /Do NOT re-run swarm/i);
+});
+
+test('compactOlderAgentToolTurns keeps swarm summaries, stripFallbackToolCallMarkup removes Gemma 4 tokens, and Auto swarm worker selection works', () => {
+  // 1. Compaction preserves swarm subtask summaries, errors, and failed_actions (never leaves planner blind!)
+  const swarmJson = formatSwarmBatchResultForPlanner({
+    workerDisplayName: 'Nemotron 4B',
+    backendType: 'lowcon_local',
+    durationMs: 4200,
+    tasks: [
+      {
+        id: 't1',
+        title: 'Investigate bug',
+        status: 'ok',
+        summary: 'Found missing #clickMe button ID in index.html matching app.js L146.',
+        filesModified: [],
+        toolActions: ['Read app.js L1-200'],
+      },
+    ],
+  });
+  const compacted = compactOlderAgentToolTurns(
+    [
+      { role: 'assistant', content: '', toolCalls: [{ id: 's1', type: 'function', function: { name: 'swarm', arguments: '{}' } }] },
+      { role: 'tool', name: 'swarm', content: swarmJson },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'r1', type: 'function', function: { name: 'read_file_lines', arguments: '{}' } }] },
+      { role: 'tool', name: 'read_file_lines', content: '{"status":"ok"}' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'r2', type: 'function', function: { name: 'search_in_files', arguments: '{}' } }] },
+      { role: 'tool', name: 'search_in_files', content: '{"status":"ok"}' },
+    ],
+    1,
+  );
+  const kept = JSON.parse(compacted[1].content ?? '{}') as { tasks?: Array<{ summary?: string }> };
+  assert.match(kept.tasks?.[0]?.summary ?? '', /missing #clickMe button ID/i);
+
+  // 2. Gemma 4 leaked tokens are stripped cleanly
+  assert.equal(stripFallbackToolCallMarkup('<|tool_call>'), '');
+  assert.equal(stripFallbackToolCallMarkup('Checking files.\n<|tool_call|>'), 'Checking files.');
+  assert.equal(stripFallbackToolCallMarkup('<|channel>thought\nOkay done.<channel|>'), 'Okay done.');
+
+  // 3. Default mode inference picks read_only for investigation tasks & parses worker_model
+  const parsedArgs = parseSwarmToolArgs(
+    JSON.stringify({
+      worker_model: 'Fast 3B',
+      tasks: [
+        { title: 'Investigate clicker bug', instructions: 'Analyze app.js and report findings.' },
+        { title: 'Fix click handler', instructions: 'Edit app.js to bind click event.' },
+      ],
+    }),
+  );
+  assert.equal(parsedArgs.ok, true);
+  if (parsedArgs.ok) {
+    assert.equal(parsedArgs.args.workerModel, 'Fast 3B');
+    assert.equal(parsedArgs.args.tasks[0].mode, 'read_only');
+    assert.equal(parsedArgs.args.tasks[1].mode, 'edit');
+  }
+
+  // 4. Auto worker mode lists models with speed/size tiers and resolves planner choice or fastest fallback
+  const settings = createDefaultSettings();
+  settings.activeBackendType = 'lowcon_local';
+  settings.swarm = { enabled: true, workerModelId: AUTO_SWARM_WORKER_ID, maxWorkersPerBatch: 4, maxWorkerToolRounds: 6 };
+  assert.equal(isAutoSwarmWorker(settings), true);
+
+  const planner = makeGgufWorkerProfile({
+    id: 'lowcon_gguf_gemma-4-12b.gguf',
+    name: 'Gemma 4 12B',
+    fileSizeBytes: 6.5 * 1024 ** 3,
+  });
+  const fastWorker = makeGgufWorkerProfile({
+    id: 'lowcon_gguf_nanbeige-3b.gguf',
+    name: 'Fast 3B',
+    fileSizeBytes: 3.1 * 1024 ** 3,
+  });
+  const midWorker = makeGgufWorkerProfile({
+    id: 'lowcon_gguf_qwen-9b.gguf',
+    name: 'Qwen 9B',
+    fileSizeBytes: 5.2 * 1024 ** 3,
+  });
+  const models = [planner, fastWorker, midWorker];
+  assert.equal(canEnableSwarmTool(settings, planner), true);
+
+  const opts = listAvailableSwarmWorkers(settings, models);
+  const dynamicDef = buildSwarmToolDefinition({
+    allowModelChoice: true,
+    workerOptions: opts,
+    activeModelId: planner.id,
+  });
+  assert.match(dynamicDef.function.description, /Fast 3B/);
+  assert.match(dynamicDef.function.description, /Qwen 9B/);
+  assert.match(dynamicDef.function.description, /fast\/light/);
+  assert.doesNotMatch(dynamicDef.function.description, /Gemma 4 12B/);
+
+  const pickedMid = resolveSwarmWorkerTarget(settings, models, planner, 'Qwen 9B');
+  assert.equal(pickedMid.ok, true);
+  if (pickedMid.ok) {
+    assert.equal(pickedMid.target.id, midWorker.id);
+  }
+  const pickedFallback = resolveSwarmWorkerTarget(settings, models, planner);
+  assert.equal(pickedFallback.ok, true);
+  if (pickedFallback.ok) {
+    assert.equal(pickedFallback.target.id, fastWorker.id);
+  }
+
+  // 5. SettingsView renders Auto option
+  const settingsHtml = renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      settings,
+      models,
+      activeModel: planner,
+      diagnosticEntries: [],
+      isTestingConnection: false,
+      onUpdateSettings: () => {},
+      onSwitchBackend: () => {},
+      onTestLmStudioConnection: async () => {},
+      onSelectLmModel: () => {},
+      onLockVault: async () => ({ ok: true }),
+      onClearDiagnostics: () => {},
+      initialCategory: 'tools',
+    }),
+  );
+  assert.match(settingsHtml, /value="auto"/);
+  assert.match(settingsHtml, /Auto — Let planner model choose/);
 });
 

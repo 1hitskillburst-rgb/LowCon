@@ -2453,7 +2453,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <SettingRow
                         htmlFor="swarm-worker-model-select"
                         title="Worker model"
-                        description="Runs sequentially in freed GPU VRAM for delegated subtasks. Pick a smaller, faster local model than your planner."
+                        description="Choose Auto to let the planner LLM pick the best worker per task based on speed and intelligence, or pin a specific local model."
                       >
                         <select
                           id="swarm-worker-model-select"
@@ -2470,6 +2470,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             {swarmWorkerOptions.length > 0
                               ? 'Select a worker model...'
                               : 'No local GGUF or connected server models found yet'}
+                          </option>
+                          <option value="auto">
+                            Auto — Let planner model choose (speed vs. intelligence)
                           </option>
                           {swarmWorkerOptions.map((opt) => (
                             <option key={opt.id} value={opt.id}>

@@ -15,6 +15,7 @@ import {
 } from './types';
 
 export const SWARM_TOOL_NAME = 'swarm';
+export const AUTO_SWARM_WORKER_ID = 'auto';
 
 export type SwarmTaskMode = 'read_only' | 'edit';
 
@@ -29,6 +30,7 @@ export interface SwarmSubtaskSpec {
 export interface ParsedSwarmArgs {
   tasks: SwarmSubtaskSpec[];
   reviewFocus?: string;
+  workerModel?: string;
 }
 
 export interface SwarmWorkerOption {
@@ -94,12 +96,71 @@ export const SWARM_TOOL_DEFINITION: ToolDefinition = {
           type: 'string',
           description: 'Optional focus note for what the worker summaries should highlight.',
         },
+        worker_model: {
+          type: 'string',
+          description:
+            'Optional worker model ID or name when Auto worker selection is enabled (pick based on speed vs. intelligence for the task).',
+        },
       },
       required: ['tasks'],
       additionalProperties: false,
     },
   },
 };
+
+function classifyWorkerSpeedTier(fileSizeBytes?: number): string {
+  if (!fileSizeBytes || fileSizeBytes <= 0) return 'server-managed';
+  const gib = fileSizeBytes / 1024 ** 3;
+  if (gib <= 4.8) return 'fast/light';
+  if (gib <= 6.8) return 'balanced';
+  return 'capable/heavier';
+}
+
+export function isAutoSwarmWorker(settings: Pick<AppSettings, 'swarm'>): boolean {
+  return settings.swarm?.workerModelId?.trim() === AUTO_SWARM_WORKER_ID;
+}
+
+/**
+ * Formats a compact catalog of available worker models with speed/size/capability cues
+ * so the orchestrator can pick the right subagent model per batch in Auto mode.
+ */
+export function buildSwarmWorkerCatalogNote(
+  options: readonly SwarmWorkerOption[],
+  activeModelId?: string,
+): string {
+  const candidates = options.filter((o) => !activeModelId || o.id !== activeModelId);
+  const pool = candidates.length > 0 ? candidates : options;
+  if (pool.length === 0) return '';
+  const lines = pool.slice(0, 12).map((o) => {
+    const tier = classifyWorkerSpeedTier(o.fileSizeBytes);
+    const sizeLabel = o.fileSizeBytes && o.fileSizeBytes > 0
+      ? `${(o.fileSizeBytes / 1024 ** 3).toFixed(1)} GiB`
+      : o.detail;
+    return `- "${o.id}" (${o.label}, ${sizeLabel}, ${tier})`;
+  });
+  return `Available worker models for worker_model (pick fast/light for quick scans/reads, balanced or capable for tricky edits):\n${lines.join('\n')}`;
+}
+
+export function buildSwarmToolDefinition(options?: {
+  allowModelChoice?: boolean;
+  workerOptions?: readonly SwarmWorkerOption[];
+  activeModelId?: string;
+}): ToolDefinition {
+  if (!options?.allowModelChoice) {
+    return SWARM_TOOL_DEFINITION;
+  }
+  const catalog = buildSwarmWorkerCatalogNote(options.workerOptions ?? [], options.activeModelId);
+  const desc = catalog
+    ? `${SWARM_TOOL_DEFINITION.function.description}\n\n${catalog}`
+    : SWARM_TOOL_DEFINITION.function.description;
+  return {
+    type: 'function',
+    function: {
+      ...SWARM_TOOL_DEFINITION.function,
+      description: desc,
+    },
+  };
+}
 
 export function isSwappableBackend(backendType: BackendType | string | undefined): boolean {
   return (
@@ -235,6 +296,19 @@ export function canEnableSwarmTool(
   return isSwappableBackend(activeBackend);
 }
 
+const SWARM_READ_ONLY_VERB_RE =
+  /\b(analy[sz]e|investigate|inspect|audit|review|report|check|find|identify|explain|understand|explore|diagnose|summarize|verify|look\s+into)\b/i;
+const SWARM_EDIT_VERB_RE =
+  /\b(edit|fix|patch|modify|write|create|update|delete|remove|refactor|implement|rewrite|replace|add\s+a\b)\b/i;
+
+function inferDefaultSwarmTaskMode(title: string, instructions: string): SwarmTaskMode {
+  const text = `${title} ${instructions}`;
+  if (SWARM_READ_ONLY_VERB_RE.test(text) && !SWARM_EDIT_VERB_RE.test(text)) {
+    return 'read_only';
+  }
+  return 'edit';
+}
+
 export function parseSwarmToolArgs(
   rawArgs: string,
   maxTasks = 4,
@@ -265,7 +339,12 @@ export function parseSwarmToolArgs(
     }
     const rawId = typeof rec.id === 'string' ? rec.id.trim() : '';
     const rawMode = typeof rec.mode === 'string' ? rec.mode.trim().toLowerCase() : '';
-    const mode: SwarmTaskMode = rawMode === 'read_only' ? 'read_only' : 'edit';
+    const mode: SwarmTaskMode =
+      rawMode === 'read_only'
+        ? 'read_only'
+        : rawMode === 'edit'
+          ? 'edit'
+          : inferDefaultSwarmTaskMode(title, instructions);
     const rawFiles = Array.isArray(rec.target_files)
       ? rec.target_files
       : Array.isArray(rec.targetFiles)
@@ -289,12 +368,19 @@ export function parseSwarmToolArgs(
     typeof parsed.review_focus === 'string' && parsed.review_focus.trim()
       ? parsed.review_focus.trim().slice(0, 400)
       : undefined;
+  const workerModel =
+    typeof parsed.worker_model === 'string' && parsed.worker_model.trim()
+      ? parsed.worker_model.trim().slice(0, 300)
+      : typeof parsed.workerModel === 'string' && parsed.workerModel.trim()
+        ? parsed.workerModel.trim().slice(0, 300)
+        : undefined;
 
   return {
     ok: true,
     args: {
       tasks,
       ...(reviewFocus ? { reviewFocus } : {}),
+      ...(workerModel ? { workerModel } : {}),
     },
   };
 }
@@ -369,6 +455,7 @@ export function resolveSwarmWorkerTarget(
   settings: AppSettings,
   models: ModelProfile[],
   activeModel?: ModelProfile,
+  requestedWorkerId?: string,
 ): { ok: true; target: SwarmWorkerTarget } | { ok: false; error: string } {
   const activeBackend = activeModel?.backendType ?? settings.activeBackendType;
   if (!isInProcessTestProfile(activeModel) && !isSwappableBackend(activeBackend)) {
@@ -379,12 +466,48 @@ export function resolveSwarmWorkerTarget(
     };
   }
 
-  const workerId = settings.swarm?.workerModelId?.trim() ?? '';
-  if (!workerId) {
+  const configuredId = settings.swarm?.workerModelId?.trim() ?? '';
+  const isAutoMode = configuredId === AUTO_SWARM_WORKER_ID;
+  if (!configuredId) {
     return {
       ok: false,
-      error: 'No Swarm worker model is selected. Choose a small worker model in Settings -> Files & Tools -> Sequential Swarm.',
+      error: 'No Swarm worker model is selected. Choose Auto or a worker model in Settings -> Files & Tools -> Sequential Swarm.',
     };
+  }
+
+  let workerId = configuredId;
+  if (isAutoMode) {
+    const available = listAvailableSwarmWorkers(settings, models);
+    if (available.length === 0) {
+      return {
+        ok: false,
+        error: 'Auto Swarm could not find any available local GGUF or connected server worker models.',
+      };
+    }
+    const nonSelf = available.filter((o) => !activeModel || o.id !== activeModel.id);
+    const pool = nonSelf.length > 0 ? nonSelf : available;
+    const reqTrimmed = requestedWorkerId?.trim() ?? '';
+    let chosen: SwarmWorkerOption | undefined;
+    if (reqTrimmed) {
+      const reqLower = reqTrimmed.toLowerCase();
+      chosen =
+        pool.find((o) => o.id === reqTrimmed || getCanonicalModelKey(o.id) === getCanonicalModelKey(reqTrimmed)) ??
+        pool.find((o) => o.label.toLowerCase() === reqLower) ??
+        pool.find(
+          (o) =>
+            o.label.toLowerCase().includes(reqLower) ||
+            o.id.toLowerCase().includes(reqLower),
+        );
+    }
+    if (!chosen) {
+      // Fallback: pick the fastest/smallest suitable worker model (preferring non-zero file size)
+      chosen = [...pool].sort((a, b) => {
+        const sa = a.fileSizeBytes && a.fileSizeBytes > 0 ? a.fileSizeBytes : Number.MAX_SAFE_INTEGER;
+        const sb = b.fileSizeBytes && b.fileSizeBytes > 0 ? b.fileSizeBytes : Number.MAX_SAFE_INTEGER;
+        return sa - sb;
+      })[0];
+    }
+    workerId = chosen.id;
   }
 
   // Match explicit ModelProfile (e.g., lowcon_gguf_* or in-process test profile)

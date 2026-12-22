@@ -704,6 +704,8 @@ export function stripFallbackToolCallMarkup(
   if (!text) return '';
   let cleaned = text
     .replace(/<(?:tool_call|function_call)\b[\s\S]*?(?:<\/(?:tool_call|function_call)>|$)/gi, '')
+    .replace(/<\|tool_call\|?>[\s\S]*?(?:<\|\/tool_call\|?>|<\/tool_call>|tool_call\|>|$)/gi, '')
+    .replace(/<\|tool_call\|?>|<\|\/tool_call\|?>|<\|tool_response\|?>|<\|channel>\s*thought\b|<channel\|>/gi, '')
     .replace(/<function=[a-zA-Z0-9_.-]+\s*>[\s\S]*?(?:<\/function>|$)/gi, '')
     .replace(/\[TOOL_CALLS\][\s\S]*$/i, '')
     .replace(/<\|python_tag\|>[\s\S]*$/i, '')

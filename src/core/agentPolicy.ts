@@ -654,6 +654,7 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
 
     if (tool === 'swarm') {
       const tasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+      const summaryCap = aggressive ? 320 : 650;
       return JSON.stringify({
         status,
         worker_model: parsed.worker_model,
@@ -662,16 +663,40 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
         files_modified: Array.isArray(parsed.files_modified)
           ? parsed.files_modified.slice(0, 8)
           : [],
-        tasks: tasks.slice(0, aggressive ? 3 : 6).map((t) =>
-          t && typeof t === 'object'
-            ? {
-                id: (t as { id?: unknown }).id,
-                title: (t as { title?: unknown }).title,
-                status: (t as { status?: unknown }).status,
-              }
-            : t,
-        ),
-        note: 'Older swarm output compacted.',
+        tasks: tasks.slice(0, aggressive ? 4 : 6).map((t) => {
+          if (!t || typeof t !== 'object') return t;
+          const rec = t as {
+            id?: unknown;
+            title?: unknown;
+            status?: unknown;
+            summary?: unknown;
+            error?: unknown;
+            failed_actions?: unknown;
+            files_modified?: unknown;
+          };
+          const rawSummary = typeof rec.summary === 'string' ? rec.summary.trim() : '';
+          return {
+            id: rec.id,
+            title: rec.title,
+            status: rec.status,
+            ...(rawSummary
+              ? {
+                  summary:
+                    rawSummary.length > summaryCap
+                      ? `${rawSummary.slice(0, summaryCap - 3)}...`
+                      : rawSummary,
+                }
+              : {}),
+            ...(Array.isArray(rec.files_modified) && rec.files_modified.length > 0
+              ? { files_modified: rec.files_modified.slice(0, 6) }
+              : {}),
+            ...(Array.isArray(rec.failed_actions) && rec.failed_actions.length > 0
+              ? { failed_actions: rec.failed_actions.slice(0, 3) }
+              : {}),
+            ...(typeof rec.error === 'string' && rec.error ? { error: rec.error.slice(0, 200) } : {}),
+          };
+        }),
+        ...(typeof parsed.next_step === 'string' ? { next_step: parsed.next_step } : {}),
       });
     }
 

@@ -1,6 +1,12 @@
 import type { AgentExecutionProfile } from './agentPolicy';
 import { isLocalEndpoint } from './privacy';
-import { canEnableSwarmTool, SWARM_TOOL_DEFINITION, SWARM_TOOL_NAME } from './swarm';
+import {
+  buildSwarmToolDefinition,
+  canEnableSwarmTool,
+  isAutoSwarmWorker,
+  SWARM_TOOL_NAME,
+  type SwarmWorkerOption,
+} from './swarm';
 import { parseToolArgumentsJson } from './tools';
 import type {
   AgentPlanStep,
@@ -813,6 +819,8 @@ export function selectOptInLocalAndMcpTools(
     modelContextLimit?: number;
     includeSwarm?: boolean;
     userMessage?: string;
+    swarmWorkerOptions?: readonly SwarmWorkerOption[];
+    activeModelId?: string;
   },
 ): {
   definitions: ToolDefinition[];
@@ -902,7 +910,13 @@ export function selectOptInLocalAndMcpTools(
         activeBackendType: settings.activeBackendType ?? 'lm_studio',
       }));
   if (includeSwarm) {
-    definitions.push(SWARM_TOOL_DEFINITION);
+    definitions.push(
+      buildSwarmToolDefinition({
+        allowModelChoice: isAutoSwarmWorker(settings),
+        workerOptions: options?.swarmWorkerOptions,
+        activeModelId: options?.activeModelId,
+      }),
+    );
   }
   if (includeRunCheck) {
     definitions.push(RUN_CHECK_TOOL_DEFINITION);
