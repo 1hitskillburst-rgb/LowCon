@@ -1330,6 +1330,40 @@ test('Auto Context mode picks best-fit context per model and hardware VRAM, resp
   assert.ok(resGemmaExact.contextLimit >= 32768, `Expected >=32768 for Gemma 4 exact, got ${resGemmaExact.contextLimit}`);
   assert.equal(resGemmaLegacy.contextLimit, resGemmaExact.contextLimit);
 
+  // 1c. Qwen 3.5 / LowCon 1.3 hybrid Gated DeltaNet + full attention (1 in 4 KV layers)
+  // must NOT overestimate KV by 4× — LowCon 1.3 4B & Qwen 3.5 9B both fit 64K on a 12 GB GPU.
+  const lowcon4BExact = {
+    id: 'lowcon_gguf_lowcon1.3-4b.gguf',
+    name: 'LowCon 1.3 4B',
+    architecture: 'qwen35',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 262144,
+    fileSizeBytes: 4.29 * 1024 ** 3,
+    mmprojPath: 'mmproj.gguf',
+    mmprojSizeBytes: 644 * 1024 ** 2,
+    kvGeometry: {
+      blockCount: 33,
+      headCountKv: 4,
+      keyLength: 256,
+      valueLength: 256,
+      globalLayerCount: 9,
+      globalHeadCountKv: 4,
+    },
+  };
+  const lowcon4BLegacy = {
+    id: 'lowcon_gguf_lowcon1.3-4b.gguf',
+    name: 'LowCon 1.3 4B',
+    architecture: 'qwen35',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 262144,
+    fileSizeBytes: 4.29 * 1024 ** 3,
+    mmprojPath: 'mmproj.gguf',
+    mmprojSizeBytes: 644 * 1024 ** 2,
+    kvGeometry: { blockCount: 33, headCountKv: 4, keyLength: 256, valueLength: 256 },
+  };
+  assert.equal(resolveAutoContextLimit({ model: lowcon4BExact, vramTotalBytes: vram12Gb }).contextLimit, 65536);
+  assert.equal(resolveAutoContextLimit({ model: lowcon4BLegacy, vramTotalBytes: vram12Gb }).contextLimit, 65536);
+
   // 2. Respects explicit per-model load override
   const pinnedRes = resolveAutoContextLimit({
     model: mid9B,

@@ -517,6 +517,16 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
   const swaKeyLength = Math.floor(getArchNum('attention.key_length_swa')) || keyLength;
   const swaValueLength = Math.floor(getArchNum('attention.value_length_swa')) || swaKeyLength;
 
+  // Hybrid recurrent / SSM + full-attention models (e.g. Qwen 3.5 / Gated DeltaNet):
+  // only the full-attention layers hold a growing KV cache; recurrent layers use a
+  // tiny constant-size state.
+  const rawRecurrent = getArchVal('attention.recurrent_layers');
+  const recurrentArr =
+    Array.isArray(rawRecurrent) && rawRecurrent.length > 0
+      ? rawRecurrent.map((v) => v === true || (typeof v === 'number' && v !== 0))
+      : null;
+  const fullAttnInterval = Math.floor(getArchNum('full_attention_interval'));
+
   let hybridKvFields = null;
   if (blockCount > 0 && swaWindow > 0 && swaPatternArr) {
     let globalLayerCount = 0;
@@ -542,6 +552,29 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
       swaWindow,
       swaKeyLength,
       swaValueLength,
+    };
+  } else if (blockCount > 0 && recurrentArr) {
+    let globalLayerCount = 0;
+    let globalKvSum = 0;
+    for (let i = 0; i < Math.min(blockCount, recurrentArr.length); i += 1) {
+      if (!recurrentArr[i]) {
+        const layerKv =
+          headCountKvArr && i < headCountKvArr.length ? headCountKvArr[i] : headCountKv;
+        globalLayerCount += 1;
+        globalKvSum += layerKv;
+      }
+    }
+    if (globalLayerCount > 0) {
+      hybridKvFields = {
+        globalLayerCount,
+        globalHeadCountKv: Math.round((globalKvSum / globalLayerCount) * 100) / 100,
+      };
+    }
+  } else if (blockCount > 0 && fullAttnInterval > 1) {
+    const globalLayerCount = Math.max(1, Math.floor(blockCount / fullAttnInterval));
+    hybridKvFields = {
+      globalLayerCount,
+      globalHeadCountKv: headCountKv,
     };
   } else if (blockCount > 0 && headCountKvArr && headCountKvArr.length > 0) {
     const sumKv = headCountKvArr.slice(0, blockCount).reduce((acc, n) => acc + n, 0);

@@ -565,6 +565,17 @@ export function estimateGgufVramUsage(params: {
         g.globalLayerCount * g.globalHeadCountKv * (g.keyLength * bK + g.valueLength * bV);
       kvCacheBytes = Math.round(safeCtx * perTokenBytes * offloadFraction);
     } else if (
+      /qwen[-_\s]*3\.?5/i.test(`${params.architecture || ''} ${params.modelName || ''}`) &&
+      g.blockCount >= 16
+    ) {
+      // Legacy cached Qwen 3.5 (hybrid Gated DeltaNet + full attention) profile scanned
+      // before `full_attention_interval` / `attention.recurrent_layers` support:
+      // only 1 in 4 layers holds a growing KV cache.
+      const globalLayers = Math.max(1, Math.floor(g.blockCount / 4));
+      const perTokenBytes =
+        globalLayers * g.headCountKv * (g.keyLength * bK + g.valueLength * bV);
+      kvCacheBytes = Math.round(safeCtx * perTokenBytes * offloadFraction);
+    } else if (
       /gemma[-_\s]*4/i.test(`${params.architecture || ''} ${params.modelName || ''}`) &&
       g.blockCount >= 32 &&
       g.headCountKv >= 8 &&

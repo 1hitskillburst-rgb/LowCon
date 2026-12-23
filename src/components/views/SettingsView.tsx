@@ -1461,8 +1461,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   );
                   const modelSortOrder = resolveModelSortOrder(settings.modelSortOrder);
                   const effectiveCtx = activeModel
-                    ? getEffectiveContextLimit(activeModel, settings.contextLimitOverride)
-                    : settings.contextLimitOverride;
+                    ? getEffectiveContextLimit(activeModel, activeContextSetting)
+                    : activeContextSetting;
                   const sortedLmModels = sortAndPinLmModels(visibleLmModels, {
                     pinnedModels: settings.pinnedModels,
                     sortOrder: modelSortOrder,

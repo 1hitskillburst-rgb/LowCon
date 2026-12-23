@@ -32,6 +32,7 @@ import type { LocalGgufRuntimeStatus } from '../../core/inference';
 import {
   estimateGgufVramUsage,
   FLASH_ATTENTION_MODES,
+  getActiveContextLimitOverride,
   getModelLoadOverride,
   isEffectiveFlashAttentionForcedOn,
   KV_CACHE_TYPES,
@@ -65,6 +66,7 @@ interface ModelsViewProps {
   activeModelId: string;
   workerStatus: WorkerStatus;
   globalContextOverride: number;
+  contextLimitMode?: 'manual' | 'auto';
   lmStudioEndpoint: string;
   activeBackendType?: BackendType;
   localGgufSettings?: LocalGgufSettings;
@@ -225,6 +227,8 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
       gpuVram?.freeBytes,
       gpuVram?.totalBytes,
       model.fileSizeBytes,
+      model.architecture,
+      model.name,
       model.kvGeometry,
       model.mmprojPath,
       model.mmprojSizeBytes,
@@ -870,6 +874,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   activeModelId,
   workerStatus,
   globalContextOverride,
+  contextLimitMode = 'manual',
   lmStudioEndpoint,
   activeBackendType,
   localGgufSettings,
@@ -1607,10 +1612,19 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                         const isLoadedInWorker = loadedModelId === model.id;
                         const isSelectedActive = activeModelId === model.id;
                         const isExpanded = Boolean(expandedGgufIds[model.id]);
+                        const rowGlobalCtx = getActiveContextLimitOverride(
+                          model,
+                          {
+                            contextLimitOverride: globalContextOverride,
+                            contextLimitMode,
+                            localGguf: localGgufSettings,
+                          },
+                          activeGpuVram?.totalBytes ?? null,
+                        );
                         const effectiveCfg = resolveEffectiveGgufLoadSettings(
                           model,
                           localGgufSettings,
-                          globalContextOverride,
+                          rowGlobalCtx,
                         );
                         const effectiveLimit = effectiveCfg.contextLength;
 
@@ -1790,7 +1804,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                                 autoOrigin={autoOrigin}
                                 hasCustomIcon={hasCustomIcon}
                                 availableMmprojFiles={availableMmprojFiles}
-                                globalContextOverride={globalContextOverride}
+                                globalContextOverride={rowGlobalCtx}
                                 localGgufSettings={localGgufSettings}
                                 onUpdateLocalGgufSettings={onUpdateLocalGgufSettings}
                                 ggufRuntimeStatus={ggufRuntimeStatus}
@@ -2011,7 +2025,15 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                   const isSelectedActive = activeModelId === model.id;
                   const effectiveLimit = Math.min(
                     model.contextOverride ?? model.contextLimit,
-                    globalContextOverride,
+                    getActiveContextLimitOverride(
+                      model,
+                      {
+                        contextLimitOverride: globalContextOverride,
+                        contextLimitMode,
+                        localGguf: localGgufSettings,
+                      },
+                      activeGpuVram?.totalBytes ?? null,
+                    ),
                   );
                   const providerMeta = getLocalProviderMeta(model.backendType);
                   const { activeOrigin } = resolveProfileIconOrigin(model, modelIconOverrides);
