@@ -67,7 +67,7 @@ export const SWARM_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: SWARM_TOOL_NAME,
     description:
-      'HIGH-OVERHEAD BATCH SUBAGENT TOOL. Swapping models unloads you from VRAM and clears your cache. ONLY call swarm when the user explicitly asks for swarm/subagent delegation, OR the task obviously splits into 3+ independent, repetitive multi-file subtasks (bulk edits, multi-file audits, batch tests) that you cannot finish directly in a few tool calls. Before calling swarm, write a brief 1–2 line note telling the user what you are delegating. NEVER call swarm for normal questions, single-file reads/edits, quick lookups, or small fixes—handle those yourself.',
+      'HIGH-OVERHEAD BATCH SUBAGENT TOOL. Swapping models unloads you from VRAM and clears your cache. ONLY call swarm when the user explicitly asks for swarm/subagent delegation, OR the task obviously splits into 3+ independent, repetitive multi-file subtasks (bulk edits, multi-file audits, batch tests) that you cannot finish directly in a few tool calls. Keep subtasks non-overlapping (do NOT split one file across multiple read subtasks, and do NOT re-read delegated files yourself unless a subtask fails). Before calling swarm, write a brief 1–2 line note telling the user what you are delegating. NEVER call swarm for normal questions, single-file reads/edits, quick lookups, or small fixes—handle those yourself.',
     parameters: {
       type: 'object',
       properties: {
@@ -932,6 +932,7 @@ export function formatSwarmBatchResultForPlanner(params: {
         : 'error';
 
   const allModified = Array.from(new Set(tasks.flatMap((t) => t.filesModified)));
+  const perTaskSummaryCap = tasks.length <= 1 ? 1400 : 900;
 
   return JSON.stringify({
     status: overallStatus,
@@ -946,9 +947,9 @@ export function formatSwarmBatchResultForPlanner(params: {
       id: t.id,
       title: t.title,
       status: t.status,
-      summary: t.summary.slice(0, 2800),
+      summary: t.summary.slice(0, perTaskSummaryCap),
       files_modified: t.filesModified,
-      tool_actions: t.toolActions.slice(0, 10),
+      tool_actions: t.toolActions.slice(0, 6),
       ...(t.failedActions && t.failedActions.length > 0
         ? { failed_actions: t.failedActions.slice(0, 5) }
         : {}),
@@ -958,8 +959,8 @@ export function formatSwarmBatchResultForPlanner(params: {
       failedCount > 0
         ? 'One or more worker subtasks failed (check `status`, `failed_actions`, and `files_modified` carefully — do NOT trust claims of unverified edits). Handle failed edits directly yourself or inspect the target file before wrapping up. Do NOT re-run swarm for the same completed step.'
         : allModified.length > 0
-          ? 'Review the worker summaries and changed files (e.g. git_diff, read_file_lines, or run_check) before wrapping up. Do NOT re-run swarm for this completed step.'
-          : 'Summarize ONLY the concrete worker findings actually reported above (do NOT invent or assume unmentioned issues in other files). Proceed directly to the next step of your plan (do NOT re-run swarm for this completed step).',
+          ? 'Files listed in `files_modified` were already edited or deleted by the worker (do NOT re-apply or re-delete them). Briefly verify the result (e.g. git_diff, run_check, or targeted read) and wrap up. Do NOT re-run swarm for this completed step.'
+          : 'Summarize ONLY the concrete worker findings actually reported above (do NOT invent or assume unmentioned issues in other files, and do NOT re-read already-inspected files unless you need exact lines to apply an edit). Proceed directly to the next step of your plan (do NOT re-run swarm for this completed step).',
   });
 }
 

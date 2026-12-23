@@ -1140,5 +1140,41 @@ test('swarm worker recovery grants wrap-up rounds after final-round guards, trim
   );
   assert.equal(afterCompact.ok, true);
   assert.equal(didAssembleDropInTurnCandidates(afterCompact, workerTurnIds), false);
+
+  // 6. Multi-task swarm batch result stays compact to protect the planner's context window
+  const longText = 'Finding details. '.repeat(200);
+  const compactBatch = JSON.parse(
+    formatSwarmBatchResultForPlanner({
+      workerDisplayName: 'Qwen 3.5 9B',
+      backendType: 'lowcon_local',
+      durationMs: 12000,
+      tasks: [
+        {
+          id: 't1',
+          title: 'Audit A',
+          status: 'ok',
+          summary: longText,
+          filesModified: ['clicker-app/app.js'],
+          toolActions: Array.from({ length: 12 }, (_, i) => `Read file ${i}`),
+        },
+        {
+          id: 't2',
+          title: 'Audit B',
+          status: 'ok',
+          summary: longText,
+          filesModified: [],
+          toolActions: ['Read index.html'],
+        },
+      ],
+    }),
+  ) as {
+    tasks: Array<{ summary: string; tool_actions: string[]; files_modified: string[] }>;
+    files_modified: string[];
+    next_step: string;
+  };
+  assert.ok(compactBatch.tasks[0].summary.length <= 900);
+  assert.ok(compactBatch.tasks[0].tool_actions.length <= 6);
+  assert.deepEqual(compactBatch.files_modified, ['clicker-app/app.js']);
+  assert.match(compactBatch.next_step, /already edited or deleted/);
 });
 
