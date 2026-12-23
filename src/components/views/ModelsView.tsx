@@ -211,6 +211,8 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
         gpuLayers: effectiveLoad.gpuLayers,
         kvGeometry: model.kvGeometry,
         quantization: model.quantization,
+        architecture: model.architecture,
+        modelName: model.name,
         vramTotalBytes: gpuVram?.totalBytes ?? null,
         vramFreeBytes: gpuVram?.freeBytes ?? null,
       }),

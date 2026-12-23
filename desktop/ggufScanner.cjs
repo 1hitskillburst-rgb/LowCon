@@ -473,29 +473,96 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
       ? kvMap.get('tokenizer.chat_template')
       : undefined;
 
-  const getArchNum = (suffix) => {
+  const getArchVal = (suffix) => {
     let val = kvMap.get(`${architecture}.${suffix}`);
-    if (typeof val !== 'number') {
+    if (val === undefined) {
       for (const [k, v] of kvMap.entries()) {
-        if (k.endsWith(`.${suffix}`) && typeof v === 'number' && Number.isFinite(v)) {
+        if (k.endsWith(`.${suffix}`) && v !== undefined) {
           val = v;
           break;
         }
       }
     }
+    return val;
+  };
+  const getArchNum = (suffix) => {
+    const val = getArchVal(suffix);
     return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
   };
 
   const blockCount = Math.floor(getArchNum('block_count'));
   const embeddingLength = Math.floor(getArchNum('embedding_length'));
   const headCount = Math.floor(getArchNum('attention.head_count'));
-  const headCountKv = Math.floor(getArchNum('attention.head_count_kv')) || headCount;
+  const rawHeadCountKv = getArchVal('attention.head_count_kv');
+  const headCountKvArr = Array.isArray(rawHeadCountKv)
+    ? rawHeadCountKv.map((n) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0))
+    : null;
+  const maxHeadCountKvFromArr = headCountKvArr
+    ? headCountKvArr.reduce((acc, n) => Math.max(acc, n), 0)
+    : 0;
+  const headCountKv =
+    Math.floor(getArchNum('attention.head_count_kv')) || maxHeadCountKvFromArr || headCount;
   const derivedHeadDim = headCount > 0 && embeddingLength > 0 ? Math.floor(embeddingLength / headCount) : 0;
   const keyLength = Math.floor(getArchNum('attention.key_length')) || derivedHeadDim;
   const valueLength = Math.floor(getArchNum('attention.value_length')) || keyLength;
+
+  // Hybrid sliding-window attention (e.g. Gemma 4): most layers hold only a fixed
+  // `sliding_window`-token KV cache, while only global layers scale with full ctx.
+  const swaWindow = Math.floor(getArchNum('attention.sliding_window'));
+  const rawSwaPattern = getArchVal('attention.sliding_window_pattern');
+  const swaPatternArr =
+    Array.isArray(rawSwaPattern) && rawSwaPattern.length > 0 && rawSwaPattern.every((v) => typeof v === 'boolean')
+      ? rawSwaPattern
+      : null;
+  const swaKeyLength = Math.floor(getArchNum('attention.key_length_swa')) || keyLength;
+  const swaValueLength = Math.floor(getArchNum('attention.value_length_swa')) || swaKeyLength;
+
+  let hybridKvFields = null;
+  if (blockCount > 0 && swaWindow > 0 && swaPatternArr) {
+    let globalLayerCount = 0;
+    let swaLayerCount = 0;
+    let globalKvSum = 0;
+    let swaKvSum = 0;
+    for (let i = 0; i < Math.min(blockCount, swaPatternArr.length); i += 1) {
+      const layerKv =
+        headCountKvArr && i < headCountKvArr.length ? headCountKvArr[i] : headCountKv;
+      if (swaPatternArr[i]) {
+        swaLayerCount += 1;
+        swaKvSum += layerKv;
+      } else {
+        globalLayerCount += 1;
+        globalKvSum += layerKv;
+      }
+    }
+    hybridKvFields = {
+      globalLayerCount,
+      globalHeadCountKv: globalLayerCount > 0 ? Math.round((globalKvSum / globalLayerCount) * 100) / 100 : 0,
+      swaLayerCount,
+      swaHeadCountKv: swaLayerCount > 0 ? Math.round((swaKvSum / swaLayerCount) * 100) / 100 : 0,
+      swaWindow,
+      swaKeyLength,
+      swaValueLength,
+    };
+  } else if (blockCount > 0 && headCountKvArr && headCountKvArr.length > 0) {
+    const sumKv = headCountKvArr.slice(0, blockCount).reduce((acc, n) => acc + n, 0);
+    const avgKv = Math.round((sumKv / Math.min(blockCount, headCountKvArr.length)) * 100) / 100;
+    if (avgKv > 0) {
+      hybridKvFields = {
+        globalLayerCount: blockCount,
+        globalHeadCountKv: avgKv,
+      };
+    }
+  }
+
   const kvGeometry =
     blockCount > 0 && headCountKv > 0 && keyLength > 0 && valueLength > 0
-      ? { blockCount, headCountKv, keyLength, valueLength }
+      ? {
+          blockCount,
+          headCountKv,
+          keyLength,
+          valueLength,
+          ...(hybridKvFields || {}),
+        }
       : undefined;
 
   const archLower = architecture.toLowerCase();

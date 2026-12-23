@@ -1293,6 +1293,43 @@ test('Auto Context mode picks best-fit context per model and hardware VRAM, resp
   assert.ok(res9B.contextLimit >= res12B.contextLimit);
   assert.ok(res12B.contextLimit >= 2048);
 
+  // 1b. Gemma 4 12B hybrid SWA (both full scanned metadata AND legacy cached profile)
+  // must NOT overestimate KV as 96 GB — it should easily select >= 32K on a 12 GB GPU.
+  const gemma4Exact = {
+    id: 'lowcon_gguf_gemma-4-12b.gguf',
+    name: 'Gemma 4 12B',
+    architecture: 'gemma4',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 262144,
+    fileSizeBytes: 6.5 * 1024 ** 3,
+    kvGeometry: {
+      blockCount: 48,
+      headCountKv: 8,
+      keyLength: 512,
+      valueLength: 512,
+      globalLayerCount: 8,
+      globalHeadCountKv: 1,
+      swaLayerCount: 40,
+      swaHeadCountKv: 8,
+      swaWindow: 1024,
+      swaKeyLength: 256,
+      swaValueLength: 256,
+    },
+  };
+  const gemma4Legacy = {
+    id: 'lowcon_gguf_gemma-4-12b.gguf',
+    name: 'Gemma 4 12B',
+    architecture: 'gemma4',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 262144,
+    fileSizeBytes: 6.5 * 1024 ** 3,
+    kvGeometry: { blockCount: 48, headCountKv: 16, keyLength: 512, valueLength: 512 },
+  };
+  const resGemmaExact = resolveAutoContextLimit({ model: gemma4Exact, vramTotalBytes: vram12Gb });
+  const resGemmaLegacy = resolveAutoContextLimit({ model: gemma4Legacy, vramTotalBytes: vram12Gb });
+  assert.ok(resGemmaExact.contextLimit >= 32768, `Expected >=32768 for Gemma 4 exact, got ${resGemmaExact.contextLimit}`);
+  assert.equal(resGemmaLegacy.contextLimit, resGemmaExact.contextLimit);
+
   // 2. Respects explicit per-model load override
   const pinnedRes = resolveAutoContextLimit({
     model: mid9B,

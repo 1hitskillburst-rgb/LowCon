@@ -361,6 +361,14 @@ export interface GgufKvGeometry {
   headCountKv: number;
   keyLength: number;
   valueLength: number;
+  /** Optional hybrid / sliding-window attention metadata (e.g. Gemma 4). */
+  globalLayerCount?: number;
+  globalHeadCountKv?: number;
+  swaLayerCount?: number;
+  swaHeadCountKv?: number;
+  swaWindow?: number;
+  swaKeyLength?: number;
+  swaValueLength?: number;
 }
 
 export interface ModelProfile {

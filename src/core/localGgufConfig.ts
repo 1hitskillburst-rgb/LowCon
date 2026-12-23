@@ -488,6 +488,8 @@ export function estimateGgufVramUsage(params: {
   gpuLayers: GpuLayersSetting;
   kvGeometry?: GgufKvGeometry;
   quantization?: string;
+  architecture?: string;
+  modelName?: string;
   vramTotalBytes?: number | null;
   vramFreeBytes?: number | null;
 }): VramEstimateResult {
@@ -533,11 +535,56 @@ export function estimateGgufVramUsage(params: {
     params.kvGeometry.valueLength > 0
   ) {
     usedHeaderGeometry = true;
-    const perTokenBytes =
-      params.kvGeometry.blockCount *
-      params.kvGeometry.headCountKv *
-      (params.kvGeometry.keyLength * bK + params.kvGeometry.valueLength * bV);
-    kvCacheBytes = Math.round(safeCtx * perTokenBytes * offloadFraction);
+    const g = params.kvGeometry;
+    if (
+      typeof g.globalLayerCount === 'number' &&
+      typeof g.globalHeadCountKv === 'number' &&
+      g.swaWindow &&
+      g.swaWindow > 0 &&
+      typeof g.swaLayerCount === 'number' &&
+      typeof g.swaHeadCountKv === 'number'
+    ) {
+      // Exact hybrid SWA + global KV cache (e.g. Gemma 4):
+      // SWA layers cap strictly at `swaWindow` tokens; only global layers grow with `ctxSize`.
+      const globalPerTok =
+        g.globalLayerCount * g.globalHeadCountKv * (g.keyLength * bK + g.valueLength * bV);
+      const swaK = g.swaKeyLength && g.swaKeyLength > 0 ? g.swaKeyLength : g.keyLength;
+      const swaV = g.swaValueLength && g.swaValueLength > 0 ? g.swaValueLength : g.valueLength;
+      const swaPerTok = g.swaLayerCount * g.swaHeadCountKv * (swaK * bK + swaV * bV);
+      const effectiveSwaTokens = Math.min(safeCtx, g.swaWindow);
+      kvCacheBytes = Math.round(
+        (safeCtx * globalPerTok + effectiveSwaTokens * swaPerTok) * offloadFraction,
+      );
+    } else if (
+      typeof g.globalLayerCount === 'number' &&
+      typeof g.globalHeadCountKv === 'number' &&
+      g.globalLayerCount > 0 &&
+      g.globalHeadCountKv > 0
+    ) {
+      const perTokenBytes =
+        g.globalLayerCount * g.globalHeadCountKv * (g.keyLength * bK + g.valueLength * bV);
+      kvCacheBytes = Math.round(safeCtx * perTokenBytes * offloadFraction);
+    } else if (
+      /gemma[-_\s]*4/i.test(`${params.architecture || ''} ${params.modelName || ''}`) &&
+      g.blockCount >= 32 &&
+      g.headCountKv >= 8 &&
+      g.keyLength >= 256
+    ) {
+      // Legacy cached Gemma 4 profile scanned before SWA array support:
+      // 1 in 6 layers uses full global attention (1 KV head); 5 in 6 use 1024-token SWA (8 KV heads, dim 256).
+      const globalLayers = Math.max(1, Math.round(g.blockCount / 6));
+      const swaLayers = Math.max(0, g.blockCount - globalLayers);
+      const globalPerTok = globalLayers * 1 * (g.keyLength * bK + g.valueLength * bV);
+      const swaPerTok = swaLayers * 8 * (256 * bK + 256 * bV);
+      const effectiveSwaTokens = Math.min(safeCtx, 1024);
+      kvCacheBytes = Math.round(
+        (safeCtx * globalPerTok + effectiveSwaTokens * swaPerTok) * offloadFraction,
+      );
+    } else {
+      const perTokenBytes =
+        g.blockCount * g.headCountKv * (g.keyLength * bK + g.valueLength * bV);
+      kvCacheBytes = Math.round(safeCtx * perTokenBytes * offloadFraction);
+    }
   } else {
     const f16PerToken = estimateFallbackKvPerTokenF16Bytes(fullWeightsBytes, params.quantization);
     const scale = (bK + bV) / 4.0;
@@ -617,6 +664,7 @@ export function resolveAutoContextLimit(params: {
     | 'mmprojSizeBytes'
     | 'kvGeometry'
     | 'quantization'
+    | 'architecture'
   >;
   localGguf?: LocalGgufSettings;
   vramTotalBytes?: number | null;
@@ -676,6 +724,8 @@ export function resolveAutoContextLimit(params: {
           gpuLayers: effectiveCfg.gpuLayers,
           kvGeometry: model.kvGeometry,
           quantization: model.quantization,
+          architecture: model.architecture,
+          modelName: model.name,
           vramTotalBytes,
         });
         if (est.totalEstimatedBytes <= targetBudgetBytes) {
