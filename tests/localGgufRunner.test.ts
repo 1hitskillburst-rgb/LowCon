@@ -1252,3 +1252,102 @@ test('ggufRunner extraArgs loopback safety is enforced over HTTP /api/local-gguf
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Auto Context mode picks best-fit context per model and hardware VRAM, respects overrides, and renders Auto pill', async () => {
+  const { getActiveContextLimitOverride, resolveAutoContextLimit } = await import(
+    '../src/core/localGgufConfig.ts'
+  );
+  const vram12Gb = 12 * 1024 ** 3;
+
+  const small3B = {
+    id: 'lowcon_gguf_small-3b.gguf',
+    name: 'Small 3B',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 131072,
+    fileSizeBytes: 3.1 * 1024 ** 3,
+    kvGeometry: { blockCount: 28, headCountKv: 4, keyLength: 128, valueLength: 128 },
+  };
+  const mid9B = {
+    id: 'lowcon_gguf_mid-9b.gguf',
+    name: 'Mid 9B',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 262144,
+    fileSizeBytes: 5.24 * 1024 ** 3,
+    kvGeometry: { blockCount: 32, headCountKv: 4, keyLength: 256, valueLength: 256 },
+  };
+  const big12B = {
+    id: 'lowcon_gguf_big-12b.gguf',
+    name: 'Big 12B',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 262144,
+    fileSizeBytes: 6.5 * 1024 ** 3,
+    kvGeometry: { blockCount: 48, headCountKv: 16, keyLength: 512, valueLength: 512 },
+  };
+
+  // 1. Small model gets a larger context than a heavy KV model on the same 12 GB GPU
+  const res3B = resolveAutoContextLimit({ model: small3B, vramTotalBytes: vram12Gb });
+  const res9B = resolveAutoContextLimit({ model: mid9B, vramTotalBytes: vram12Gb });
+  const res12B = resolveAutoContextLimit({ model: big12B, vramTotalBytes: vram12Gb });
+  assert.equal(res3B.source, 'vram');
+  assert.ok(res3B.contextLimit >= res9B.contextLimit);
+  assert.ok(res9B.contextLimit >= res12B.contextLimit);
+  assert.ok(res12B.contextLimit >= 2048);
+
+  // 2. Respects explicit per-model load override
+  const pinnedRes = resolveAutoContextLimit({
+    model: mid9B,
+    localGguf: {
+      modelsDir: '',
+      modelLoadOverrides: { 'mid-9b.gguf': { contextLength: 12288 } },
+    },
+    vramTotalBytes: vram12Gb,
+  });
+  assert.equal(pinnedRes.source, 'override');
+  assert.equal(pinnedRes.contextLimit, 12288);
+
+  // 3. Fallback by model size when VRAM is unavailable
+  const noVramSmall = resolveAutoContextLimit({ model: small3B, vramTotalBytes: null });
+  assert.equal(noVramSmall.source, 'model_size');
+  assert.equal(noVramSmall.contextLimit, 32768);
+
+  // 4. getActiveContextLimitOverride switches cleanly between manual and auto
+  assert.equal(
+    getActiveContextLimitOverride(
+      small3B,
+      { contextLimitOverride: 8192, contextLimitMode: 'manual' },
+      vram12Gb,
+    ),
+    8192,
+  );
+  assert.equal(
+    getActiveContextLimitOverride(
+      small3B,
+      { contextLimitOverride: 8192, contextLimitMode: 'auto' },
+      vram12Gb,
+    ),
+    res3B.contextLimit,
+  );
+
+  // 5. SettingsView renders Auto preset pill right alongside manual context presets
+  const defaults = createDefaultSettings();
+  assert.equal(defaults.contextLimitMode, 'manual');
+  const autoSettings = { ...defaults, contextLimitMode: 'auto' as const };
+  const html = renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      settings: autoSettings,
+      models: [],
+      diagnosticEntries: [],
+      isTestingConnection: false,
+      onUpdateSettings: () => {},
+      onSwitchBackend: () => {},
+      onTestLmStudioConnection: async () => {},
+      onSelectLmModel: () => {},
+      onLockVault: async () => ({ ok: true }),
+      onClearDiagnostics: () => {},
+      initialCategory: 'context',
+      detectedVramTotalBytes: vram12Gb,
+    }),
+  );
+  assert.match(html, /data-testid="ctx-preset-Auto"/);
+  assert.match(html, /aria-pressed="true"/);
+});

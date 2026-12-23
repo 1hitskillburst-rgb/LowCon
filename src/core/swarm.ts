@@ -1,5 +1,6 @@
 import type { AgentExecutionProfile } from './agentPolicy';
 import { getCanonicalModelKey, LOWCON_GGUF_PROFILE_PREFIX, resolveProfileDisplayName } from './ggufModelSync';
+import { getActiveContextLimitOverride } from './localGgufConfig';
 import { getEndpointForProvider, getLocalProviderMeta } from './localProviders';
 import { isInProcessTestProfile } from './localProviders';
 import { isEmbeddingOrUtilityModelId, resolveModelDisplayName } from './modelNames';
@@ -587,6 +588,7 @@ export function resolveSwarmWorkerTarget(
   models: ModelProfile[],
   activeModel?: ModelProfile,
   requestedWorkerId?: string,
+  vramTotalBytes?: number | null,
 ): { ok: true; target: SwarmWorkerTarget } | { ok: false; error: string } {
   const activeBackend = activeModel?.backendType ?? settings.activeBackendType;
   if (!isInProcessTestProfile(activeModel) && !isSwappableBackend(activeBackend)) {
@@ -666,7 +668,7 @@ export function resolveSwarmWorkerTarget(
         endpoint,
         effectiveContextLimit: getEffectiveContextLimit(
           matchedProfile,
-          settings.contextLimitOverride,
+          getActiveContextLimitOverride(matchedProfile, settings, vramTotalBytes),
         ),
       },
     };
@@ -708,7 +710,7 @@ export function resolveSwarmWorkerTarget(
         endpoint,
         effectiveContextLimit: getEffectiveContextLimit(
           modelProfile,
-          settings.contextLimitOverride,
+          getActiveContextLimitOverride(modelProfile, settings, vramTotalBytes),
         ),
       },
     };

@@ -589,3 +589,152 @@ export function estimateGgufVramUsage(params: {
     pctOfFree,
   };
 }
+
+export const AUTO_CONTEXT_TIERS = [
+  65536, 49152, 32768, 24576, 16384, 12288, 8192, 6144, 4096, 2048,
+] as const;
+
+export interface AutoContextResolution {
+  contextLimit: number;
+  source: 'override' | 'vram' | 'model_size' | 'native' | 'default';
+  reason: string;
+}
+
+/**
+ * Picks the largest practical context window that fits comfortably for the
+ * selected model and available GPU VRAM (respecting any explicit per-model override).
+ */
+export function resolveAutoContextLimit(params: {
+  model?: Pick<
+    ModelProfile,
+    | 'id'
+    | 'name'
+    | 'backendType'
+    | 'contextLimit'
+    | 'contextOverride'
+    | 'fileSizeBytes'
+    | 'mmprojPath'
+    | 'mmprojSizeBytes'
+    | 'kvGeometry'
+    | 'quantization'
+  >;
+  localGguf?: LocalGgufSettings;
+  vramTotalBytes?: number | null;
+}): AutoContextResolution {
+  const { model, localGguf, vramTotalBytes } = params;
+  if (!model) {
+    return {
+      contextLimit: 16384,
+      source: 'default',
+      reason: 'Default balanced context window',
+    };
+  }
+
+  // Respect explicit per-model context overrides first.
+  if (typeof model.contextOverride === 'number' && Number.isFinite(model.contextOverride) && model.contextOverride >= 256) {
+    const pinned = Math.round(model.contextOverride);
+    return {
+      contextLimit: pinned,
+      source: 'override',
+      reason: `Using pinned model override (${pinned.toLocaleString()} tok)`,
+    };
+  }
+  const perModelOv = localGguf && model.backendType === 'lowcon_local'
+    ? getModelLoadOverride(model, localGguf)
+    : undefined;
+  if (typeof perModelOv?.contextLength === 'number' && Number.isFinite(perModelOv.contextLength) && perModelOv.contextLength >= 256) {
+    const pinned = Math.round(perModelOv.contextLength);
+    return {
+      contextLimit: pinned,
+      source: 'override',
+      reason: `Using saved per-model load override (${pinned.toLocaleString()} tok)`,
+    };
+  }
+
+  const nativeCap = Math.max(
+    2048,
+    Math.min(
+      typeof model.contextLimit === 'number' && model.contextLimit > 0 ? model.contextLimit : 32768,
+      65536,
+    ),
+  );
+
+  if (model.backendType === 'lowcon_local' && model.fileSizeBytes > 0) {
+    const hasGpuTotal = typeof vramTotalBytes === 'number' && Number.isFinite(vramTotalBytes) && vramTotalBytes > 0;
+    if (hasGpuTotal) {
+      const effectiveCfg = resolveEffectiveGgufLoadSettings(model, localGguf, nativeCap);
+      const targetBudgetBytes = vramTotalBytes * 0.9;
+      for (const tier of AUTO_CONTEXT_TIERS) {
+        if (tier > nativeCap) continue;
+        const est = estimateGgufVramUsage({
+          modelFileSizeBytes: model.fileSizeBytes,
+          mmprojSizeBytes: model.mmprojSizeBytes,
+          hasMmproj: Boolean(model.mmprojPath),
+          ctxSize: tier,
+          cacheTypeK: effectiveCfg.cacheTypeK,
+          cacheTypeV: effectiveCfg.cacheTypeV,
+          gpuLayers: effectiveCfg.gpuLayers,
+          kvGeometry: model.kvGeometry,
+          quantization: model.quantization,
+          vramTotalBytes,
+        });
+        if (est.totalEstimatedBytes <= targetBudgetBytes) {
+          const gb = (vramTotalBytes / 1024 ** 3).toFixed(1);
+          return {
+            contextLimit: tier,
+            source: 'vram',
+            reason: `Best fit for ${gb} GB VRAM (${model.name})`,
+          };
+        }
+      }
+      const floorCtx = Math.min(4096, nativeCap);
+      const gb = (vramTotalBytes / 1024 ** 3).toFixed(1);
+      return {
+        contextLimit: floorCtx,
+        source: 'vram',
+        reason: `Safe minimum for ${gb} GB VRAM (${model.name})`,
+      };
+    }
+
+    // Fallback when GPU VRAM metrics are unavailable: scale cleanly by model weight size.
+    const gib = model.fileSizeBytes / 1024 ** 3;
+    const sizeTier =
+      gib <= 3.8 ? 32768 : gib <= 5.8 ? 24576 : gib <= 7.8 ? 16384 : 8192;
+    const chosen = Math.min(sizeTier, nativeCap);
+    return {
+      contextLimit: chosen,
+      source: 'model_size',
+      reason: `Estimated from model size (${gib.toFixed(1)} GiB)`,
+    };
+  }
+
+  const serverTier = Math.min(nativeCap, 32768);
+  return {
+    contextLimit: serverTier,
+    source: 'native',
+    reason: `Matched to ${model.name} native window`,
+  };
+}
+
+/**
+ * Returns the active context cap setting for a model, honoring `contextLimitMode: 'auto'`
+ * when enabled and falling back to the manual slider value otherwise.
+ */
+export function getActiveContextLimitOverride(
+  model: Parameters<typeof resolveAutoContextLimit>[0]['model'],
+  settings: {
+    contextLimitOverride: number;
+    contextLimitMode?: 'manual' | 'auto';
+    localGguf?: LocalGgufSettings;
+  },
+  vramTotalBytes?: number | null,
+): number {
+  if (settings.contextLimitMode === 'auto') {
+    return resolveAutoContextLimit({
+      model,
+      localGguf: settings.localGguf,
+      vramTotalBytes,
+    }).contextLimit;
+  }
+  return settings.contextLimitOverride;
+}

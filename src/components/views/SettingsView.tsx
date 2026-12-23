@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -51,6 +51,7 @@ import {
   runWebSearchApi,
 } from '../../core/webSearch';
 import { loadFontFamilyStylesheets, preloadAllFontFamilyStylesheets } from '../../core/fontLoader';
+import { getActiveContextLimitOverride, resolveAutoContextLimit } from '../../core/localGgufConfig';
 import { ModelIconPicker } from '../chat/ModelIconPicker';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
 import { PinnedModelsSetting } from './PinnedModelsSetting';
@@ -175,6 +176,7 @@ interface SettingsViewProps {
   initialCategory?: SettingsCategoryId;
   requestedCategory?: { category: SettingsCategoryId; seq: number } | null;
   ggufRuntimeStatus?: LocalGgufRuntimeStatus | null;
+  detectedVramTotalBytes?: number | null;
   isScanningGguf?: boolean;
   ggufScanNotice?: { kind: 'ok' | 'err'; text: string } | null;
   onScanLocalGgufFolder?: (folderPath?: string) => Promise<void>;
@@ -340,6 +342,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   initialCategory,
   requestedCategory = null,
   ggufRuntimeStatus = null,
+  detectedVramTotalBytes = null,
   isScanningGguf = false,
   ggufScanNotice = null,
   onScanLocalGgufFolder,
@@ -655,29 +658,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, []);
 
   const currentTheme: ThemeSettings = themeDraft;
+  const isAutoContext = settings.contextLimitMode === 'auto';
+  const autoContextInfo = useMemo(
+    () =>
+      resolveAutoContextLimit({
+        model: activeModel,
+        localGguf: settings.localGguf,
+        vramTotalBytes: detectedVramTotalBytes,
+      }),
+    [activeModel, settings.localGguf, detectedVramTotalBytes],
+  );
+  const activeContextSetting = getActiveContextLimitOverride(
+    activeModel,
+    settings,
+    detectedVramTotalBytes,
+  );
   const effectivePreviewLimit = getEffectiveContextLimit(
     activeModel,
-    settings.contextLimitOverride,
+    activeContextSetting,
   );
   const modelCap = activeModel ? (activeModel.contextOverride ?? activeModel.contextLimit) : null;
 
   const [contextLimitDraft, setContextLimitDraft] = useState<string>(() =>
-    String(settings.contextLimitOverride),
+    String(activeContextSetting),
   );
   useEffect(() => {
-    setContextLimitDraft(String(settings.contextLimitOverride));
-  }, [settings.contextLimitOverride]);
+    setContextLimitDraft(String(activeContextSetting));
+  }, [activeContextSetting]);
 
   const commitContextLimitDraft = () => {
     const parsed = Number(contextLimitDraft.trim());
     if (!Number.isFinite(parsed) || contextLimitDraft.trim() === '') {
-      setContextLimitDraft(String(settings.contextLimitOverride));
+      setContextLimitDraft(String(activeContextSetting));
       return;
     }
     const clamped = Math.max(256, Math.min(131072, Math.round(parsed)));
     setContextLimitDraft(String(clamped));
-    if (clamped !== settings.contextLimitOverride) {
-      onUpdateSettings({ contextLimitOverride: clamped });
+    if (clamped !== settings.contextLimitOverride || isAutoContext) {
+      onUpdateSettings({ contextLimitOverride: clamped, contextLimitMode: 'manual' });
     }
   };
 
@@ -2086,12 +2104,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         htmlFor="context-limit-slider"
                         title="Working Context Cap"
                         description={
-                          modelCap !== null && modelCap < settings.contextLimitOverride ? (
+                          !isAutoContext && modelCap !== null && modelCap < activeContextSetting ? (
                             <span className="text-[var(--lc-warn)]">
                               Active model ({activeModel?.name}) is capped at {formatNumber(modelCap)} tok, so effective context is {formatNumber(effectivePreviewLimit)} tok.
                             </span>
                           ) : previewPartition.ok ? (
                             <span className="tabular-nums">
+                              {isAutoContext ? (
+                                <>
+                                  <strong className="text-[var(--lc-ink)]">Auto</strong> ({autoContextInfo.reason}) ·{' '}
+                                </>
+                              ) : null}
                               Prompt: <strong className="text-[var(--lc-ink)]">{formatNumber(previewPartition.partition.promptBudget)}</strong> tok · Reserve floor: <strong className="text-[var(--lc-ink)]">{formatNumber(previewPartition.partition.outputReserve)}</strong> tok · Safety: <strong className="text-[var(--lc-ink)]">{formatNumber(previewPartition.partition.safetyMargin)}</strong> tok
                             </span>
                           ) : (
@@ -2113,7 +2136,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 setContextLimitDraft(raw);
                                 const parsed = Number(raw);
                                 if (raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 256 && parsed <= 131072) {
-                                  onUpdateSettings({ contextLimitOverride: Math.round(parsed) });
+                                  onUpdateSettings({ contextLimitOverride: Math.round(parsed), contextLimitMode: 'manual' });
                                 }
                               }}
                               onBlur={commitContextLimitDraft}
@@ -2134,15 +2157,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             role="group"
                             aria-label="Context token presets"
                           >
+                            <button
+                              type="button"
+                              data-testid="ctx-preset-Auto"
+                              aria-pressed={isAutoContext}
+                              onClick={() => onUpdateSettings({ contextLimitMode: 'auto' })}
+                              className={`rounded-[7px] px-2.5 py-0.5 text-[11.5px] font-semibold transition-colors ${
+                                isAutoContext
+                                  ? 'bg-[var(--lc-active-pill-bg)] text-[var(--lc-active-pill-fg)] shadow-xs'
+                                  : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                              }`}
+                              title="Automatically choose the largest safe context window for the active model"
+                            >
+                              Auto
+                            </button>
                             {CONTEXT_PRESETS.map((preset) => {
-                              const isActive = settings.contextLimitOverride === preset.value;
+                              const isActive =
+                                !isAutoContext && settings.contextLimitOverride === preset.value;
                               return (
                                 <button
                                   key={preset.value}
                                   type="button"
                                   data-testid={`ctx-preset-${preset.label}`}
                                   onClick={() =>
-                                    onUpdateSettings({ contextLimitOverride: preset.value })
+                                    onUpdateSettings({
+                                      contextLimitOverride: preset.value,
+                                      contextLimitMode: 'manual',
+                                    })
                                   }
                                   className={`rounded-[7px] px-2.5 py-0.5 text-[11.5px] font-semibold tabular-nums transition-colors ${
                                     isActive
@@ -2161,9 +2202,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             min={512}
                             max={131072}
                             step={512}
-                            value={Math.min(131072, settings.contextLimitOverride)}
+                            value={Math.min(131072, activeContextSetting)}
                             onChange={(e) =>
-                              onUpdateSettings({ contextLimitOverride: Number(e.target.value) })
+                              onUpdateSettings({
+                                contextLimitOverride: Number(e.target.value),
+                                contextLimitMode: 'manual',
+                              })
                             }
                             className="w-full accent-[var(--lc-accent)]"
                           />

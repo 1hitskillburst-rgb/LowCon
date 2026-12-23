@@ -544,10 +544,13 @@ export type ModelSortOrder =
   | 'size_desc'
   | 'name';
 
+export type ContextLimitMode = 'manual' | 'auto';
+
 export interface AppSettings {
   outputReservePct: number;
   safetyMarginPct: number;
   contextLimitOverride: number;
+  contextLimitMode?: ContextLimitMode;
   memoryRetrievalEnabled: boolean;
   diagnosticLevel: DiagnosticLevel;
   lmStudioEndpoint: string;
