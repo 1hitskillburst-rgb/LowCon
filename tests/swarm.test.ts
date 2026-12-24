@@ -465,14 +465,14 @@ test('splitMessageContentForSwarmRuns interleaves planner prose cleanly around s
 
   const doneDisplay = formatSwarmTriggerDisplay(run);
   assert.equal(doneDisplay.isActive, false);
-  assert.match(doneDisplay.primary, /^Subagent worked for 14\.0s$/);
+  assert.match(doneDisplay.primary, /^Subagent worked for 14s$/);
   assert.equal(doneDisplay.detail, '2 tasks');
 
   const liveRun: SwarmRunRecord = { ...run, phase: 'running_tasks', durationMs: undefined };
   assert.equal(isSwarmRunActive(liveRun), true);
   const liveDisplay = formatSwarmTriggerDisplay(liveRun, 5200);
   assert.equal(liveDisplay.isActive, true);
-  assert.match(liveDisplay.primary, /^Subagent working\.\.\. 5\.2s$/);
+  assert.match(liveDisplay.primary, /^Subagent working\.\.\. 5s$/);
 });
 
 test('ChatView interleaves pre-swarm text, glowing Subagent working trigger, and post-swarm text, and SwarmInspectorPanel matches panel theme', () => {

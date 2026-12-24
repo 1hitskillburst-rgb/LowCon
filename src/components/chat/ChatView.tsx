@@ -360,6 +360,21 @@ interface ThinkingProcessBoxProps {
   onToggle: () => void;
 }
 
+/** Minimal instant timer shown immediately after submit before thinking/tools arrive. */
+const InstantWorkingIndicator: React.FC<{ startedAt?: number }> = ({ startedAt }) => {
+  const elapsedMs = useLiveElapsedMs(true, startedAt);
+  return (
+    <div
+      data-testid="streaming-placeholder"
+      className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--lc-ink)] tabular-nums"
+    >
+      <span className="lowcon-streaming-glow">
+        Working... {formatThinkingDuration(elapsedMs)}
+      </span>
+    </div>
+  );
+};
+
 /** Tracks live elapsed milliseconds while an active thinking/working block is streaming. */
 function useLiveElapsedMs(isActive: boolean, startedAt?: number): number {
   const fallbackStartRef = useRef<number | null>(null);
@@ -382,7 +397,7 @@ function useLiveElapsedMs(isActive: boolean, startedAt?: number): number {
     setLiveElapsedMs(readElapsedMs());
     const interval = window.setInterval(() => {
       setLiveElapsedMs(readElapsedMs());
-    }, 100);
+    }, 250);
     return () => {
       window.clearInterval(interval);
     };
@@ -2242,12 +2257,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             <MarkdownMessage content={msg.content} latexEnabled={latexEnabled} />
                           )
                         ) : isMsgStreaming ? (
-                          <p
-                            data-testid="streaming-placeholder"
-                            className="lowcon-streaming-glow text-[14px] font-medium italic"
-                          >
-                            Streaming response within verified context budget...
-                          </p>
+                          mergeToolUseAndThinking &&
+                          ((msg.actionEntries?.length ?? 0) > 0 ||
+                            (msg.toolActivity?.length ?? 0) > 0 ||
+                            hasThinking) ? null : (
+                            <InstantWorkingIndicator startedAt={msg.thinkingStartedAt ?? msg.createdAt} />
+                          )
                         ) : (
                           <div
                             data-testid="empty-response-notice"

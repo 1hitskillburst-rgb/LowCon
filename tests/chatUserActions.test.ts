@@ -376,11 +376,11 @@ test('ChatView renders tools only in the dropdown and shows Continue notice when
 });
 
 test('formatThinkingDuration formats seconds, minutes, and hours cleanly', () => {
-  assert.equal(formatThinkingDuration(0), '0.0s');
-  assert.equal(formatThinkingDuration(-250), '0.0s');
-  assert.equal(formatThinkingDuration(Number.NaN), '0.0s');
-  assert.equal(formatThinkingDuration(4230), '4.2s');
-  assert.equal(formatThinkingDuration(59999), '59.9s');
+  assert.equal(formatThinkingDuration(0), '0s');
+  assert.equal(formatThinkingDuration(-250), '0s');
+  assert.equal(formatThinkingDuration(Number.NaN), '0s');
+  assert.equal(formatThinkingDuration(4230), '4s');
+  assert.equal(formatThinkingDuration(59999), '59s');
   assert.equal(formatThinkingDuration(60000), '1m 0s');
   assert.equal(formatThinkingDuration(65400), '1m 5s');
   assert.equal(formatThinkingDuration(3599999), '59m 59s');
@@ -966,7 +966,7 @@ test('mergeToolUseAndThinking combines tools + reasoning and floatingWindow form
     React.createElement(ChatView, { ...baseChatProps, mergeToolUseAndThinking: true }),
   );
   assert.ok(mergedHtml.includes('data-testid="merged-work-toggle-m_asst_merged"'));
-  assert.ok(mergedHtml.includes('Worked for 20.0s'));
+  assert.ok(mergedHtml.includes('Worked for 20s'));
   assert.equal(mergedHtml.includes('data-testid="agent-actions-toggle-m_asst_merged"'), false);
   assert.equal(mergedHtml.includes('data-testid="thinking-toggle-m_asst_merged"'), false);
 
