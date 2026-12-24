@@ -128,8 +128,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   const heatmapGrid = useMemo(
-    () => buildRecentTokenHeatmapGrid(tokenUsage.dailyTokens, HEATMAP_WEEKS, now),
-    [tokenUsage.dailyTokens, now],
+    () => buildRecentTokenHeatmapGrid(tokenUsage?.dailyTokens ?? {}, HEATMAP_WEEKS, now),
+    [tokenUsage?.dailyTokens, now],
   );
 
   const stats = useMemo(
@@ -137,8 +137,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     [tokenUsage, now],
   );
 
-  const customPromptTokens = profile.customSystemPrompt.trim()
-    ? estimateTokensConservative(profile.customSystemPrompt.trim())
+  const customSystemPrompt = profile?.customSystemPrompt ?? '';
+  const customPromptTokens = customSystemPrompt.trim()
+    ? estimateTokensConservative(customSystemPrompt.trim())
     : 0;
 
   const hasCustomAvatar = isValidImageDataUrl(profile.avatarDataUrl);
@@ -511,7 +512,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     >
                       ~{formatNumber(customPromptTokens)} tok
                     </span>
-                    {profile.customSystemPrompt.trim().length > 0 && (
+                    {customSystemPrompt.trim().length > 0 && (
                       <button
                         type="button"
                         onClick={() => onUpdateProfile({ customSystemPrompt: '' })}

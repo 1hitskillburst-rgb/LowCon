@@ -368,6 +368,7 @@ const InstantWorkingIndicator: React.FC<{ startedAt?: number }> = ({ startedAt }
       data-testid="streaming-placeholder"
       className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--lc-ink)] tabular-nums"
     >
+      <Brain className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" aria-hidden="true" />
       <span className="lowcon-streaming-glow">
         Working... {formatThinkingDuration(elapsedMs)}
       </span>
@@ -622,6 +623,14 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
         }}
         className="group inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-[7px] px-1 py-0.5 text-left text-[13px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)]/60 hover:text-[var(--lc-ink)]"
       >
+        <Brain
+          className={`h-3.5 w-3.5 shrink-0 ${
+            isActive
+              ? 'text-[var(--lc-accent)]'
+              : 'text-[var(--lc-mute)] group-hover:text-[var(--lc-ink)]'
+          }`}
+          aria-hidden="true"
+        />
         <span className={isActive ? 'lowcon-streaming-glow font-semibold tabular-nums text-[var(--lc-ink)]' : 'tabular-nums'}>
           {summaryText}
         </span>
@@ -724,6 +733,16 @@ const SwarmSubagentTrigger: React.FC<{
               : 'text-[var(--lc-mute)] hover:bg-[var(--lc-hover)]/60 hover:text-[var(--lc-ink)]'
         }`}
       >
+        <Brain
+          className={`h-3.5 w-3.5 shrink-0 ${
+            display.isActive
+              ? 'text-[var(--lc-accent)]'
+              : display.isFailed
+                ? 'text-[var(--lc-danger)]'
+                : 'text-[var(--lc-mute)] group-hover:text-[var(--lc-ink)]'
+          }`}
+          aria-hidden="true"
+        />
         <span
           className={
             display.isActive
