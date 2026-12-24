@@ -32,6 +32,7 @@ export interface ParsedSwarmArgs {
   tasks: SwarmSubtaskSpec[];
   reviewFocus?: string;
   workerModel?: string;
+  workerReason?: string;
 }
 
 export interface SwarmWorkerOption {
@@ -40,6 +41,10 @@ export interface SwarmWorkerOption {
   backendType: BackendType;
   detail: string;
   fileSizeBytes?: number;
+  quantization?: string;
+  architecture?: string;
+  contextLimit?: number;
+  visionSupported?: boolean;
 }
 
 export interface SwarmWorkerTarget {
@@ -50,6 +55,7 @@ export interface SwarmWorkerTarget {
   backendType: BackendType;
   endpoint: string;
   effectiveContextLimit: number;
+  selectionSource?: 'planner' | 'fallback' | 'manual';
 }
 
 export interface SwarmSubtaskResult {
@@ -100,7 +106,12 @@ export const SWARM_TOOL_DEFINITION: ToolDefinition = {
         worker_model: {
           type: 'string',
           description:
-            'Optional worker model ID or name when Auto worker selection is enabled (pick based on speed vs. intelligence for the task).',
+            'Exact ID of the worker model to deploy when Auto worker selection is enabled.',
+        },
+        worker_reason: {
+          type: 'string',
+          description:
+            'Optional brief reason why you chose this worker model for the batch.',
         },
       },
       required: ['tasks'],
@@ -109,12 +120,40 @@ export const SWARM_TOOL_DEFINITION: ToolDefinition = {
   },
 };
 
-function classifyWorkerSpeedTier(fileSizeBytes?: number): string {
-  if (!fileSizeBytes || fileSizeBytes <= 0) return 'server-managed';
-  const gib = fileSizeBytes / 1024 ** 3;
-  if (gib <= 4.8) return 'fast/light';
-  if (gib <= 6.8) return 'balanced';
-  return 'capable/heavier';
+function parseModelParamBillions(label: string, id: string): number {
+  const combined = `${label} ${id}`;
+  const match = /\b(?:e)?(\d+(?:\.\d+)?)b\b/i.exec(combined);
+  if (!match) return 0;
+  const n = Number(match[1]);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function getWorkerCandidatePool(
+  options: readonly SwarmWorkerOption[],
+  activeModelId?: string,
+): SwarmWorkerOption[] {
+  const candidates = options.filter((o) => !activeModelId || o.id !== activeModelId);
+  const pool = candidates.length > 0 ? candidates : [...options];
+  return [...pool].sort((a, b) => {
+    const pa = parseModelParamBillions(a.label, a.id);
+    const pb = parseModelParamBillions(b.label, b.id);
+    if (pa > 0 && pb > 0 && pa !== pb) return pa - pb;
+    const sa = a.fileSizeBytes && a.fileSizeBytes > 0 ? a.fileSizeBytes : Number.MAX_SAFE_INTEGER;
+    const sb = b.fileSizeBytes && b.fileSizeBytes > 0 ? b.fileSizeBytes : Number.MAX_SAFE_INTEGER;
+    return sa - sb;
+  });
+}
+
+function scoreWorkerCapabilityForFallback(option: SwarmWorkerOption): number {
+  const paramsB = parseModelParamBillions(option.label, option.id);
+  const quantUpper = (option.quantization || '').toUpperCase();
+  // Favor strong mid/large models while lightly discounting extreme 2-bit quants for edits
+  const quantFactor = quantUpper.includes('IQ2') || quantUpper.includes('Q2_') ? 0.72 : quantUpper.includes('Q8') ? 1.08 : 1.0;
+  if (paramsB > 0) return paramsB * quantFactor;
+  if (option.fileSizeBytes && option.fileSizeBytes > 0) {
+    return (option.fileSizeBytes / 1024 ** 3) * quantFactor;
+  }
+  return 0;
 }
 
 export function isAutoSwarmWorker(settings: Pick<AppSettings, 'swarm'>): boolean {
@@ -122,24 +161,31 @@ export function isAutoSwarmWorker(settings: Pick<AppSettings, 'swarm'>): boolean
 }
 
 /**
- * Formats a compact catalog of available worker models with speed/size/capability cues
- * so the orchestrator can pick the right subagent model per batch in Auto mode.
+ * Formats a compact, factual catalog of ALL available worker models (params, quant,
+ * size, vision) so the orchestrator has full control over which subagent to deploy.
  */
 export function buildSwarmWorkerCatalogNote(
   options: readonly SwarmWorkerOption[],
   activeModelId?: string,
 ): string {
-  const candidates = options.filter((o) => !activeModelId || o.id !== activeModelId);
-  const pool = candidates.length > 0 ? candidates : options;
+  const pool = getWorkerCandidatePool(options, activeModelId);
   if (pool.length === 0) return '';
-  const lines = pool.slice(0, 12).map((o) => {
-    const tier = classifyWorkerSpeedTier(o.fileSizeBytes);
-    const sizeLabel = o.fileSizeBytes && o.fileSizeBytes > 0
-      ? `${(o.fileSizeBytes / 1024 ** 3).toFixed(1)} GiB`
-      : o.detail;
-    return `- "${o.id}" (${o.label}, ${sizeLabel}, ${tier})`;
+  const lines = pool.slice(0, 16).map((o) => {
+    const meta: string[] = [];
+    const paramsB = parseModelParamBillions(o.label, o.id);
+    if (paramsB > 0) meta.push(`${paramsB}B`);
+    if (o.quantization && o.quantization !== 'Unknown' && o.quantization !== 'Server-managed') {
+      meta.push(o.quantization);
+    }
+    if (o.fileSizeBytes && o.fileSizeBytes > 0) {
+      meta.push(`${(o.fileSizeBytes / 1024 ** 3).toFixed(1)} GiB`);
+    } else if (o.detail) {
+      meta.push(o.detail);
+    }
+    if (o.visionSupported) meta.push('vision');
+    return `- "${o.id}" (${o.label}${meta.length > 0 ? `, ${meta.join(', ')}` : ''})`;
   });
-  return `Available worker models for worker_model (pick fast/light for quick scans/reads, balanced or capable for tricky edits):\n${lines.join('\n')}`;
+  return `Available worker models (you have full control — pick the exact ID in worker_model that best matches the task's complexity, coding/reasoning needs, and speed; list is ordered smallest to largest):\n${lines.join('\n')}`;
 }
 
 export function buildSwarmToolDefinition(options?: {
@@ -150,15 +196,35 @@ export function buildSwarmToolDefinition(options?: {
   if (!options?.allowModelChoice) {
     return SWARM_TOOL_DEFINITION;
   }
+  const pool = getWorkerCandidatePool(options.workerOptions ?? [], options.activeModelId);
   const catalog = buildSwarmWorkerCatalogNote(options.workerOptions ?? [], options.activeModelId);
   const desc = catalog
     ? `${SWARM_TOOL_DEFINITION.function.description}\n\n${catalog}`
     : SWARM_TOOL_DEFINITION.function.description;
+  const baseProps = (SWARM_TOOL_DEFINITION.function.parameters.properties ?? {}) as Record<
+    string,
+    Record<string, unknown>
+  >;
+  const enumIds = pool.slice(0, 16).map((o) => o.id);
+  const workerModelSchema = {
+    ...baseProps.worker_model,
+    description:
+      'Required in Auto mode: exact ID of the worker model to deploy from the list above.',
+    ...(enumIds.length > 0 ? { enum: enumIds } : {}),
+  };
   return {
     type: 'function',
     function: {
       ...SWARM_TOOL_DEFINITION.function,
       description: desc,
+      parameters: {
+        ...SWARM_TOOL_DEFINITION.function.parameters,
+        properties: {
+          ...baseProps,
+          worker_model: workerModelSchema,
+        },
+        required: enumIds.length > 0 ? ['tasks', 'worker_model'] : ['tasks'],
+      },
     },
   };
 }
@@ -506,6 +572,12 @@ export function parseSwarmToolArgs(
       : typeof parsed.workerModel === 'string' && parsed.workerModel.trim()
         ? parsed.workerModel.trim().slice(0, 300)
         : undefined;
+  const workerReason =
+    typeof parsed.worker_reason === 'string' && parsed.worker_reason.trim()
+      ? parsed.worker_reason.trim().slice(0, 240)
+      : typeof parsed.workerReason === 'string' && parsed.workerReason.trim()
+        ? parsed.workerReason.trim().slice(0, 240)
+        : undefined;
 
   return {
     ok: true,
@@ -513,6 +585,7 @@ export function parseSwarmToolArgs(
       tasks,
       ...(reviewFocus ? { reviewFocus } : {}),
       ...(workerModel ? { workerModel } : {}),
+      ...(workerReason ? { workerReason } : {}),
     },
   };
 }
@@ -554,6 +627,10 @@ export function listAvailableSwarmWorkers(
       backendType: 'lowcon_local',
       detail: `LowCon Runner · ${sizeGb}`,
       fileSizeBytes: m.fileSizeBytes,
+      quantization: m.quantization,
+      architecture: m.architecture,
+      contextLimit: m.contextOverride ?? m.contextLimit,
+      visionSupported: Boolean(m.mmprojPath),
     });
   }
 
@@ -589,6 +666,7 @@ export function resolveSwarmWorkerTarget(
   activeModel?: ModelProfile,
   requestedWorkerId?: string,
   vramTotalBytes?: number | null,
+  options?: { preferCapableFallback?: boolean },
 ): { ok: true; target: SwarmWorkerTarget } | { ok: false; error: string } {
   const activeBackend = activeModel?.backendType ?? settings.activeBackendType;
   if (!isInProcessTestProfile(activeModel) && !isSwappableBackend(activeBackend)) {
@@ -609,6 +687,7 @@ export function resolveSwarmWorkerTarget(
   }
 
   let workerId = configuredId;
+  let selectionSource: 'planner' | 'fallback' | 'manual' = 'manual';
   if (isAutoMode) {
     const available = listAvailableSwarmWorkers(settings, models);
     if (available.length === 0) {
@@ -617,8 +696,7 @@ export function resolveSwarmWorkerTarget(
         error: 'Auto Swarm could not find any available local GGUF or connected server worker models.',
       };
     }
-    const nonSelf = available.filter((o) => !activeModel || o.id !== activeModel.id);
-    const pool = nonSelf.length > 0 ? nonSelf : available;
+    const pool = getWorkerCandidatePool(available, activeModel?.id);
     const reqTrimmed = requestedWorkerId?.trim() ?? '';
     let chosen: SwarmWorkerOption | undefined;
     if (reqTrimmed) {
@@ -632,13 +710,23 @@ export function resolveSwarmWorkerTarget(
             o.id.toLowerCase().includes(reqLower),
         );
     }
-    if (!chosen) {
-      // Fallback: pick the fastest/smallest suitable worker model (preferring non-zero file size)
-      chosen = [...pool].sort((a, b) => {
-        const sa = a.fileSizeBytes && a.fileSizeBytes > 0 ? a.fileSizeBytes : Number.MAX_SAFE_INTEGER;
-        const sb = b.fileSizeBytes && b.fileSizeBytes > 0 ? b.fileSizeBytes : Number.MAX_SAFE_INTEGER;
-        return sa - sb;
-      })[0];
+    if (chosen) {
+      selectionSource = 'planner';
+    } else {
+      selectionSource = 'fallback';
+      // Task-aware fallback only when the planner omitted or failed to match worker_model:
+      // pick a stronger model for edits/coding, or the lightest model for read-only scans.
+      if (options?.preferCapableFallback) {
+        chosen = [...pool].sort(
+          (a, b) => scoreWorkerCapabilityForFallback(b) - scoreWorkerCapabilityForFallback(a),
+        )[0];
+      } else {
+        chosen = [...pool].sort((a, b) => {
+          const sa = a.fileSizeBytes && a.fileSizeBytes > 0 ? a.fileSizeBytes : Number.MAX_SAFE_INTEGER;
+          const sb = b.fileSizeBytes && b.fileSizeBytes > 0 ? b.fileSizeBytes : Number.MAX_SAFE_INTEGER;
+          return sa - sb;
+        })[0];
+      }
     }
     workerId = chosen.id;
   }
@@ -670,6 +758,7 @@ export function resolveSwarmWorkerTarget(
           matchedProfile,
           getActiveContextLimitOverride(matchedProfile, settings, vramTotalBytes),
         ),
+        selectionSource,
       },
     };
   }
@@ -712,6 +801,7 @@ export function resolveSwarmWorkerTarget(
           modelProfile,
           getActiveContextLimitOverride(modelProfile, settings, vramTotalBytes),
         ),
+        selectionSource,
       },
     };
   }

@@ -935,18 +935,39 @@ test('compactOlderAgentToolTurns keeps swarm summaries, stripFallbackToolCallMar
   });
   assert.match(dynamicDef.function.description, /Fast 3B/);
   assert.match(dynamicDef.function.description, /Qwen 9B/);
-  assert.match(dynamicDef.function.description, /fast\/light/);
+  assert.match(dynamicDef.function.description, /full control/i);
+  assert.match(dynamicDef.function.description, /3B/);
+  assert.match(dynamicDef.function.description, /9B/);
   assert.doesNotMatch(dynamicDef.function.description, /Gemma 4 12B/);
+
+  const params = dynamicDef.function.parameters as {
+    required?: string[];
+    properties?: { worker_model?: { enum?: string[] } };
+  };
+  assert.ok(params.required?.includes('worker_model'));
+  assert.deepEqual(params.properties?.worker_model?.enum, [fastWorker.id, midWorker.id]);
 
   const pickedMid = resolveSwarmWorkerTarget(settings, models, planner, 'Qwen 9B');
   assert.equal(pickedMid.ok, true);
   if (pickedMid.ok) {
     assert.equal(pickedMid.target.id, midWorker.id);
+    assert.equal(pickedMid.target.selectionSource, 'planner');
   }
-  const pickedFallback = resolveSwarmWorkerTarget(settings, models, planner);
-  assert.equal(pickedFallback.ok, true);
-  if (pickedFallback.ok) {
-    assert.equal(pickedFallback.target.id, fastWorker.id);
+  const pickedReadFallback = resolveSwarmWorkerTarget(settings, models, planner, undefined, null, {
+    preferCapableFallback: false,
+  });
+  assert.equal(pickedReadFallback.ok, true);
+  if (pickedReadFallback.ok) {
+    assert.equal(pickedReadFallback.target.id, fastWorker.id);
+    assert.equal(pickedReadFallback.target.selectionSource, 'fallback');
+  }
+  const pickedEditFallback = resolveSwarmWorkerTarget(settings, models, planner, undefined, null, {
+    preferCapableFallback: true,
+  });
+  assert.equal(pickedEditFallback.ok, true);
+  if (pickedEditFallback.ok) {
+    assert.equal(pickedEditFallback.target.id, midWorker.id);
+    assert.equal(pickedEditFallback.target.selectionSource, 'fallback');
   }
 
   // 5. SettingsView renders Auto option

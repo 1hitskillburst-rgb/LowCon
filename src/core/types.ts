@@ -271,6 +271,9 @@ export interface SwarmRunRecord {
   id: string;
   workerModelId: string;
   workerDisplayName: string;
+  /** Whether the planner explicitly picked this worker, Auto fell back, or user pinned it manually. */
+  workerSelectionSource?: 'planner' | 'fallback' | 'manual';
+  workerSelectionReason?: string;
   backendType: BackendType;
   phase:
     | 'unloading_planner'

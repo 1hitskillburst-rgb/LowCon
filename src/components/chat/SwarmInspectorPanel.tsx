@@ -277,9 +277,28 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
 
         {/* Row 2: Clean unboxed metadata strip */}
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--lc-panel-mute)] tabular-nums">
-          <span className="truncate font-medium text-[var(--lc-panel-ink2)]">
+          <span
+            className="truncate font-medium text-[var(--lc-panel-ink2)]"
+            title={activeRun.workerSelectionReason || undefined}
+          >
             {activeRun.workerDisplayName}
           </span>
+          {activeRun.workerSelectionSource === 'planner' && (
+            <span
+              className="rounded px-1.5 py-0 text-[10px] font-medium bg-[var(--lc-surface)] text-[var(--lc-panel-mute)]"
+              title={activeRun.workerSelectionReason || 'Chosen directly by the planner model'}
+            >
+              planner choice
+            </span>
+          )}
+          {activeRun.workerSelectionSource === 'fallback' && (
+            <span
+              className="rounded px-1.5 py-0 text-[10px] font-medium bg-[var(--lc-surface)] text-[var(--lc-warn)]"
+              title="Planner omitted worker_model; used task-aware fallback"
+            >
+              fallback
+            </span>
+          )}
           <span aria-hidden="true">·</span>
           {isLive ? (
             <span className="lowcon-streaming-glow max-w-[260px] truncate font-semibold">
