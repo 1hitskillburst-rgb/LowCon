@@ -688,7 +688,7 @@ function sanitizeSwarmSettings(raw?: Partial<SwarmSettings>): SwarmSettings {
     enabled: raw?.enabled === true,
     workerModelId: typeof raw?.workerModelId === 'string' ? raw.workerModelId.trim().slice(0, 512) : '',
     maxWorkersPerBatch: clampInt(raw?.maxWorkersPerBatch, 1, 8, 4),
-    maxWorkerToolRounds: clampInt(raw?.maxWorkerToolRounds, 2, 12, 6),
+    maxWorkerToolRounds: clampInt(raw?.maxWorkerToolRounds, 2, 24, 8),
   };
 }
 

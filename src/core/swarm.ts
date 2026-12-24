@@ -209,7 +209,7 @@ export function buildSwarmToolDefinition(options?: {
   const workerModelSchema = {
     ...baseProps.worker_model,
     description:
-      'Required in Auto mode: exact ID of the worker model to deploy from the list above.',
+      'Required in Auto mode: exact ID of the worker model to deploy from the list above. Strictly follow the user preference if stated (e.g. cheap/fast/small -> smallest model; smartest/best/capable -> strongest model).',
     ...(enumIds.length > 0 ? { enum: enumIds } : {}),
   };
   return {
@@ -452,6 +452,17 @@ export function resolveSwarmSubtaskVerification(params: {
       failedActions,
     };
   }
+  if (params.mode === 'edit' && params.filesModified.length === 0) {
+    const errMsg =
+      'Edit subtask made 0 file modifications on disk. Do NOT claim the file was edited or fixed.';
+    const verifiedNote = `[NO FILES MODIFIED: ${errMsg}]`;
+    return {
+      status: 'failed',
+      summary: baseSummary ? `${verifiedNote}\n\nWorker note: ${baseSummary}` : verifiedNote,
+      error: errMsg,
+      failedActions,
+    };
+  }
   if (params.mode === 'read_only' && !baseSummary) {
     const errMsg =
       params.workerActions.length > 0
@@ -660,13 +671,18 @@ export function listAvailableSwarmWorkers(
  * Resolves the configured worker target for a Swarm batch, verifying backend
  * hot-swap support and preventing invalid endpoint targets.
  */
+const PREFER_FAST_WORKER_RE =
+  /\b(cheap(?:est)?|fast(?:est)?|light(?:est|weight)?|small(?:est)?|quick(?:est)?|tiny|dumb(?:est)?|mini)\b/i;
+const PREFER_CAPABLE_WORKER_RE =
+  /\b(smart(?:est)?|best|strong(?:est)?|big(?:gest)?|largest|most\s+capable|heav(?:y|iest))\b/i;
+
 export function resolveSwarmWorkerTarget(
   settings: AppSettings,
   models: ModelProfile[],
   activeModel?: ModelProfile,
   requestedWorkerId?: string,
   vramTotalBytes?: number | null,
-  options?: { preferCapableFallback?: boolean },
+  options?: { preferCapableFallback?: boolean; userPromptHint?: string },
 ): { ok: true; target: SwarmWorkerTarget } | { ok: false; error: string } {
   const activeBackend = activeModel?.backendType ?? settings.activeBackendType;
   if (!isInProcessTestProfile(activeModel) && !isSwappableBackend(activeBackend)) {
@@ -714,9 +730,13 @@ export function resolveSwarmWorkerTarget(
       selectionSource = 'planner';
     } else {
       selectionSource = 'fallback';
-      // Task-aware fallback only when the planner omitted or failed to match worker_model:
-      // pick a stronger model for edits/coding, or the lightest model for read-only scans.
-      if (options?.preferCapableFallback) {
+      // Honor explicit user speed/capability wording even if the planner omitted worker_model;
+      // otherwise use task-aware fallback (stronger for edits, lightest for read-only scans).
+      const hint = options?.userPromptHint || '';
+      const wantsFast = PREFER_FAST_WORKER_RE.test(hint);
+      const wantsCapable = PREFER_CAPABLE_WORKER_RE.test(hint);
+      const pickCapable = wantsCapable ? true : wantsFast ? false : Boolean(options?.preferCapableFallback);
+      if (pickCapable) {
         chosen = [...pool].sort(
           (a, b) => scoreWorkerCapabilityForFallback(b) - scoreWorkerCapabilityForFallback(a),
         )[0];

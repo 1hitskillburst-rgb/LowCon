@@ -454,7 +454,7 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
                 </button>
 
                 {showPlannerTask && (
-                  <div className="space-y-2 border-l border-[var(--lc-line)] pl-3.5 text-[13px] leading-relaxed text-[var(--lc-ink2)]">
+                  <div className="max-h-36 space-y-2 overflow-y-auto overscroll-contain border-l border-[var(--lc-line)] pl-3.5 pr-1 text-[13px] leading-relaxed text-[var(--lc-ink2)]">
                     <p className="whitespace-pre-wrap break-words">{activeSubtask.instructions}</p>
                     {subtaskTargets.length > 0 && (
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5">
@@ -506,7 +506,7 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
                     )}
                   </button>
                   {showActions && (
-                    <div className="border-l border-[var(--lc-line)] pl-3.5">
+                    <div className="max-h-48 overflow-y-auto overscroll-contain border-l border-[var(--lc-line)] pl-3.5 pr-1">
                       <AgentActionEntriesList
                         entries={subtaskActions}
                         onOpenProjectFile={onOpenProjectFile}
@@ -517,27 +517,37 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
                 </div>
               )}
 
-              {/* Worker Output / Live Progress */}
+              {/* Worker Output / Live Progress (bounded mini-scroll so tasks & tools stay visible) */}
               <div className="border-t border-[var(--lc-line-soft)] pt-3.5">
                 {activeSubtask.summary ? (
                   <div className="space-y-2">
                     <div className="text-[12px] font-medium text-[var(--lc-mute)]">Output</div>
-                    <MarkdownMessage
-                      content={activeSubtask.summary}
-                      compact
-                      latexEnabled={latexEnabled}
-                    />
+                    <div
+                      data-testid="swarm-output-scroll"
+                      className={`${isFullView ? 'max-h-[45vh]' : 'max-h-56'} overflow-y-auto overscroll-contain rounded-[8px] border border-[var(--lc-line-soft)] bg-[var(--lc-surface)]/45 px-3 py-2.5`}
+                    >
+                      <MarkdownMessage
+                        content={activeSubtask.summary}
+                        compact
+                        latexEnabled={latexEnabled}
+                      />
+                    </div>
                   </div>
                 ) : activeSubtask.workerThinking ? (
                   <div className="space-y-2">
                     <div className="text-[12px] font-medium text-[var(--lc-mute)]">
                       {activeSubtask.status === 'running' ? 'Working notes' : 'Notes'}
                     </div>
-                    <MarkdownMessage
-                      content={activeSubtask.workerThinking}
-                      compact
-                      latexEnabled={latexEnabled}
-                    />
+                    <div
+                      data-testid="swarm-notes-scroll"
+                      className={`${isFullView ? 'max-h-[45vh]' : 'max-h-56'} overflow-y-auto overscroll-contain rounded-[8px] border border-[var(--lc-line-soft)] bg-[var(--lc-surface)]/45 px-3 py-2.5`}
+                    >
+                      <MarkdownMessage
+                        content={activeSubtask.workerThinking}
+                        compact
+                        latexEnabled={latexEnabled}
+                      />
+                    </div>
                   </div>
                 ) : activeSubtask.status === 'running' ? (
                   <p className="lowcon-streaming-glow text-[13px] font-medium">

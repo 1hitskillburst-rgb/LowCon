@@ -969,6 +969,27 @@ test('compactOlderAgentToolTurns keeps swarm summaries, stripFallbackToolCallMar
     assert.equal(pickedEditFallback.target.id, midWorker.id);
     assert.equal(pickedEditFallback.target.selectionSource, 'fallback');
   }
+  // Explicit user prompt preference ("cheap, fast") overrides edit fallback
+  const pickedCheapOverride = resolveSwarmWorkerTarget(settings, models, planner, undefined, null, {
+    preferCapableFallback: true,
+    userPromptHint: 'launch a cheap, fast subagent to clean up the mistakes',
+  });
+  assert.equal(pickedCheapOverride.ok, true);
+  if (pickedCheapOverride.ok) {
+    assert.equal(pickedCheapOverride.target.id, fastWorker.id);
+    assert.equal(pickedCheapOverride.target.selectionSource, 'fallback');
+  }
+  // Edit subtask that modified 0 files cannot silently pass as ok
+  const noEditsMade = resolveSwarmSubtaskVerification({
+    mode: 'edit',
+    workerCancelled: false,
+    workerSummaryText: 'I did not edit anything because tool calls were disabled.',
+    workerActions: ['Read game/game.js L1-155'],
+    filesModified: [],
+    actionEntries: [{ verb: 'Analyzed', label: 'game.js', status: 'ok' }],
+  });
+  assert.equal(noEditsMade.status, 'failed');
+  assert.match(noEditsMade.summary, /NO FILES MODIFIED/);
 
   // 5. SettingsView renders Auto option
   const settingsHtml = renderToStaticMarkup(
