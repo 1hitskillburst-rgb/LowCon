@@ -370,7 +370,7 @@ const InstantWorkingIndicator: React.FC<{ startedAt?: number }> = ({ startedAt }
       className="inline-flex items-center gap-1.5 py-1 text-[13px] font-semibold leading-none text-[var(--lc-ink)] tabular-nums"
     >
       <Brain className="lowcon-streaming-glow-icon block h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span className="lowcon-streaming-glow leading-none">
+      <span className="lowcon-streaming-glow leading-snug">
         Working... {formatThinkingDuration(elapsedMs)}
       </span>
     </div>
@@ -632,7 +632,7 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
           }`}
           aria-hidden="true"
         />
-        <span className={isActive ? 'lowcon-streaming-glow font-semibold leading-none tabular-nums text-[var(--lc-ink)]' : 'leading-none tabular-nums'}>
+        <span className={isActive ? 'lowcon-streaming-glow font-semibold leading-snug tabular-nums text-[var(--lc-ink)]' : 'leading-snug tabular-nums'}>
           {summaryText}
         </span>
         {!isActive && hasTools && thinkingDurationMs && (
@@ -747,8 +747,8 @@ const SwarmSubagentTrigger: React.FC<{
         <span
           className={
             display.isActive
-              ? 'lowcon-streaming-glow shrink-0 font-semibold leading-none tabular-nums'
-              : 'shrink-0 leading-none tabular-nums'
+              ? 'lowcon-streaming-glow shrink-0 font-semibold leading-snug tabular-nums'
+              : 'shrink-0 leading-snug tabular-nums'
           }
         >
           {display.primary}

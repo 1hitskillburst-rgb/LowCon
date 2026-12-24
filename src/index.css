@@ -184,6 +184,9 @@
 }
 
 .lowcon-streaming-glow {
+  display: inline-block;
+  padding-bottom: 0.12em;
+  margin-bottom: -0.12em;
   background: linear-gradient(
     90deg,
     var(--lc-mute) 0%,
@@ -196,11 +199,11 @@
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: lowcon-shimmer-sweep 2s linear infinite;
+  animation: lowcon-shimmer-sweep 3.6s linear infinite;
 }
 
 /* Syncs Lucide SVG icons (stroke="currentColor") with .lowcon-streaming-glow's
- * 2s linear 200%-tile sweep (accent wave crosses left edge at 25% & 75%). */
+ * 3.6s linear 200%-tile sweep (accent wave crosses left edge at 25% & 75%). */
 @keyframes lowcon-icon-shimmer-sweep {
   0%,
   12%,
@@ -218,7 +221,7 @@
 
 .lowcon-streaming-glow-icon {
   color: var(--lc-mute);
-  animation: lowcon-icon-shimmer-sweep 2s linear infinite;
+  animation: lowcon-icon-shimmer-sweep 3.6s linear infinite;
 }
 
 @keyframes lowcon-overlay-in {
