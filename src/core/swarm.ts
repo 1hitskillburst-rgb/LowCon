@@ -931,7 +931,7 @@ export function buildSwarmWorkerSystemPrompt(params: {
   const modeNote =
     task.mode === 'read_only'
       ? 'Read-only research task: inspect and report findings only; do not modify files.'
-      : 'Focused edit/implementation task: inspect target lines first, make minimal accurate edits, and verify if needed.';
+      : 'Focused edit/implementation task: inspect target lines first, then call edit_project_file or write_project_file right away instead of drafting whole files inside <think>. Verify if needed.';
 
   const header =
     profile.promptStyle === 'micro'

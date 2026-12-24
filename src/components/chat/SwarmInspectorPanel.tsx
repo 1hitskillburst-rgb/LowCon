@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Ban,
@@ -119,6 +119,8 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
   const [showPlannerTask, setShowPlannerTask] = useState(true);
   const [showActions, setShowActions] = useState(true);
   const [isFullView, setIsFullView] = useState(false);
+  const notesScrollRef = useRef<HTMLDivElement | null>(null);
+  const pinnedToBottomRef = useRef(true);
 
   const activeRun = useMemo(
     () => runs.find((r) => r.id === selectedRunId) ?? runs[runs.length - 1],
@@ -167,6 +169,31 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
     activeSubtask?.status === 'running',
     activeSubtask?.startedAt,
   );
+
+  const activeSubtaskId = activeSubtask?.id;
+  const activeSubtaskStatus = activeSubtask?.status;
+  const activeSubtaskStreamKey = `${activeSubtask?.summary?.length ?? 0}:${activeSubtask?.workerThinking?.length ?? 0}`;
+
+  useEffect(() => {
+    pinnedToBottomRef.current = activeSubtaskStatus === 'running';
+    const el = notesScrollRef.current;
+    if (!el) return;
+    el.scrollTop = activeSubtaskStatus === 'running' ? el.scrollHeight : 0;
+  }, [activeSubtaskId, activeSubtaskStatus]);
+
+  useEffect(() => {
+    if (!pinnedToBottomRef.current) return;
+    const el = notesScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [activeSubtaskStreamKey]);
+
+  const handleNotesScroll = () => {
+    const el = notesScrollRef.current;
+    if (!el) return;
+    pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+  };
 
   if (!activeRun) {
     return null;
@@ -391,7 +418,7 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
 
         {/* Selected Subtask Reading Feed (matches ChatView + FilePreviewPanel canvas) */}
         <div
-          className={`min-h-0 min-w-0 flex-1 overflow-y-auto bg-[var(--lc-bg)]/55 text-[var(--lc-ink)] ${
+          className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--lc-bg)]/55 text-[var(--lc-ink)] ${
             useWideSplit ? 'px-6 py-5' : 'px-4 py-3.5'
           }`}
         >
@@ -400,9 +427,9 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
             const subtaskTargets = activeSubtask.targetFiles ?? [];
             const subtaskModified = activeSubtask.filesModified ?? [];
             return (
-            <div className="mx-auto max-w-3xl space-y-4">
+            <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col gap-4">
               {/* Subtask Heading + Quiet Status Line */}
-              <div>
+              <div className="shrink-0">
                 <h3 className="text-[14.5px] font-semibold leading-snug text-[var(--lc-ink)]">
                   {activeSubtask.title}
                 </h3>
@@ -438,7 +465,7 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
               </div>
 
               {/* Planner Instructions Disclosure (matches ChatView disclosure line) */}
-              <div className="space-y-1.5">
+              <div className="shrink-0 space-y-1.5">
                 <button
                   type="button"
                   aria-expanded={showPlannerTask}
@@ -488,7 +515,7 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
 
               {/* Tool Actions Disclosure (exact same AgentActionEntriesList used in ChatView) */}
               {subtaskActions.length > 0 && (
-                <div className="space-y-1.5">
+                <div className="shrink-0 space-y-1.5">
                   <button
                     type="button"
                     aria-expanded={showActions}
@@ -517,14 +544,16 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
                 </div>
               )}
 
-              {/* Worker Output / Live Progress (borderless mini-scroll so tasks & tools stay visible) */}
-              <div className="border-t border-[var(--lc-line-soft)] pt-3.5">
+              {/* Worker Output / Live Progress (borderless mini-scroll reaching bottom of sidebar with sticky autoscroll) */}
+              <div className="flex min-h-0 flex-1 flex-col border-t border-[var(--lc-line-soft)] pt-3.5">
                 {activeSubtask.summary ? (
-                  <div className="space-y-2">
-                    <div className="text-[12px] font-medium text-[var(--lc-mute)]">Output</div>
+                  <div className="flex min-h-0 flex-1 flex-col gap-2">
+                    <div className="shrink-0 text-[12px] font-medium text-[var(--lc-mute)]">Output</div>
                     <div
+                      ref={notesScrollRef}
+                      onScroll={handleNotesScroll}
                       data-testid="swarm-output-scroll"
-                      className={`${isFullView ? 'max-h-[45vh]' : 'max-h-56'} overflow-y-auto overscroll-contain pr-1`}
+                      className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1"
                     >
                       <MarkdownMessage
                         content={activeSubtask.summary}
@@ -534,13 +563,15 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
                     </div>
                   </div>
                 ) : activeSubtask.workerThinking ? (
-                  <div className="space-y-2">
-                    <div className="text-[12px] font-medium text-[var(--lc-mute)]">
+                  <div className="flex min-h-0 flex-1 flex-col gap-2">
+                    <div className="shrink-0 text-[12px] font-medium text-[var(--lc-mute)]">
                       {activeSubtask.status === 'running' ? 'Working notes' : 'Notes'}
                     </div>
                     <div
+                      ref={notesScrollRef}
+                      onScroll={handleNotesScroll}
                       data-testid="swarm-notes-scroll"
-                      className={`${isFullView ? 'max-h-[45vh]' : 'max-h-56'} overflow-y-auto overscroll-contain pr-1`}
+                      className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1"
                     >
                       <MarkdownMessage
                         content={activeSubtask.workerThinking}
@@ -562,7 +593,7 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
 
               {/* Modified Files */}
               {subtaskModified.length > 0 && (
-                <div className="space-y-1.5 border-t border-[var(--lc-line-soft)] pt-3.5">
+                <div className="shrink-0 space-y-1.5 border-t border-[var(--lc-line-soft)] pt-3.5">
                   <div className="text-[12px] font-medium text-[var(--lc-mute)]">
                     Modified files
                   </div>
@@ -602,7 +633,7 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
 
               {/* Error */}
               {activeSubtask.error && (
-                <div className="rounded-[8px] border border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 px-3 py-2 text-[12.5px] text-[var(--lc-danger)]">
+                <div className="shrink-0 rounded-[8px] border border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 px-3 py-2 text-[12.5px] text-[var(--lc-danger)]">
                   {activeSubtask.error}
                 </div>
               )}
