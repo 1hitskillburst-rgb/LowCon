@@ -1032,11 +1032,15 @@ test('read deduplication prevents already_in_context deadlock after compaction, 
   assert.equal(isReadResultVerbatimInMessages(msgs, 'call_stub'), false);
   assert.equal(isReadResultVerbatimInMessages(msgs, 'call_dropped'), false);
 
-  // 2. Unfulfilled promise detector catches "I'll start by reading..."
+  // 2. Unfulfilled promise detector catches "I'll start by reading..." and "I will now launch..."
   assert.equal(
     detectUnfulfilledToolPromise(
       "I'll start by reading the files to understand the current state of the application.",
     ),
+    true,
+  );
+  assert.equal(
+    detectUnfulfilledToolPromise('Next Step: I will now launch the game for preview.'),
     true,
   );
   assert.equal(
