@@ -325,19 +325,23 @@ async function createMainWindow() {
     return;
   }
 
-  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
-    // -3 is ERR_ABORTED (normal cancellation)
-    if (errorCode === -3 || !mainWindow || validatedURL.startsWith('data:')) return;
-    const hint = isDev
-      ? 'Make sure the LowCon dev server is running on http://127.0.0.1:3000 ("npm run dev").'
-      : 'Ensure the built assets in dist/ are intact and restart LowCon.';
-    void showErrorPage(
-      mainWindow,
-      'LowCon Could Not Load',
-      `${errorDescription} (code ${errorCode}) at ${validatedURL}`,
-      hint,
-    );
-  });
+  mainWindow.webContents.on(
+    'did-fail-load',
+    (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      // -3 is ERR_ABORTED (normal cancellation); ignore sub-frame (iframe) preview failures
+      // so a dead localhost preview tab never replaces the entire LowCon desktop window.
+      if (errorCode === -3 || !isMainFrame || !mainWindow || validatedURL.startsWith('data:')) return;
+      const hint = isDev
+        ? 'Make sure the LowCon dev server is running on http://127.0.0.1:3000 ("npm run dev").'
+        : 'Ensure the built assets in dist/ are intact and restart LowCon.';
+      void showErrorPage(
+        mainWindow,
+        'LowCon Could Not Load',
+        `${errorDescription} (code ${errorCode}) at ${validatedURL}`,
+        hint,
+      );
+    },
+  );
 
   try {
     await mainWindow.loadURL(appUrl);

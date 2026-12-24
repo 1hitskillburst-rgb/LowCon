@@ -517,14 +517,14 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
                 </div>
               )}
 
-              {/* Worker Output / Live Progress (bounded mini-scroll so tasks & tools stay visible) */}
+              {/* Worker Output / Live Progress (borderless mini-scroll so tasks & tools stay visible) */}
               <div className="border-t border-[var(--lc-line-soft)] pt-3.5">
                 {activeSubtask.summary ? (
                   <div className="space-y-2">
                     <div className="text-[12px] font-medium text-[var(--lc-mute)]">Output</div>
                     <div
                       data-testid="swarm-output-scroll"
-                      className={`${isFullView ? 'max-h-[45vh]' : 'max-h-56'} overflow-y-auto overscroll-contain rounded-[8px] border border-[var(--lc-line-soft)] bg-[var(--lc-surface)]/45 px-3 py-2.5`}
+                      className={`${isFullView ? 'max-h-[45vh]' : 'max-h-56'} overflow-y-auto overscroll-contain pr-1`}
                     >
                       <MarkdownMessage
                         content={activeSubtask.summary}
@@ -540,7 +540,7 @@ export const SwarmInspectorPanel: React.FC<SwarmInspectorPanelProps> = ({
                     </div>
                     <div
                       data-testid="swarm-notes-scroll"
-                      className={`${isFullView ? 'max-h-[45vh]' : 'max-h-56'} overflow-y-auto overscroll-contain rounded-[8px] border border-[var(--lc-line-soft)] bg-[var(--lc-surface)]/45 px-3 py-2.5`}
+                      className={`${isFullView ? 'max-h-[45vh]' : 'max-h-56'} overflow-y-auto overscroll-contain pr-1`}
                     >
                       <MarkdownMessage
                         content={activeSubtask.workerThinking}

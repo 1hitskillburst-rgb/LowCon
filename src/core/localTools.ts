@@ -1048,7 +1048,8 @@ Root folder: ${projectTools.rootDir.trim()}
       compact
         ? `[WebApp] preview_webapp: launch & preview localhost web app/game in sidebar.`
         : `[Live Localhost Web App Preview]
-- \`preview_webapp\`: Launch a web app or game server (e.g. \`node server.js\`, \`python app.py\`, \`npm run dev\`) or serve static HTML/CSS/JS files, and automatically open it in the right sidebar mini-tab. \`PORT\` is injected automatically—bind \`process.env.PORT\` or \`os.environ.get("PORT")\` on \`127.0.0.1\`. Use \`preview_webapp\` instead of \`run_check\` when launching interactive web apps or games so the server stays running until the user closes the tab.`,
+- \`preview_webapp\`: Launch a web app or game server (e.g. \`node server.js\`, \`python app.py\`, \`npm run dev\`) or omit \`command\` to serve static HTML/CSS/JS files directly (never run \`python3 -m http.server\` manually for static HTML). \`PORT\` is injected automatically—bind \`process.env.PORT\` or \`os.environ.get("PORT")\` on \`127.0.0.1\`. Use \`preview_webapp\` instead of \`run_check\` when launching interactive web apps or games so the server stays running until the user closes the tab.
+- Offline privacy note: LowCon's desktop preview blocks all external CDN URLs (e.g. \`cdnjs.cloudflare.com\`, \`cdn.jsdelivr.net\`, \`unpkg.com\`). External \`<script>\` / \`<link>\` libraries will fail to load and cause a blank screen—use self-contained vanilla JS/Canvas/WebGL or local bundled files instead.`,
     );
   }
 
