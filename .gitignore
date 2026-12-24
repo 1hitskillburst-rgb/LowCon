@@ -36,6 +36,10 @@ scripts/*eval*
 scripts/__pycache__/
 *.py[cod]
 
+# Local agent rules & skills (machine-local, not published)
+.agents/
+AGENTS.md
+
 # OS metadata
 .DS_Store
 Thumbs.db
