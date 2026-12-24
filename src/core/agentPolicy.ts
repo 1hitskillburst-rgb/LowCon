@@ -193,7 +193,7 @@ export function resolveAgentExecutionProfile(params: {
       maxCheckOutputChars = 3600;
       maxMcpTools = 8;
       promptStyle = sizeTier === 'large' ? 'full' : 'compact';
-      keepRecentToolGroups = 2;
+      keepRecentToolGroups = 3;
       break;
     case 'large':
       maxToolRounds = sizeTier === 'tiny' ? 10 : sizeTier === 'small' ? 12 : 14;
@@ -203,7 +203,7 @@ export function resolveAgentExecutionProfile(params: {
       maxCheckOutputChars = 6000;
       maxMcpTools = 16;
       promptStyle = 'full';
-      keepRecentToolGroups = 2;
+      keepRecentToolGroups = 5;
       break;
     case 'xlarge':
       maxToolRounds = sizeTier === 'tiny' ? 12 : sizeTier === 'small' ? 16 : 20;
@@ -213,7 +213,7 @@ export function resolveAgentExecutionProfile(params: {
       maxCheckOutputChars = 10000;
       maxMcpTools = 24;
       promptStyle = 'full';
-      keepRecentToolGroups = 3;
+      keepRecentToolGroups = 6;
       break;
   }
 
@@ -232,7 +232,7 @@ export function resolveAgentExecutionProfile(params: {
   const includeSearchTool = effectiveContextLimit >= 1536;
   const includeRunCheck = effectiveContextLimit >= 1536;
   const useCompactToolSchemas =
-    effectiveContextLimit <= 16384 || sizeTier === 'tiny' || sizeTier === 'small';
+    effectiveContextLimit <= 32768 || sizeTier === 'tiny' || sizeTier === 'small';
 
   const sizeLabel =
     estimatedParamsB !== null

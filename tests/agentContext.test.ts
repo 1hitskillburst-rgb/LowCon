@@ -77,7 +77,15 @@ test('Upgrade 1 — Schema & Prompt Diet keeps 8K scoped Agent Turn-1 overhead l
     effectiveContextLimit: 32768,
     modelId: 'qwen2.5-coder-32b',
   });
-  assert.equal(profile32k.useCompactToolSchemas, false);
+  assert.equal(profile32k.useCompactToolSchemas, true);
+  assert.ok(profile32k.keepRecentToolGroups >= 5);
+
+  const profile64k = resolveAgentExecutionProfile({
+    effectiveContextLimit: 65536,
+    modelId: 'qwen2.5-coder-32b',
+  });
+  assert.equal(profile64k.useCompactToolSchemas, false);
+  assert.ok(profile64k.keepRecentToolGroups >= 6);
 
   const baseTools = selectToolsForPromptBudget(8192, {
     hasAttachments: false,

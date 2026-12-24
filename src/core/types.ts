@@ -69,6 +69,7 @@ export interface BudgetPartition {
 export interface TurnContextBudget {
   totalLimit: number;
   segments: ContextSegment[];
+  compactedToolRounds?: number;
 }
 
 export interface SectionTokenBreakdown {

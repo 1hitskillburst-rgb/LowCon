@@ -857,7 +857,7 @@ export function selectOptInLocalAndMcpTools(
         ? 2
         : 16;
   const useCompact =
-    Boolean(profile?.useCompactToolSchemas) || (ctxLimit !== undefined && ctxLimit <= 16384);
+    Boolean(profile?.useCompactToolSchemas) || (ctxLimit !== undefined && ctxLimit <= 32768);
 
   if (hasScopedFolder) {
     definitions.push(LIST_FILES_TOOL_DEFINITION);
@@ -1046,7 +1046,7 @@ Root folder: ${projectTools.rootDir.trim()}
   if (hasPreviewWebApp) {
     sections.push(
       compact
-        ? `[WebApp] preview_webapp: launch & preview localhost web app/game in sidebar.`
+        ? `[WebApp] preview_webapp: launch/serve localhost app/game (external CDNs blocked; use vanilla JS/local files).`
         : `[Live Localhost Web App Preview]
 - \`preview_webapp\`: Launch a web app or game server (e.g. \`node server.js\`, \`python app.py\`, \`npm run dev\`) or omit \`command\` to serve static HTML/CSS/JS files directly (never run \`python3 -m http.server\` manually for static HTML). \`PORT\` is injected automatically—bind \`process.env.PORT\` or \`os.environ.get("PORT")\` on \`127.0.0.1\`. Use \`preview_webapp\` instead of \`run_check\` when launching interactive web apps or games so the server stays running until the user closes the tab.
 - Offline privacy note: LowCon's desktop preview blocks all external CDN URLs (e.g. \`cdnjs.cloudflare.com\`, \`cdn.jsdelivr.net\`, \`unpkg.com\`). External \`<script>\` / \`<link>\` libraries will fail to load and cause a blank screen—use self-contained vanilla JS/Canvas/WebGL or local bundled files instead.`,

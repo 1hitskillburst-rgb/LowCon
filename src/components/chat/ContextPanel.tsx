@@ -274,6 +274,16 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
             />
           ))}
         </div>
+        {(budget.compactedToolRounds ?? 0) > 0 && (
+          <div
+            data-testid="context-compacted-tool-reads"
+            className="mt-2 rounded-[6px] border border-[var(--lc-warn)]/35 bg-[var(--lc-warn)]/10 px-2 py-1 text-[11px] font-medium text-[var(--lc-warn)]"
+          >
+            {budget.compactedToolRounds}{' '}
+            {budget.compactedToolRounds === 1 ? 'older tool read' : 'older tool reads'} compacted
+            to fit budget
+          </div>
+        )}
       </div>
 
       {/* Inspect Exact Prompt Button */}
@@ -443,6 +453,17 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
           ))}
         </div>
       </div>
+
+      {(budget.compactedToolRounds ?? 0) > 0 && (
+        <div
+          data-testid="context-compacted-tool-reads"
+          className="mt-2.5 rounded-[7px] border border-[var(--lc-warn)]/35 bg-[var(--lc-warn)]/10 px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--lc-warn)]"
+        >
+          {budget.compactedToolRounds}{' '}
+          {budget.compactedToolRounds === 1 ? 'older tool read' : 'older tool reads'} compacted to
+          fit budget
+        </div>
+      )}
 
       {/* Inspect Exact Prompt Button */}
       <button
