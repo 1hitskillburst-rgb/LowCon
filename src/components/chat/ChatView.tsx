@@ -366,10 +366,10 @@ const InstantWorkingIndicator: React.FC<{ startedAt?: number }> = ({ startedAt }
   return (
     <div
       data-testid="streaming-placeholder"
-      className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--lc-ink)] tabular-nums"
+      className="inline-flex items-center gap-1.5 py-1 text-[13px] font-semibold leading-none text-[var(--lc-ink)] tabular-nums"
     >
-      <Brain className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" aria-hidden="true" />
-      <span className="lowcon-streaming-glow">
+      <Brain className="lowcon-streaming-glow-icon block h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span className="lowcon-streaming-glow leading-none">
         Working... {formatThinkingDuration(elapsedMs)}
       </span>
     </div>
@@ -621,28 +621,28 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
           }
           onToggle();
         }}
-        className="group inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-[7px] px-1 py-0.5 text-left text-[13px] font-medium text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)]/60 hover:text-[var(--lc-ink)]"
+        className="group -ml-1 inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-[7px] px-1 py-1 text-left text-[13px] font-medium leading-none text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)]/60 hover:text-[var(--lc-ink)]"
       >
         <Brain
-          className={`h-3.5 w-3.5 shrink-0 ${
+          className={`block h-3.5 w-3.5 shrink-0 ${
             isActive
-              ? 'text-[var(--lc-accent)]'
+              ? 'lowcon-streaming-glow-icon'
               : 'text-[var(--lc-mute)] group-hover:text-[var(--lc-ink)]'
           }`}
           aria-hidden="true"
         />
-        <span className={isActive ? 'lowcon-streaming-glow font-semibold tabular-nums text-[var(--lc-ink)]' : 'tabular-nums'}>
+        <span className={isActive ? 'lowcon-streaming-glow font-semibold leading-none tabular-nums text-[var(--lc-ink)]' : 'leading-none tabular-nums'}>
           {summaryText}
         </span>
         {!isActive && hasTools && thinkingDurationMs && (
-          <span className="shrink-0 text-[11.5px] font-normal text-[var(--lc-mute)]/80 tabular-nums">
+          <span className="shrink-0 text-[11.5px] font-normal leading-none text-[var(--lc-mute)]/80 tabular-nums">
             · {actionEntries.length} {actionEntries.length === 1 ? 'tool' : 'tools'}
           </span>
         )}
         {isExpanded ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] transition-transform group-hover:text-[var(--lc-ink)]" />
+          <ChevronDown className="block h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] transition-transform group-hover:text-[var(--lc-ink)]" />
         ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] transition-transform group-hover:text-[var(--lc-ink)]" />
+          <ChevronRight className="block h-3.5 w-3.5 shrink-0 text-[var(--lc-mute)] transition-transform group-hover:text-[var(--lc-ink)]" />
         )}
       </button>
 
@@ -725,7 +725,7 @@ const SwarmSubagentTrigger: React.FC<{
         data-testid={`swarm-subagent-trigger-${messageId}-${run.id}`}
         aria-pressed={isSelected}
         onClick={() => onOpenRun?.(messageId, run.id)}
-        className={`group -ml-1 inline-flex max-w-full items-center gap-1.5 rounded-[7px] px-1 py-0.5 text-left text-[13px] font-medium transition-colors ${
+        className={`group -ml-1 inline-flex max-w-full items-center gap-1.5 rounded-[7px] px-1 py-1 text-left text-[13px] font-medium leading-none transition-colors ${
           isSelected
             ? 'bg-[var(--lc-hover)]/75 text-[var(--lc-ink)]'
             : display.isFailed
@@ -734,9 +734,9 @@ const SwarmSubagentTrigger: React.FC<{
         }`}
       >
         <Brain
-          className={`h-3.5 w-3.5 shrink-0 ${
+          className={`block h-3.5 w-3.5 shrink-0 ${
             display.isActive
-              ? 'text-[var(--lc-accent)]'
+              ? 'lowcon-streaming-glow-icon'
               : display.isFailed
                 ? 'text-[var(--lc-danger)]'
                 : 'text-[var(--lc-mute)] group-hover:text-[var(--lc-ink)]'
@@ -746,15 +746,15 @@ const SwarmSubagentTrigger: React.FC<{
         <span
           className={
             display.isActive
-              ? 'lowcon-streaming-glow shrink-0 font-semibold tabular-nums'
-              : 'shrink-0 tabular-nums'
+              ? 'lowcon-streaming-glow shrink-0 font-semibold leading-none tabular-nums'
+              : 'shrink-0 leading-none tabular-nums'
           }
         >
           {display.primary}
         </span>
         {display.detail && (
           <span
-            className={`min-w-0 truncate text-[11.5px] font-normal tabular-nums ${
+            className={`min-w-0 truncate text-[11.5px] font-normal leading-none tabular-nums ${
               display.isFailed
                 ? 'text-[var(--lc-danger)]/80'
                 : 'text-[var(--lc-mute)]/80'

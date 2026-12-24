@@ -199,6 +199,28 @@
   animation: lowcon-shimmer-sweep 2s linear infinite;
 }
 
+/* Syncs Lucide SVG icons (stroke="currentColor") with .lowcon-streaming-glow's
+ * 2s linear 200%-tile sweep (accent wave crosses left edge at 25% & 75%). */
+@keyframes lowcon-icon-shimmer-sweep {
+  0%,
+  12%,
+  38%,
+  62%,
+  88%,
+  100% {
+    color: var(--lc-mute);
+  }
+  25%,
+  75% {
+    color: var(--lc-accent);
+  }
+}
+
+.lowcon-streaming-glow-icon {
+  color: var(--lc-mute);
+  animation: lowcon-icon-shimmer-sweep 2s linear infinite;
+}
+
 @keyframes lowcon-overlay-in {
   from {
     opacity: 0;
