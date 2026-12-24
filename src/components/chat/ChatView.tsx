@@ -390,16 +390,27 @@ function useLiveElapsedMs(isActive: boolean, startedAt?: number): number {
     if (startedAt === undefined && fallbackStartRef.current === null) {
       fallbackStartRef.current = Date.now();
     }
+    let cancelled = false;
+    let timerId: number | null = null;
     const readElapsedMs = () => {
       const startEpoch = startedAt ?? fallbackStartRef.current;
       return startEpoch !== null ? Math.max(0, Date.now() - startEpoch) : 0;
     };
-    setLiveElapsedMs(readElapsedMs());
-    const interval = window.setInterval(() => {
-      setLiveElapsedMs(readElapsedMs());
-    }, 250);
+    const scheduleNextTick = () => {
+      if (cancelled) return;
+      const elapsed = readElapsedMs();
+      setLiveElapsedMs(elapsed);
+      // Align each update to the next exact whole-second boundary (+12ms guard)
+      // so "0s -> 1s -> 2s -> 3s" ticks evenly with zero drift or stutter.
+      const delayMs = Math.max(25, 1000 - (elapsed % 1000) + 12);
+      timerId = window.setTimeout(scheduleNextTick, delayMs);
+    };
+    scheduleNextTick();
     return () => {
-      window.clearInterval(interval);
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
     };
   }, [isActive, startedAt]);
 
