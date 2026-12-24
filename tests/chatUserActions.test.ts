@@ -88,9 +88,17 @@ test('ChatView renders Copy and Retry buttons under user messages', () => {
   assert.ok(html.includes('data-testid="copy-user-message-u_1"'));
   assert.ok(html.includes('data-testid="retry-user-message-u_1"'));
   assert.ok(html.includes('data-testid="message-model-attribution-a_1"'));
-  assert.ok(html.indexOf('data-testid="message-model-attribution-a_1"') < html.lastIndexOf('>Copy<'));
-  assert.ok(html.includes('>Copy<'));
-  assert.ok(html.includes('>Retry<'));
+  assert.ok(
+    html.indexOf('data-testid="message-model-attribution-a_1"') <
+      html.indexOf('data-testid="copy-assistant-message-a_1"'),
+  );
+  assert.ok(html.includes('aria-label="Copy prompt"'));
+  assert.ok(html.includes('aria-label="Retry prompt"'));
+  assert.ok(html.includes('data-testid="save-note-assistant-message-a_1"'));
+  assert.equal(html.includes('View sources'), false);
+  assert.equal(html.includes('>Copy<'), false);
+  assert.equal(html.includes('>Retry<'), false);
+  assert.equal(html.includes('>Save as note<'), false);
 });
 
 test('ChatView renders Queue button while generating and queued banner with Cancel button', () => {

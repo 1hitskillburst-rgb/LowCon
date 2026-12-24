@@ -302,20 +302,6 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
               <button
                 type="button"
                 role="tab"
-                data-testid="right-tab-explorer"
-                aria-selected={effectiveTab === 'explorer'}
-                onClick={() => onSelectTab('explorer')}
-                className={`rounded-[6px] px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
-                  effectiveTab === 'explorer'
-                    ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)]'
-                    : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
-                }`}
-              >
-                Directory
-              </button>
-              <button
-                type="button"
-                role="tab"
                 data-testid="right-tab-context"
                 aria-selected={effectiveTab === 'context'}
                 onClick={() => onSelectTab('context')}
@@ -326,6 +312,20 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
                 }`}
               >
                 Context
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="right-tab-explorer"
+                aria-selected={effectiveTab === 'explorer'}
+                onClick={() => onSelectTab('explorer')}
+                className={`rounded-[6px] px-2.5 py-1 text-[12.5px] font-semibold transition-colors ${
+                  effectiveTab === 'explorer'
+                    ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)]'
+                    : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                }`}
+              >
+                Directory
               </button>
             </>
           ) : (

@@ -777,6 +777,11 @@ test('Agent tab renders Agent nav under Chat, dedicated directory explorer sideb
     }),
   );
   assert.match(explorerHtml, /data-testid="right-tab-explorer"/);
+  assert.ok(
+    explorerHtml.indexOf('data-testid="right-tab-context"') <
+      explorerHtml.indexOf('data-testid="right-tab-explorer"'),
+    'Agent mode should place Context tab before Directory tab',
+  );
   assert.match(explorerHtml, /data-testid="project-explorer-panel"/);
   assert.match(explorerHtml, /sample-rust/);
 
@@ -917,7 +922,7 @@ test('Agent update_plan guides prompt state, renders Plan card, and shows footer
     assert.match(html, />Plan</);
     assert.match(html, /Implement gameplay loop/);
     const attrIdx = html.indexOf('data-testid="message-model-attribution-a_plan"');
-    const copyIdx = html.lastIndexOf('>Copy<');
+    const copyIdx = html.indexOf('data-testid="copy-assistant-message-a_plan"');
     assert.ok(attrIdx > 0);
     assert.ok(copyIdx > attrIdx);
     assert.match(html, /Qwen 2\.5 Coder/);

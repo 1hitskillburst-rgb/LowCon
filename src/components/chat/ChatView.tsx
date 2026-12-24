@@ -27,6 +27,7 @@ import {
   Mic,
   MicOff,
   MinusCircle,
+  NotebookPen,
   Paperclip,
   Pencil,
   Pin,
@@ -918,7 +919,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onStopGeneration,
   onSummarizeSession,
   onReviewSummaries,
-  onOpenSources,
+  onOpenSources: _onOpenSources,
   onSaveAsNote,
   activePreviewFileId,
   onOpenFilePreview,
@@ -946,6 +947,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const permissionMenuRef = useRef<HTMLDivElement | null>(null);
   const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
+  const wasGeneratingRef = useRef(isGenerating);
   const prevMessageCountRef = useRef(session.messages.length);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -1020,33 +1022,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
     shouldAutoScrollRef.current = true;
     prevMessageCountRef.current = session.messages.length;
     const el = transcriptScrollRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    const rafId = window.requestAnimationFrame(() => {
+      if (transcriptScrollRef.current) {
+        transcriptScrollRef.current.scrollTop = transcriptScrollRef.current.scrollHeight;
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
   }, [session.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const el = transcriptScrollRef.current;
-    if (!el) return;
-
     const messageCountIncreased = session.messages.length > prevMessageCountRef.current;
+    const justFinishedGenerating = wasGeneratingRef.current && !isGenerating;
     prevMessageCountRef.current = session.messages.length;
+    wasGeneratingRef.current = isGenerating;
+
+    if (!el) return;
 
     if (messageCountIncreased) {
       shouldAutoScrollRef.current = true;
     }
 
-    if (isGenerating && shouldAutoScrollRef.current) {
+    if ((isGenerating || justFinishedGenerating || messageCountIncreased) && shouldAutoScrollRef.current) {
       el.scrollTop = el.scrollHeight;
-    } else if (messageCountIncreased && shouldAutoScrollRef.current) {
-      el.scrollTop = el.scrollHeight;
+      const rafId = window.requestAnimationFrame(() => {
+        if (shouldAutoScrollRef.current && transcriptScrollRef.current) {
+          transcriptScrollRef.current.scrollTop = transcriptScrollRef.current.scrollHeight;
+        }
+      });
+      return () => window.cancelAnimationFrame(rafId);
     }
+    return undefined;
   }, [
     isGenerating,
     session.messages.length,
     lastMessage?.content,
     lastMessage?.thinkingContent,
     lastMessage?.thinkingDurationMs,
+    lastMessage?.isThinkingActive,
+    lastMessage?.stopReason,
+    lastMessage?.aside,
+    lastMessage?.generatedFiles?.length,
+    lastMessage?.swarmRuns?.length,
+    lastMessage?.turnBudget,
     lastActionCount,
     lastActionStatus,
     lastToolActivityCount,
@@ -2097,15 +2117,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           )}
 
                           <div
-                            className={`flex flex-wrap items-center gap-2 ${
-                              isUserRightAligned ? 'justify-end' : 'pl-4'
+                            className={`flex flex-wrap items-center gap-0.5 ${
+                              isUserRightAligned ? 'justify-end' : 'pl-3'
                             }`}
                           >
                             <button
                               type="button"
                               data-testid={`copy-user-message-${msg.id}`}
-                              aria-label="Copy prompt"
-                              title="Copy prompt"
+                              aria-label={copiedKey === `user:${msg.id}` ? 'Copied prompt' : 'Copy prompt'}
+                              title={copiedKey === `user:${msg.id}` ? 'Copied' : 'Copy prompt'}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const promptText = displayPromptText.trim()
@@ -2113,20 +2133,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                   : msg.content;
                                 void handleCopyText(`user:${msg.id}`, promptText);
                               }}
-                              className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[12px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
                             >
                               {copiedKey === `user:${msg.id}` ? (
                                 <Check className="h-3.5 w-3.5 text-[var(--lc-success)]" />
                               ) : (
                                 <Copy className="h-3.5 w-3.5" />
                               )}
-                              <span>{copiedKey === `user:${msg.id}` ? 'Copied' : 'Copy'}</span>
                             </button>
 
                             {onEditUserMessage && !isEditingThis && (
                               <button
                                 type="button"
                                 data-testid={`edit-user-message-${msg.id}`}
+                                aria-label="Edit prompt"
                                 disabled={isGenerating}
                                 onClick={() => {
                                   setEditingMessageId(msg.id);
@@ -2137,10 +2157,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                     ? 'Wait for the current response to finish before editing'
                                     : 'Edit and resend from here'
                                 }
-                                className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[12px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)] disabled:cursor-not-allowed disabled:opacity-45"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)] disabled:cursor-not-allowed disabled:opacity-45"
                               >
                                 <Pencil className="h-3.5 w-3.5" />
-                                <span>Edit</span>
                               </button>
                             )}
 
@@ -2148,12 +2167,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               <button
                                 type="button"
                                 data-testid={`branch-user-message-${msg.id}`}
+                                aria-label="Branch from message"
                                 onClick={() => onBranchFromUserMessage(msg.id)}
                                 title="Fork into a new session from this message"
-                                className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[12px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
                               >
                                 <GitBranch className="h-3.5 w-3.5" />
-                                <span>Branch</span>
                               </button>
                             )}
 
@@ -2161,6 +2180,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               <button
                                 type="button"
                                 data-testid={`retry-user-message-${msg.id}`}
+                                aria-label="Retry prompt"
                                 disabled={isGenerating}
                                 onClick={() => onRetryUserMessage(msg.id)}
                                 title={
@@ -2168,10 +2188,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                     ? 'Wait for the current response to finish before retrying'
                                     : 'Retry this prompt'
                                 }
-                                className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[12px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)] disabled:cursor-not-allowed disabled:opacity-45"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)] disabled:cursor-not-allowed disabled:opacity-45"
                               >
                                 <RotateCcw className="h-3.5 w-3.5" />
-                                <span>Retry</span>
                               </button>
                             )}
                           </div>
@@ -2511,8 +2530,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             <button
                               type="button"
                               data-testid={`copy-assistant-message-${msg.id}`}
-                              aria-label="Copy response"
-                              title="Copy response"
+                              aria-label={copiedKey === `assistant:${msg.id}` ? 'Copied response' : 'Copy response'}
+                              title={copiedKey === `assistant:${msg.id}` ? 'Copied' : 'Copy response'}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const assistantCopyText = hasVisibleContent
@@ -2523,14 +2542,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                       .join('\n\n');
                                 void handleCopyText(`assistant:${msg.id}`, assistantCopyText);
                               }}
-                              className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[12px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
                             >
                               {copiedKey === `assistant:${msg.id}` ? (
                                 <Check className="h-3.5 w-3.5 text-[var(--lc-success)]" />
                               ) : (
                                 <Copy className="h-3.5 w-3.5" />
                               )}
-                              <span>{copiedKey === `assistant:${msg.id}` ? 'Copied' : 'Copy'}</span>
                             </button>
 
                             {session.kind !== 'agent' &&
@@ -2549,26 +2567,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               </button>
                             )}
 
-                            {msg.sources.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenSources(msg.sources)}
-                                className="rounded-[5px] px-2 py-1 text-[12px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
-                              >
-                                View sources ({msg.sources.length})
-                              </button>
-                            )}
-
                             <button
                               type="button"
+                              data-testid={`save-note-assistant-message-${msg.id}`}
+                              aria-label={savedNoteMsgId === msg.id ? 'Saved to Memory' : 'Save as note'}
+                              title={savedNoteMsgId === msg.id ? 'Saved to Memory' : 'Save as note'}
                               onClick={() => {
                                 onSaveAsNote(msg.content, msg.id);
                                 setSavedNoteMsgId(msg.id);
                                 setTimeout(() => setSavedNoteMsgId(null), 1800);
                               }}
-                              className="rounded-[5px] px-2 py-1 text-[12px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
                             >
-                              {savedNoteMsgId === msg.id ? 'Saved to Memory ✓' : 'Save as note'}
+                              {savedNoteMsgId === msg.id ? (
+                                <Check className="h-3.5 w-3.5 text-[var(--lc-success)]" />
+                              ) : (
+                                <NotebookPen className="h-3.5 w-3.5" />
+                              )}
                             </button>
                           </div>
                         )}
