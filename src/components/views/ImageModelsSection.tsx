@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Power,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   X,
@@ -21,6 +22,7 @@ import {
   inspectHfImageRepoApi,
   installLocalImageRuntimeApi,
   loadLocalImageModelApi,
+  resolveAutoImageDefaults,
   resolveEffectiveImageModelConfig,
   scanLocalImageModelsApi,
   startHfImageDownloadApi,
@@ -39,6 +41,7 @@ import type {
 interface ImageModelsSectionProps {
   settings: LocalImageSettings;
   llmModelsDir?: string;
+  gpuVram?: { totalBytes: number; freeBytes: number; gpuName?: string } | null;
   onUpdateSettings: (patch: Partial<LocalImageSettings>) => void;
   onBeforeLoadImageModel?: () => Promise<void> | void;
   onDiscoveredModelsChange?: (models: LocalImageModelProfile[]) => void;
@@ -46,6 +49,9 @@ interface ImageModelsSectionProps {
 
 const INPUT_CLASS =
   'h-[32px] rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2.5 text-[12.5px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none';
+
+const SELECT_CLASS =
+  'h-[32px] cursor-pointer appearance-none rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] py-0 pr-7 pl-2.5 text-[12px] font-medium leading-[30px] text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] focus:border-[var(--lc-accent)] focus:outline-none';
 
 const SECONDARY_BTN_CLASS =
   'inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2.5 text-[12px] font-medium text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] disabled:opacity-50';
@@ -63,6 +69,7 @@ function formatBytes(bytes: number): string {
 export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
   settings,
   llmModelsDir = '',
+  gpuVram = null,
   onUpdateSettings,
   onBeforeLoadImageModel,
   onDiscoveredModelsChange,
@@ -77,6 +84,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
   const [isScanning, setIsScanning] = useState(false);
   const [isLoadingModelId, setIsLoadingModelId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [defaultsNotice, setDefaultsNotice] = useState<string | null>(null);
   const [expandedModelId, setExpandedModelId] = useState<string | null>(null);
 
   // Hugging Face downloader state
@@ -268,6 +276,21 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
     if (Object.keys(next).length === 0) delete existing[modelId];
     else existing[modelId] = next;
     onUpdateSettings({ modelOverrides: Object.keys(existing).length > 0 ? existing : undefined });
+  };
+
+  const resetModelOverrides = (modelId: string) => {
+    if (!settings.modelOverrides?.[modelId]) return;
+    const existing = { ...settings.modelOverrides };
+    delete existing[modelId];
+    onUpdateSettings({ modelOverrides: Object.keys(existing).length > 0 ? existing : undefined });
+  };
+
+  const handleAutoSetDefaults = () => {
+    const activeModel =
+      models.find((m) => m.id === settings.selectedModelId) ?? models[0] ?? null;
+    const result = resolveAutoImageDefaults(activeModel, gpuVram);
+    onUpdateSettings(result.patch);
+    setDefaultsNotice(result.summary);
   };
 
   const groupedHfFiles = useMemo(() => {
@@ -478,30 +501,51 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
 
       {/* 2. Generation Defaults */}
       <div className="py-5">
-        <div className="mb-3">
-          <h2 className="text-[13.5px] font-medium text-[var(--lc-ink)]">Defaults</h2>
-          <p className="mt-0.5 text-[12px] text-[var(--lc-mute)]">
-            Applied when the prompt does not request a specific size, step count, or guidance scale.
-          </p>
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[13.5px] font-medium text-[var(--lc-ink)]">Defaults</h2>
+            <p className="mt-0.5 text-[12px] text-[var(--lc-mute)]">
+              Applied when the prompt does not request a specific size, step count, or guidance scale.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="image-defaults-auto-btn"
+            onClick={handleAutoSetDefaults}
+            className={SECONDARY_BTN_CLASS}
+            title="Automatically set recommended defaults for the active model and GPU VRAM"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Auto-set defaults</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[12.5px]">
           <label className="inline-flex items-center gap-2 text-[var(--lc-mute)]">
             <span>Size</span>
-            <select
-              value={activeSizeKey}
-              onChange={(e) => {
-                const [w, h] = e.target.value.split('x').map(Number);
-                if (w && h) onUpdateSettings({ defaultWidth: w, defaultHeight: h });
-              }}
-              className={`${INPUT_CLASS} px-2 text-[12px]`}
-            >
-              {IMAGE_SIZE_PRESETS.map((p) => (
-                <option key={`${p.width}x${p.height}`} value={`${p.width}x${p.height}`}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
+            <span className="relative inline-flex items-center">
+              <select
+                aria-label="Default image size"
+                data-testid="image-default-size-select"
+                value={activeSizeKey}
+                onChange={(e) => {
+                  setDefaultsNotice(null);
+                  const [w, h] = e.target.value.split('x').map(Number);
+                  if (w && h) onUpdateSettings({ defaultWidth: w, defaultHeight: h });
+                }}
+                className={SELECT_CLASS}
+              >
+                {IMAGE_SIZE_PRESETS.map((p) => (
+                  <option key={`${p.width}x${p.height}`} value={`${p.width}x${p.height}`}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--lc-mute)]"
+                aria-hidden="true"
+              />
+            </span>
           </label>
           <label className="inline-flex items-center gap-2 text-[var(--lc-mute)]">
             <span>Steps</span>
@@ -510,9 +554,12 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               min={1}
               max={100}
               value={settings.defaultSteps ?? 20}
-              onChange={(e) =>
-                onUpdateSettings({ defaultSteps: Math.max(1, Math.min(100, Number(e.target.value) || 20)) })
-              }
+              onChange={(e) => {
+                setDefaultsNotice(null);
+                onUpdateSettings({
+                  defaultSteps: Math.max(1, Math.min(100, Number(e.target.value) || 20)),
+                });
+              }}
               className={`${INPUT_CLASS} w-[66px] tabular-nums`}
             />
           </label>
@@ -524,11 +571,12 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               max={30}
               step={0.5}
               value={settings.defaultCfgScale ?? 4}
-              onChange={(e) =>
+              onChange={(e) => {
+                setDefaultsNotice(null);
                 onUpdateSettings({
                   defaultCfgScale: Math.max(0, Math.min(30, Number(e.target.value) || 0)),
-                })
-              }
+                });
+              }}
               className={`${INPUT_CLASS} w-[66px] tabular-nums`}
             />
           </label>
@@ -538,7 +586,10 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               <input
                 type="checkbox"
                 checked={settings.diffusionFlashAttn !== false}
-                onChange={(e) => onUpdateSettings({ diffusionFlashAttn: e.target.checked })}
+                onChange={(e) => {
+                  setDefaultsNotice(null);
+                  onUpdateSettings({ diffusionFlashAttn: e.target.checked });
+                }}
                 className="accent-[var(--lc-accent)]"
               />
               <span>Flash Attn</span>
@@ -547,7 +598,10 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               <input
                 type="checkbox"
                 checked={settings.vaeTiling !== false}
-                onChange={(e) => onUpdateSettings({ vaeTiling: e.target.checked })}
+                onChange={(e) => {
+                  setDefaultsNotice(null);
+                  onUpdateSettings({ vaeTiling: e.target.checked });
+                }}
                 className="accent-[var(--lc-accent)]"
               />
               <span>VAE tiling</span>
@@ -556,13 +610,26 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               <input
                 type="checkbox"
                 checked={settings.offloadTextEncoderToCpu === true}
-                onChange={(e) => onUpdateSettings({ offloadTextEncoderToCpu: e.target.checked })}
+                onChange={(e) => {
+                  setDefaultsNotice(null);
+                  onUpdateSettings({ offloadTextEncoderToCpu: e.target.checked });
+                }}
                 className="accent-[var(--lc-accent)]"
               />
               <span>CPU offload</span>
             </label>
           </div>
         </div>
+
+        {defaultsNotice && (
+          <p
+            role="status"
+            data-testid="image-defaults-auto-notice"
+            className="mt-2.5 text-[12px] text-[var(--lc-success)]"
+          >
+            {defaultsNotice}
+          </p>
+        )}
       </div>
 
       {/* 3. Hugging Face Downloader (flat collapsible section) */}
@@ -865,38 +932,62 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
 
                   {isExpanded && (
                     <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--lc-line-soft)]/70 pt-3 text-[12px] sm:grid-cols-2">
+                      {settings.modelOverrides?.[m.id] && (
+                        <div className="flex justify-end sm:col-span-2">
+                          <button
+                            type="button"
+                            onClick={() => resetModelOverrides(m.id)}
+                            className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--lc-mute)] transition-colors hover:text-[var(--lc-ink)]"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Reset to defaults</span>
+                          </button>
+                        </div>
+                      )}
                       {m.kind === 'diffusion' && (
                         <>
                           <label className="space-y-1">
                             <span className="block text-[11px] text-[var(--lc-mute)]">Text Encoder (--llm)</span>
-                            <select
-                              value={settings.modelOverrides?.[m.id]?.textEncoderPath ?? m.textEncoderPath ?? ''}
-                              onChange={(e) => patchModelOverride(m.id, { textEncoderPath: e.target.value })}
-                              className={`${INPUT_CLASS} w-full`}
-                            >
-                              <option value="">None selected</option>
-                              {textEncoders.map((te) => (
-                                <option key={te.path} value={te.path}>
-                                  {te.filename}
-                                  {te.source === 'llm_dir' ? ' (LLM folder)' : ''}
-                                </option>
-                              ))}
-                            </select>
+                            <span className="relative flex items-center">
+                              <select
+                                value={settings.modelOverrides?.[m.id]?.textEncoderPath ?? m.textEncoderPath ?? ''}
+                                onChange={(e) => patchModelOverride(m.id, { textEncoderPath: e.target.value })}
+                                className={`${SELECT_CLASS} w-full`}
+                              >
+                                <option value="">None selected</option>
+                                {textEncoders.map((te) => (
+                                  <option key={te.path} value={te.path}>
+                                    {te.filename}
+                                    {te.source === 'llm_dir' ? ' (LLM folder)' : ''}
+                                  </option>
+                                ))}
+                              </select>
+                              <ChevronDown
+                                className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--lc-mute)]"
+                                aria-hidden="true"
+                              />
+                            </span>
                           </label>
                           <label className="space-y-1">
                             <span className="block text-[11px] text-[var(--lc-mute)]">VAE (--vae)</span>
-                            <select
-                              value={settings.modelOverrides?.[m.id]?.vaePath ?? m.vaePath ?? ''}
-                              onChange={(e) => patchModelOverride(m.id, { vaePath: e.target.value })}
-                              className={`${INPUT_CLASS} w-full`}
-                            >
-                              <option value="">None selected</option>
-                              {vaes.map((v) => (
-                                <option key={v.path} value={v.path}>
-                                  {v.filename}
-                                </option>
-                              ))}
-                            </select>
+                            <span className="relative flex items-center">
+                              <select
+                                value={settings.modelOverrides?.[m.id]?.vaePath ?? m.vaePath ?? ''}
+                                onChange={(e) => patchModelOverride(m.id, { vaePath: e.target.value })}
+                                className={`${SELECT_CLASS} w-full`}
+                              >
+                                <option value="">None selected</option>
+                                {vaes.map((v) => (
+                                  <option key={v.path} value={v.path}>
+                                    {v.filename}
+                                  </option>
+                                ))}
+                              </select>
+                              <ChevronDown
+                                className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--lc-mute)]"
+                                aria-hidden="true"
+                              />
+                            </span>
                           </label>
                         </>
                       )}

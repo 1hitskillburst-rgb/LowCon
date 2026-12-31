@@ -231,6 +231,59 @@ export function sanitizeLocalImageSettings(raw?: Partial<LocalImageSettings>): L
   };
 }
 
+export interface AutoImageDefaultsResult {
+  patch: Partial<LocalImageSettings>;
+  summary: string;
+}
+
+const GIB = 1024 * 1024 * 1024;
+
+export function resolveAutoImageDefaults(
+  model?: LocalImageModelProfile | null,
+  gpuVram?: { totalBytes: number; freeBytes?: number; gpuName?: string } | null,
+): AutoImageDefaultsResult {
+  const totalVram = gpuVram?.totalBytes && gpuVram.totalBytes > 0 ? gpuVram.totalBytes : 0;
+  const isSmallVram = totalVram > 0 && totalVram < 6.5 * GIB;
+  const isMidVram = totalVram > 0 && totalVram <= 8.5 * GIB;
+  const isHeavyModel =
+    totalVram > 0 && Boolean(model?.sizeBytes) && (model?.sizeBytes ?? 0) >= totalVram * 0.65;
+
+  const defaultWidth = isSmallVram ? 768 : 1024;
+  const defaultHeight = isSmallVram ? 768 : 1024;
+  const defaultSteps = model ? model.defaultSteps : 20;
+  const defaultCfgScale = model ? model.defaultCfgScale : 4.0;
+  const diffusionFlashAttn = true;
+  const vaeTiling = true;
+  const offloadTextEncoderToCpu = isSmallVram || isMidVram || isHeavyModel;
+
+  const parts = [
+    `${defaultWidth}×${defaultHeight}`,
+    `${defaultSteps} steps`,
+    `CFG ${defaultCfgScale}`,
+    'Flash Attn on',
+    'VAE tiling on',
+    ...(offloadTextEncoderToCpu ? ['CPU offload on'] : []),
+  ];
+  const targetLabel = model ? ` for ${model.name}` : '';
+  const vramNote =
+    offloadTextEncoderToCpu && totalVram > 0
+      ? ` (tuned for ${(totalVram / GIB).toFixed(1)} GB VRAM)`
+      : '';
+
+  return {
+    patch: {
+      defaultWidth,
+      defaultHeight,
+      defaultSteps,
+      defaultCfgScale,
+      diffusionFlashAttn,
+      vaeTiling,
+      offloadTextEncoderToCpu,
+    },
+    summary: `Auto-set defaults${targetLabel}: ${parts.join(', ')}${vramNote}.`,
+  };
+}
+
 export function resolveEffectiveImageModelConfig(
   model: LocalImageModelProfile,
   settings?: LocalImageSettings,

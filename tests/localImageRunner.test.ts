@@ -12,6 +12,7 @@ import { LibraryView } from '../src/components/views/LibraryView';
 import {
   GENERATE_IMAGE_TOOL_NAME,
   parseGenerateImageArgs,
+  resolveAutoImageDefaults,
   resolveEffectiveImageModelConfig,
   sanitizeLocalImageSettings,
 } from '../src/core/localImage';
@@ -429,4 +430,49 @@ test('LibraryView keeps Images and Files strictly separated into two tabs', () =
   assert.ok(filesHtml.includes('data-testid="library-file-card-wf_1"'));
   assert.ok(filesHtml.includes('notes.md'));
   assert.equal(filesHtml.includes('Cybernetic wolf in Tokyo'), false);
+});
+
+test('resolveAutoImageDefaults adapts to model type and GPU VRAM cleanly', () => {
+  const base = resolveAutoImageDefaults();
+  assert.deepEqual(base.patch, {
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+    defaultSteps: 20,
+    defaultCfgScale: 4,
+    diffusionFlashAttn: true,
+    vaeTiling: true,
+    offloadTextEncoderToCpu: false,
+  });
+
+  const gib = 1024 * 1024 * 1024;
+  const turboModel = {
+    id: 'img_turbo',
+    name: 'Qwen-Image-2.1 Turbo',
+    filePath: 'qwen-turbo.gguf',
+    relativePath: 'qwen-turbo.gguf',
+    filename: 'qwen-turbo.gguf',
+    kind: 'diffusion' as const,
+    sizeBytes: 4.5 * gib,
+    isTurbo: true,
+    defaultSigmas: 'qwen-image-2.1-turbo',
+    defaultSteps: 8,
+    defaultCfgScale: 1,
+    needsTextEncoder: true,
+    needsVae: true,
+  };
+
+  const on12Gb = resolveAutoImageDefaults(turboModel, { totalBytes: 12 * gib, freeBytes: 10 * gib });
+  assert.equal(on12Gb.patch.defaultSteps, 8);
+  assert.equal(on12Gb.patch.defaultCfgScale, 1);
+  assert.equal(on12Gb.patch.defaultWidth, 1024);
+  assert.equal(on12Gb.patch.offloadTextEncoderToCpu, false);
+
+  const on8Gb = resolveAutoImageDefaults(turboModel, { totalBytes: 8 * gib, freeBytes: 7 * gib });
+  assert.equal(on8Gb.patch.defaultWidth, 1024);
+  assert.equal(on8Gb.patch.offloadTextEncoderToCpu, true);
+
+  const on6Gb = resolveAutoImageDefaults(turboModel, { totalBytes: 6 * gib, freeBytes: 5 * gib });
+  assert.equal(on6Gb.patch.defaultWidth, 768);
+  assert.equal(on6Gb.patch.defaultHeight, 768);
+  assert.equal(on6Gb.patch.offloadTextEncoderToCpu, true);
 });

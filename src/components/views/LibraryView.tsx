@@ -3,6 +3,7 @@ import {
   ArrowDownAZ,
   ArrowUpDown,
   Check,
+  ChevronDown,
   Copy,
   Download,
   FileText,
@@ -70,6 +71,9 @@ const FILE_SORT_OPTIONS: Array<{ value: WorkspaceFileSortField; label: string }>
 
 const SECONDARY_BTN_CLASS =
   'inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2.5 text-[12px] font-medium text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] disabled:opacity-50';
+
+const SELECT_CLASS =
+  'h-[32px] cursor-pointer appearance-none rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] py-0 pr-7 pl-2.5 text-[12px] font-medium leading-[30px] text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] focus:border-[var(--lc-accent)] focus:outline-none';
 
 function triggerDownloadUrl(url: string, filename: string) {
   const a = document.createElement('a');
@@ -294,18 +298,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lc-mute)]">
                     <ArrowUpDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    <select
-                      aria-label="Sort images"
-                      value={imageSort}
-                      onChange={(e) => setImageSort(e.target.value as ImageSortField)}
-                      className="h-[32px] rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 text-[12px] font-medium text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-                    >
-                      {IMAGE_SORT_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    <span className="relative inline-flex items-center">
+                      <select
+                        aria-label="Sort images"
+                        value={imageSort}
+                        onChange={(e) => setImageSort(e.target.value as ImageSortField)}
+                        className={SELECT_CLASS}
+                      >
+                        {IMAGE_SORT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--lc-mute)]"
+                        aria-hidden="true"
+                      />
+                    </span>
                   </label>
                   {onRefreshImages && (
                     <button
@@ -443,19 +453,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lc-mute)]">
                     <ArrowDownAZ className="h-3.5 w-3.5" aria-hidden="true" />
-                    <select
-                      aria-label="Sort files by"
-                      data-testid="library-files-sort"
-                      value={fileSortBy}
-                      onChange={(e) => setFileSortBy(e.target.value as WorkspaceFileSortField)}
-                      className="h-[32px] rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 text-[12px] font-medium text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
-                    >
-                      {FILE_SORT_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          Sort: {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    <span className="relative inline-flex items-center">
+                      <select
+                        aria-label="Sort files by"
+                        data-testid="library-files-sort"
+                        value={fileSortBy}
+                        onChange={(e) => setFileSortBy(e.target.value as WorkspaceFileSortField)}
+                        className={SELECT_CLASS}
+                      >
+                        {FILE_SORT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            Sort: {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--lc-mute)]"
+                        aria-hidden="true"
+                      />
+                    </span>
                   </label>
                   <button
                     type="button"

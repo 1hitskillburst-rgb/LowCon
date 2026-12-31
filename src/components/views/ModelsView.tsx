@@ -1001,7 +1001,11 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     gpuName?: string;
   } | null>(null);
   useEffect(() => {
-    if (gpuVramProp !== undefined || effectiveTab !== 'gguf' || typeof fetch !== 'function') {
+    if (
+      gpuVramProp !== undefined ||
+      (effectiveTab !== 'gguf' && effectiveTab !== 'image') ||
+      typeof fetch !== 'function'
+    ) {
       return;
     }
     let cancelled = false;
@@ -1911,6 +1915,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
             <ImageModelsSection
               settings={localImageSettings ?? { enabled: false }}
               llmModelsDir={localGgufSettings?.modelsDir}
+              gpuVram={activeGpuVram}
               onUpdateSettings={onUpdateLocalImageSettings}
               onBeforeLoadImageModel={onBeforeLoadImageModel}
               onDiscoveredModelsChange={onDiscoveredImageModelsChange}
