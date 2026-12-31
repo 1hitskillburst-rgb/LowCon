@@ -395,7 +395,6 @@ export async function processImageFileForAttachment(
       const needsFormatConversion =
         mimeType !== 'image/png' &&
         mimeType !== 'image/jpeg' &&
-        mimeType !== 'image/webp' &&
         mimeType !== 'image/gif';
       const needsResize =
         Boolean(width && height) &&
@@ -417,8 +416,8 @@ export async function processImageFileForAttachment(
             (mimeType === 'image/png' || needsFormatConversion) &&
             estimateDataUrlBinaryBytes(dataUrl) <= 900 * 1024
               ? 'image/png'
-              : 'image/webp';
-          const reencoded = canvas.toDataURL(targetMime, 0.88);
+              : 'image/jpeg';
+          const reencoded = canvas.toDataURL(targetMime, 0.9);
           const candidateUrl =
             DATA_URL_IMAGE_RE.test(reencoded) ? reencoded : canvas.toDataURL('image/jpeg', 0.86);
           if (DATA_URL_IMAGE_RE.test(candidateUrl)) {
@@ -616,7 +615,7 @@ export async function renderCroppedAvatarDataUrl(
     const finalUrl =
       DATA_URL_IMAGE_RE.test(pngUrl) && estimateDataUrlBinaryBytes(pngUrl) <= 450 * 1024
         ? pngUrl
-        : canvas.toDataURL('image/webp', 0.9);
+        : canvas.toDataURL('image/jpeg', 0.9);
     const safeUrl = DATA_URL_IMAGE_RE.test(finalUrl)
       ? finalUrl
       : canvas.toDataURL('image/jpeg', 0.88);

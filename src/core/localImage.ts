@@ -51,7 +51,7 @@ export const GENERATE_IMAGE_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: GENERATE_IMAGE_TOOL_NAME,
     description:
-      'Generate a new local image OR edit an existing image using the configured on-device image model (stable-diffusion.cpp). Saves the PNG to Library > Images automatically and displays it inline in chat. For editing a user-attached image set source_image to "latest_attached"; for editing the most recent generated image set source_image to "latest_generated" or its image ID.',
+      'Generate a new local image OR edit an existing image using the configured on-device image model (stable-diffusion.cpp). Saves the PNG to Library > Images automatically and displays it inline in chat. IMPORTANT: Whenever the user attaches an image and asks to edit, modify, change, add to, remove from, or restyle it, ALWAYS set source_image to "latest_attached". For editing the most recent generated image, set source_image to "latest_generated" or its img_... ID.',
     parameters: {
       type: 'object',
       properties: {
@@ -168,6 +168,37 @@ export function parseGenerateImageArgs(
       ...(seed !== undefined ? { seed } : {}),
     },
   };
+}
+
+const IMAGE_EDIT_INTENT_RE =
+  /\b(?:edit|modify|adjust|alter|change|replace|swap|remove|erase|delete|add|put|place|wear|recolor|relight|restyle|retouch|transform|convert|turn|make)\b[\s\S]{0,60}\b(?:this|the|that|my|it|him|her|them|image|photo|picture|pic|screenshot|background|sky|hair|outfit|shirt|jacket|glasses|hat|lighting|color|colours?|style)\b/i;
+
+const IMAGE_EDIT_NEGATIVE_RE =
+  /^\s*(?:describe|explain|what(?:'s| is)|read|transcribe|summarize|ocr|count|identify|analyze|analyse)\b/i;
+
+export function hasExplicitImageEditIntent(userText: string): boolean {
+  const clean = String(userText || '').trim();
+  if (!clean) return false;
+  if (IMAGE_EDIT_NEGATIVE_RE.test(clean) && !/\b(?:edit|modify|remove|add|replace|change|turn)\b/i.test(clean)) {
+    return false;
+  }
+  return IMAGE_EDIT_INTENT_RE.test(clean);
+}
+
+/** Computes 64px-aligned edit dimensions matching the source aspect ratio near targetAreaPx. */
+export function computeAspectMatchedDimensions(
+  srcWidth?: number,
+  srcHeight?: number,
+  targetAreaPx = 1024 * 1024,
+): { width: number; height: number } | null {
+  const w = Number(srcWidth);
+  const h = Number(srcHeight);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
+  const aspect = Math.min(4, Math.max(0.25, w / h));
+  const rawW = Math.sqrt(targetAreaPx * aspect);
+  const rawH = Math.sqrt(targetAreaPx / aspect);
+  const snap = (n: number) => Math.min(1536, Math.max(256, Math.round(n / 64) * 64));
+  return { width: snap(rawW), height: snap(rawH) };
 }
 
 export function createDefaultLocalImageSettings(): LocalImageSettings {

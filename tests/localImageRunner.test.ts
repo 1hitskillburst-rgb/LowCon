@@ -10,7 +10,9 @@ import express from 'express';
 import { createLocalImageRouter } from '../server/localLlmProxy';
 import { LibraryView } from '../src/components/views/LibraryView';
 import {
+  computeAspectMatchedDimensions,
   GENERATE_IMAGE_TOOL_NAME,
+  hasExplicitImageEditIntent,
   parseGenerateImageArgs,
   resolveAutoImageDefaults,
   resolveEffectiveImageModelConfig,
@@ -544,4 +546,28 @@ test('resolveAutoImageDefaults adapts to model type and GPU VRAM cleanly', () =>
   assert.equal(on6Gb.patch.defaultWidth, 768);
   assert.equal(on6Gb.patch.defaultHeight, 768);
   assert.equal(on6Gb.patch.offloadTextEncoderToCpu, true);
+});
+
+test('hasExplicitImageEditIntent and computeAspectMatchedDimensions handle uploaded photos cleanly', () => {
+  assert.equal(hasExplicitImageEditIntent('Edit this image to add sunglasses'), true);
+  assert.equal(hasExplicitImageEditIntent('Turn the sky into northern lights in this photo'), true);
+  assert.equal(hasExplicitImageEditIntent('Remove the tree from the background'), true);
+  assert.equal(hasExplicitImageEditIntent('Make this picture snowy at night'), true);
+  assert.equal(hasExplicitImageEditIntent('Describe this image in detail'), false);
+  assert.equal(hasExplicitImageEditIntent('Explain this screenshot'), false);
+
+  const wide = computeAspectMatchedDimensions(1920, 1080);
+  assert.ok(wide && wide.width > wide.height);
+  assert.equal(wide.width % 64, 0);
+  assert.equal(wide.height % 64, 0);
+
+  const tall = computeAspectMatchedDimensions(720, 1280);
+  assert.ok(tall && tall.height > tall.width);
+  assert.equal(tall.width % 64, 0);
+  assert.equal(tall.height % 64, 0);
+
+  const sq = computeAspectMatchedDimensions(1024, 1024);
+  assert.deepEqual(sq, { width: 1024, height: 1024 });
+
+  assert.equal(computeAspectMatchedDimensions(undefined, 1024), null);
 });
