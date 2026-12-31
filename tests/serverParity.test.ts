@@ -67,7 +67,9 @@ test('server.ts and desktop/server.cjs share critical security and inference inv
   assert.match(serverTs, /allowTextPlain/);
   assert.match(desktopCjs, /allowTextPlain/);
   assert.match(serverTs, /allowAudioWav/);
+  assert.match(serverTs, /req\.method !== 'POST' && req\.method !== 'PUT' && req\.method !== 'PATCH'/);
   assert.match(desktopCjs, /allowAudioWav/);
+  assert.match(desktopCjs, /method === 'POST' \|\| method === 'PUT' \|\| method === 'PATCH'/);
 
   // Every inference compatibility parameter present in both TS proxy and CJS desktop server
   for (const token of [

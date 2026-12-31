@@ -153,7 +153,7 @@ function validateProxyRequestOrigin(
     }
   }
 
-  if (req.method === 'GET' || req.method === 'HEAD') {
+  if (req.method !== 'POST' && req.method !== 'PUT' && req.method !== 'PATCH') {
     return true;
   }
 

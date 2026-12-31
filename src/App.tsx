@@ -916,20 +916,22 @@ export const App: React.FC = () => {
 
   const handleDeleteGeneratedImage = useCallback(async (imageId: string) => {
     const res = await deleteGeneratedImageApi(activeAccountIdRef.current, imageId).catch(() => null);
-    if (res?.ok) {
-      setImageLibrary((prev) => prev.filter((img) => img.id !== imageId));
-      setWorkspace((prev) => ({
-        ...prev,
-        sessions: prev.sessions.map((s) => ({
-          ...s,
-          messages: s.messages.map((m) =>
-            m.generatedImages?.some((img) => img.id === imageId)
-              ? { ...m, generatedImages: m.generatedImages.filter((img) => img.id !== imageId) }
-              : m,
-          ),
-        })),
-      }));
+    if (!res?.ok) {
+      setBannerError(res?.error || 'Could not delete generated image.');
+      return;
     }
+    setImageLibrary((prev) => prev.filter((img) => img.id !== imageId));
+    setWorkspace((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) => ({
+        ...s,
+        messages: s.messages.map((m) =>
+          m.generatedImages?.some((img) => img.id === imageId)
+            ? { ...m, generatedImages: m.generatedImages.filter((img) => img.id !== imageId) }
+            : m,
+        ),
+      })),
+    }));
   }, []);
 
   const handleSaveGeneratedImageToProject = useCallback(

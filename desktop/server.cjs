@@ -361,7 +361,7 @@ function validateProxyRequestOrigin(req, res, options) {
   }
 
   const method = String(req.method || 'GET').toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD') {
+  if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
     const contentType = String(req.headers['content-type'] || '').trim().toLowerCase();
     const allowTextPlain = Boolean(options && options.allowTextPlain);
     const allowAudioWav = Boolean(options && options.allowAudioWav);
