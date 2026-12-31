@@ -978,6 +978,38 @@ test('mergeToolUseAndThinking combines tools + reasoning and floatingWindow form
   assert.equal(mergedHtml.includes('data-testid="agent-actions-toggle-m_asst_merged"'), false);
   assert.equal(mergedHtml.includes('data-testid="thinking-toggle-m_asst_merged"'), false);
 
+  // While streaming with visible narration + completed tool (between rounds) + no frozen duration,
+  // MergedToolThinkingBox must keep showing "Working..." rather than pausing on "Worked".
+  const streamingBetweenToolsSession = {
+    ...sessionWithWork,
+    messages: sessionWithWork.messages.map((m) =>
+      m.id === 'm_asst_merged'
+        ? {
+            ...m,
+            content: 'Running the check now...',
+            isThinkingActive: false,
+            thinkingDurationMs: undefined,
+            thinkingStartedAt: Date.now() - 4200,
+            actionEntries: (m.actionEntries ?? []).map((e) => ({ ...e, status: 'done' as const })),
+          }
+        : m,
+    ),
+  };
+  const streamingMergedHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      ...baseChatProps,
+      session: streamingBetweenToolsSession,
+      isGenerating: true,
+      mergeToolUseAndThinking: true,
+    }),
+  );
+  assert.ok(
+    streamingMergedHtml.includes('Working... 4s'),
+    'Expected continuous Working... timer during streaming tool gaps',
+  );
+  assert.equal(streamingMergedHtml.includes('>Worked<'), false);
+  assert.equal(streamingMergedHtml.includes('Worked for'), false);
+
   const floatingSidebarHtml = renderToStaticMarkup(
     React.createElement(RightSidebarPanel, {
       floatingWindow: true,

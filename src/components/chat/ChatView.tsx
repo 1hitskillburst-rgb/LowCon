@@ -562,7 +562,6 @@ interface MergedToolThinkingBoxProps {
   isExpanded: boolean;
   isThinkingActive: boolean;
   isStreaming: boolean;
-  isWaitingBetweenSteps?: boolean;
   latexEnabled?: boolean;
   onToggle: () => void;
   onOpenProjectFile?: (path: string) => void;
@@ -582,7 +581,6 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
   isExpanded,
   isThinkingActive,
   isStreaming,
-  isWaitingBetweenSteps = false,
   latexEnabled = true,
   onToggle,
   onOpenProjectFile,
@@ -592,7 +590,9 @@ const MergedToolThinkingBox: React.FC<MergedToolThinkingBoxProps> = ({
   const hasThinking = Boolean(thinkingContent.trim());
   const hasTools = actionEntries.length > 0;
   const hasRunningTools = isStreaming && actionEntries.some((e) => e.status === 'running');
-  const isActive = isThinkingActive || hasRunningTools || (isStreaming && isWaitingBetweenSteps);
+  // Keep the work timer running continuously for the entire streaming turn until output is
+  // completely done (never pause/flicker to "Worked" during tool gaps or narration).
+  const isActive = isStreaming || isThinkingActive;
   const displayedLiveMs = useLiveElapsedMs(isActive, thinkingStartedAt);
   const hasInterleaved = Boolean(workTimeline && workTimeline.length > 0);
   const { scrollRef, handleScroll, resetAutoScroll } = useContainerAutoScroll(
@@ -2240,13 +2240,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 messageId={msg.id}
                                 thinkingContent={msg.thinkingContent ?? ''}
                                 thinkingDurationMs={msg.thinkingDurationMs}
-                                thinkingStartedAt={msg.thinkingStartedAt}
+                                thinkingStartedAt={msg.thinkingStartedAt ?? msg.createdAt}
                                 actionEntries={resolvedActions}
                                 workTimeline={msg.workTimeline}
                                 isExpanded={isThinkingExpanded}
                                 isThinkingActive={isThinkingActive}
                                 isStreaming={isMsgStreaming}
-                                isWaitingBetweenSteps={isMsgStreaming && !hasVisibleContent}
                                 latexEnabled={latexEnabled}
                                 onToggle={toggleExpanded}
                                 onOpenProjectFile={onOpenProjectFileByPath}
