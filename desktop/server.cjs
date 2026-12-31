@@ -8,6 +8,7 @@ const mcpBridge = require('./mcpBridge.cjs');
 const lmStudioContext = require('./lmStudioContext.cjs');
 const ggufScanner = require('./ggufScanner.cjs');
 const localGgufRunner = require('./localGgufRunner.cjs');
+const localImageRunner = require('./localImageRunner.cjs');
 const workspaceSync = require('./workspaceSync.cjs');
 const systemMetrics = require('./systemMetrics.cjs');
 const voiceTranscribe = require('./voiceTranscribe.cjs');
@@ -1675,6 +1676,12 @@ function startDesktopServer(distDir, options = {}) {
       }
       return;
     }
+    if (urlPath.startsWith('/api/local-image/')) {
+      if (validateProxyRequestOrigin(req, res)) {
+        void handleLocalImageRoute(req, res, urlPath, parsedReqUrl);
+      }
+      return;
+    }
     if (urlPath === '/api/local-llm/mcp/tools' && req.method === 'POST') {
       if (validateProxyRequestOrigin(req, res)) {
         void handleMcpToolsProxy(req, res);
@@ -1948,6 +1955,168 @@ async function handleLocalGgufUnload(_req, res) {
     sendJson(res, 200, result);
   } catch (err) {
     sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+async function handleLocalImageRoute(req, res, urlPath, parsedReqUrl) {
+  const method = (req.method || 'GET').toUpperCase();
+  try {
+    if (urlPath === '/api/local-image/runtime' && method === 'GET') {
+      const customPath = parsedReqUrl.searchParams.get('customPath') || undefined;
+      sendJson(res, 200, { ok: true, ...localImageRunner.getImageRunnerStatus(customPath) });
+      return;
+    }
+    if (urlPath === '/api/local-image/runtime/install' && method === 'POST') {
+      const result = await localImageRunner.installSdServerRuntime();
+      sendJson(res, result.ok === false ? 400 : 200, result);
+      return;
+    }
+    if (urlPath === '/api/local-image/scan' && method === 'POST') {
+      const body = await readJsonBody(req, 1024 * 1024);
+      const result = localImageRunner.scanLocalImageModels({
+        imageModelsDir: typeof body.imageModelsDir === 'string' ? body.imageModelsDir : undefined,
+        llmModelsDir: typeof body.llmModelsDir === 'string' ? body.llmModelsDir : undefined,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+    if (urlPath === '/api/local-image/load' && method === 'POST') {
+      const body = await readJsonBody(req, 1024 * 1024);
+      const result = await localImageRunner.ensureImageServerLoaded({
+        sdServerPath: typeof body.sdServerPath === 'string' ? body.sdServerPath : undefined,
+        modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+        modelName: typeof body.modelName === 'string' ? body.modelName : undefined,
+        modelPath: typeof body.modelPath === 'string' ? body.modelPath : '',
+        kind: body.kind === 'checkpoint' ? 'checkpoint' : 'diffusion',
+        textEncoderPath: typeof body.textEncoderPath === 'string' ? body.textEncoderPath : '',
+        vaePath: typeof body.vaePath === 'string' ? body.vaePath : '',
+        diffusionFlashAttn: body.diffusionFlashAttn !== false,
+        offloadTextEncoderToCpu: body.offloadTextEncoderToCpu === true,
+        vaeTiling: body.vaeTiling !== false,
+        threads: typeof body.threads === 'number' && Number.isFinite(body.threads) ? body.threads : undefined,
+        forceReload: body.forceReload === true,
+      });
+      sendJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+    if (urlPath === '/api/local-image/unload' && method === 'POST') {
+      const result = await localImageRunner.stopImageServer();
+      sendJson(res, 200, result);
+      return;
+    }
+    if (urlPath === '/api/local-image/generate' && method === 'POST') {
+      const body = await readJsonBody(req, 2 * 1024 * 1024);
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort();
+      };
+      res.on('close', onClose);
+      try {
+        const result = await localImageRunner.generateImage({
+          accountId: typeof body.accountId === 'string' ? body.accountId : 'default',
+          prompt: typeof body.prompt === 'string' ? body.prompt : '',
+          negativePrompt: typeof body.negativePrompt === 'string' ? body.negativePrompt : '',
+          width: typeof body.width === 'number' ? body.width : undefined,
+          height: typeof body.height === 'number' ? body.height : undefined,
+          steps: typeof body.steps === 'number' ? body.steps : undefined,
+          cfgScale: typeof body.cfgScale === 'number' ? body.cfgScale : undefined,
+          seed: typeof body.seed === 'number' ? body.seed : -1,
+          sigmas: typeof body.sigmas === 'string' ? body.sigmas : '',
+          sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+          messageId: typeof body.messageId === 'string' ? body.messageId : undefined,
+          sdServerPath: typeof body.sdServerPath === 'string' ? body.sdServerPath : undefined,
+          modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+          modelName: typeof body.modelName === 'string' ? body.modelName : undefined,
+          modelPath: typeof body.modelPath === 'string' ? body.modelPath : '',
+          kind: body.kind === 'checkpoint' ? 'checkpoint' : 'diffusion',
+          textEncoderPath: typeof body.textEncoderPath === 'string' ? body.textEncoderPath : '',
+          vaePath: typeof body.vaePath === 'string' ? body.vaePath : '',
+          diffusionFlashAttn: body.diffusionFlashAttn !== false,
+          offloadTextEncoderToCpu: body.offloadTextEncoderToCpu === true,
+          vaeTiling: body.vaeTiling !== false,
+          threads: typeof body.threads === 'number' && Number.isFinite(body.threads) ? body.threads : undefined,
+          signal: controller.signal,
+        });
+        if (!res.headersSent && !res.destroyed) {
+          sendJson(res, result.ok ? 200 : 400, result);
+        }
+      } finally {
+        res.off('close', onClose);
+      }
+      return;
+    }
+    if (urlPath === '/api/local-image/library' && method === 'GET') {
+      const accountId = parsedReqUrl.searchParams.get('account') || 'default';
+      sendJson(res, 200, { ok: true, images: localImageRunner.listGeneratedImages(accountId) });
+      return;
+    }
+    if (urlPath.startsWith('/api/local-image/file/')) {
+      const imageId = decodeURIComponent(urlPath.slice('/api/local-image/file/'.length));
+      const accountId = parsedReqUrl.searchParams.get('account') || 'default';
+      if (method === 'GET') {
+        const filePath = localImageRunner.getGeneratedImagePath(accountId, imageId);
+        if (!filePath) {
+          sendJson(res, 404, { ok: false, error: 'Image not found.' });
+          return;
+        }
+        const buf = fs.readFileSync(filePath);
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': buf.length,
+          'Cache-Control': 'private, max-age=3600',
+        });
+        res.end(buf);
+        return;
+      }
+      if (method === 'DELETE') {
+        const result = localImageRunner.deleteGeneratedImage(accountId, imageId);
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+    }
+    if (urlPath === '/api/local-image/save-to-project' && method === 'POST') {
+      const body = await readJsonBody(req, 1024 * 1024);
+      const result = localImageRunner.saveGeneratedImageToProject({
+        accountId: typeof body.accountId === 'string' ? body.accountId : 'default',
+        imageId: typeof body.imageId === 'string' ? body.imageId : '',
+        projectRootDir: typeof body.projectRootDir === 'string' ? body.projectRootDir : '',
+        relativePath: typeof body.relativePath === 'string' ? body.relativePath : undefined,
+      });
+      sendJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+    if (urlPath === '/api/local-image/hf/inspect' && method === 'POST') {
+      const body = await readJsonBody(req, 1024 * 1024);
+      const result = await localImageRunner.inspectHfImageRepo(
+        typeof body.repoId === 'string' ? body.repoId : '',
+      );
+      sendJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+    if (urlPath === '/api/local-image/hf/download' && method === 'POST') {
+      const body = await readJsonBody(req, 2 * 1024 * 1024);
+      const result = localImageRunner.startHfImageDownload({
+        repoId: typeof body.repoId === 'string' ? body.repoId : '',
+        files: Array.isArray(body.files) ? body.files : [],
+        targetDir: typeof body.targetDir === 'string' ? body.targetDir : undefined,
+      });
+      sendJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+    if (urlPath === '/api/local-image/hf/status' && method === 'GET') {
+      sendJson(res, 200, { ok: true, ...localImageRunner.getHfDownloadStatus() });
+      return;
+    }
+    if (urlPath === '/api/local-image/hf/cancel' && method === 'POST') {
+      sendJson(res, 200, localImageRunner.cancelHfDownload());
+      return;
+    }
+    sendJson(res, 404, { error: `API route not found: ${method} ${urlPath}` });
+  } catch (err) {
+    if (!res.headersSent && !res.destroyed) {
+      const status = err instanceof HttpError ? err.statusCode : 500;
+      sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
   }
 }
 
@@ -2258,6 +2427,7 @@ async function handleProjectToolsRoute(req, res, urlPath) {
 module.exports = {
   startDesktopServer,
   unloadAllLocalModels,
+  stopLocalImageServer: () => localImageRunner.stopImageServer(),
   hasTrackedLocalUsage,
   extractModels,
   isLocalLoopbackEndpoint,

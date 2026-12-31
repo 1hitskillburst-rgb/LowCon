@@ -1,0 +1,432 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import express from 'express';
+import { createLocalImageRouter } from '../server/localLlmProxy';
+import { LibraryView } from '../src/components/views/LibraryView';
+import {
+  GENERATE_IMAGE_TOOL_NAME,
+  parseGenerateImageArgs,
+  resolveEffectiveImageModelConfig,
+  sanitizeLocalImageSettings,
+} from '../src/core/localImage';
+import { selectToolsForPromptBudget } from '../src/core/tier1Tools';
+import { isWorkspaceOverlayTab, resolveNavigationTransition } from '../src/core/workspaceOverlay';
+
+const require = createRequire(import.meta.url);
+const localImageRunner = require('../desktop/localImageRunner.cjs');
+
+test('localImageRunner classifies files, auto-pairs Qwen-Image-2.1 with reused LLM text encoder, and detects Turbo', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-img-scan-'));
+  const imgDir = path.join(tmpRoot, 'image-models');
+  const llmDir = path.join(tmpRoot, 'llm-models');
+  fs.mkdirSync(path.join(imgDir, 'qwen'), { recursive: true });
+  fs.mkdirSync(llmDir, { recursive: true });
+
+  const ditFile = path.join(imgDir, 'qwen', 'qwen-image-2.1-turbo-Q4_K_M.gguf');
+  const vaeFile = path.join(imgDir, 'qwen', 'qwen_image_2.1_vae_bf16.safetensors');
+  const sdxlFile = path.join(imgDir, 'realistic_sdxl_v1.safetensors');
+  const teFile = path.join(llmDir, 'Qwen3-VL-8B-Instruct-Q4_K_M.gguf');
+  const mmprojFile = path.join(llmDir, 'mmproj-Qwen3-VL-8B-f16.gguf');
+
+  for (const f of [ditFile, vaeFile, sdxlFile, teFile, mmprojFile]) {
+    fs.writeFileSync(f, Buffer.alloc(128, 1));
+  }
+
+  try {
+    const res = localImageRunner.scanLocalImageModels({
+      imageModelsDir: imgDir,
+      llmModelsDir: llmDir,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.models.length, 2);
+
+    const qwenModel = res.models.find((m: { filename: string }) => m.filename.includes('qwen-image-2.1'));
+    assert.ok(qwenModel);
+    assert.equal(qwenModel.kind, 'diffusion');
+    assert.equal(qwenModel.isTurbo, true);
+    assert.equal(qwenModel.defaultSteps, 8);
+    assert.equal(qwenModel.defaultSigmas, 'qwen-image-2.1-turbo');
+    assert.equal(qwenModel.textEncoderPath, path.resolve(teFile));
+    assert.equal(qwenModel.textEncoderSource, 'llm_dir');
+    assert.equal(qwenModel.vaePath, path.resolve(vaeFile));
+
+    const sdxl = res.models.find((m: { filename: string }) => m.filename.includes('sdxl'));
+    assert.ok(sdxl);
+    assert.equal(sdxl.kind, 'checkpoint');
+    assert.equal(sdxl.needsTextEncoder, false);
+
+    // mmproj must never show up as a text encoder
+    assert.equal(
+      res.textEncoders.some((te: { filename: string }) => te.filename.includes('mmproj')),
+      false,
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('localImageRunner enforces loopback-only sd-server args, reload check, and payload clamping', () => {
+  const args = localImageRunner.buildSdServerArgs({
+    port: 8368,
+    modelPath: 'C:/models/qwen-image-2.1-Q4_K_M.gguf',
+    kind: 'diffusion',
+    textEncoderPath: 'C:/models/Qwen3-VL-8B-Instruct-Q4_K_M.gguf',
+    vaePath: 'C:/models/qwen_image_2.1_vae_bf16.safetensors',
+    diffusionFlashAttn: true,
+    offloadTextEncoderToCpu: true,
+    vaeTiling: true,
+    threads: 8,
+  });
+
+  assert.deepEqual(args.slice(0, 4), ['--listen-ip', '127.0.0.1', '--listen-port', '8368']);
+  assert.ok(args.includes('--diffusion-model'));
+  assert.ok(args.includes('--llm'));
+  assert.ok(args.includes('--vae'));
+  assert.ok(args.includes('--diffusion-fa'));
+  assert.ok(args.includes('--offload-to-cpu'));
+  assert.ok(args.includes('--vae-tiling'));
+  assert.ok(args.includes('-t'));
+
+  const ckptArgs = localImageRunner.buildSdServerArgs({
+    port: 8369,
+    modelPath: 'C:/models/sdxl.safetensors',
+    kind: 'checkpoint',
+  });
+  assert.ok(ckptArgs.includes('-m'));
+  assert.equal(ckptArgs.includes('--diffusion-model'), false);
+
+  const built = localImageRunner.buildTxt2ImgPayload({
+    prompt: 'a neon wolf',
+    width: 1000,
+    height: 3000,
+    steps: 250,
+    cfgScale: 1.0,
+    seed: 42,
+    sigmas: 'qwen-image-2.1-turbo',
+  });
+  assert.equal(built.width, 1024); // snapped to 64
+  assert.equal(built.height, 2048); // clamped to 2048
+  assert.equal(built.steps, 100); // clamped
+  assert.equal(built.sigmas, 'qwen-image-2.1-turbo');
+
+  // Unsafe sigmas stripped
+  const safeSigmas = localImageRunner.buildTxt2ImgPayload({
+    prompt: 'ok',
+    sigmas: 'bad; rm -rf /',
+  });
+  assert.equal(safeSigmas.sigmas, '');
+
+  const running = {
+    status: 'ready',
+    child: {},
+    port: 8368,
+    modelPath: 'a.gguf',
+    kind: 'diffusion',
+    textEncoderPath: 'te.gguf',
+    vaePath: 'vae.safetensors',
+    diffusionFlashAttn: true,
+    offloadTextEncoderToCpu: false,
+    vaeTiling: true,
+    threads: null,
+  };
+  assert.equal(
+    localImageRunner.shouldReloadImageServer(running, {
+      modelPath: 'a.gguf',
+      kind: 'diffusion',
+      textEncoderPath: 'te.gguf',
+      vaePath: 'vae.safetensors',
+      diffusionFlashAttn: true,
+      offloadTextEncoderToCpu: false,
+      vaeTiling: true,
+      threads: null,
+    }),
+    false,
+  );
+  assert.equal(
+    localImageRunner.shouldReloadImageServer(running, {
+      modelPath: 'a.gguf',
+      kind: 'diffusion',
+      textEncoderPath: 'te2.gguf',
+      vaePath: 'vae.safetensors',
+      diffusionFlashAttn: true,
+      offloadTextEncoderToCpu: false,
+      vaeTiling: true,
+      threads: null,
+    }),
+    true,
+  );
+});
+
+test('localImageRunner isolates library by account, prevents traversal, and saves cleanly to project folder', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-img-lib-'));
+  const libRoot = path.join(tmpRoot, 'generated-images');
+  const projectRoot = path.join(tmpRoot, 'project');
+  fs.mkdirSync(projectRoot, { recursive: true });
+
+  try {
+    const fakePng = Buffer.alloc(128, 7);
+    const savedDefault = localImageRunner.saveGeneratedImagePng({
+      accountId: 'default',
+      pngBuffer: fakePng,
+      prompt: 'default secret cat',
+      width: 1024,
+      height: 1024,
+      steps: 8,
+      cfgScale: 1,
+      seed: 123,
+      modelName: 'Qwen-Image-2.1',
+      overrideRoot: libRoot,
+    });
+    const savedTest = localImageRunner.saveGeneratedImagePng({
+      accountId: 'test',
+      pngBuffer: fakePng,
+      prompt: 'test dog',
+      width: 512,
+      height: 512,
+      steps: 8,
+      cfgScale: 1,
+      seed: 456,
+      modelName: 'Qwen-Image-2.1',
+      overrideRoot: libRoot,
+    });
+
+    assert.equal(localImageRunner.listGeneratedImages('default', libRoot).length, 1);
+    assert.equal(localImageRunner.listGeneratedImages('test', libRoot).length, 1);
+    assert.equal(localImageRunner.listGeneratedImages('default', libRoot)[0].prompt, 'default secret cat');
+    assert.equal(localImageRunner.listGeneratedImages('test', libRoot)[0].prompt, 'test dog');
+
+    // Traversal rejected
+    assert.equal(localImageRunner.getGeneratedImagePath('test', '../default/' + savedDefault.id, libRoot), null);
+    assert.equal(
+      localImageRunner.saveGeneratedImageToProject({
+        accountId: 'test',
+        imageId: savedTest.id,
+        projectRootDir: projectRoot,
+        relativePath: '../escape.png',
+        overrideRoot: libRoot,
+      }).ok,
+      false,
+    );
+
+    const copyRes = localImageRunner.saveGeneratedImageToProject({
+      accountId: 'test',
+      imageId: savedTest.id,
+      projectRootDir: projectRoot,
+      relativePath: 'assets/hero.png',
+      overrideRoot: libRoot,
+    });
+    assert.equal(copyRes.ok, true);
+    assert.ok(fs.existsSync(path.join(projectRoot, 'assets', 'hero.png')));
+
+    const delRes = localImageRunner.deleteGeneratedImage('test', savedTest.id, libRoot);
+    assert.equal(delRes.ok, true);
+    assert.equal(localImageRunner.listGeneratedImages('test', libRoot).length, 0);
+    assert.equal(localImageRunner.listGeneratedImages('default', libRoot).length, 1);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('selectReleaseAssets and validateHfRepoId pick valid Windows CUDA assets and reject bad repos', () => {
+  const assets = [
+    { name: 'sd-master-abc-bin-win-cuda12-x64.zip', size: 100 },
+    { name: 'cudart-sd-bin-win-cu12-x64.zip', size: 200 },
+    { name: 'sd-master-abc-bin-win-vulkan-x64.zip', size: 80 },
+  ];
+  const nvidiaPick = localImageRunner.selectReleaseAssets(assets, 'win32', 'x64', true);
+  assert.equal(nvidiaPick.variant, 'cuda');
+  assert.equal(nvidiaPick.assets.length, 2);
+
+  const nonNvidiaPick = localImageRunner.selectReleaseAssets(assets, 'win32', 'x64', false);
+  assert.equal(nonNvidiaPick.variant, 'vulkan');
+  assert.equal(nonNvidiaPick.assets.length, 1);
+
+  assert.equal(localImageRunner.validateHfRepoId('unsloth/Qwen-Image-2.1-GGUF'), 'unsloth/Qwen-Image-2.1-GGUF');
+  assert.equal(
+    localImageRunner.validateHfRepoId('https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/'),
+    'chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized',
+  );
+  assert.equal(localImageRunner.validateHfRepoId('../evil/repo'), null);
+  assert.equal(localImageRunner.validateHfRepoId('not-a-repo'), null);
+});
+
+test('generate_image tool, storage sanitization, navigation, and Express routes work end-to-end', async () => {
+  const sanitized = sanitizeLocalImageSettings({
+    enabled: true,
+    defaultWidth: 1000,
+    defaultHeight: 5000,
+    defaultSteps: 0,
+    defaultCfgScale: 99,
+  });
+  assert.equal(sanitized.enabled, true);
+  assert.equal(sanitized.defaultWidth, 1024);
+  assert.equal(sanitized.defaultHeight, 2048);
+  assert.equal(sanitized.defaultSteps, 1);
+  assert.equal(sanitized.defaultCfgScale, 30);
+
+  const parsed = parseGenerateImageArgs(JSON.stringify({ prompt: 'a sunset cabin', width: 750, steps: 8 }));
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.value.width, 768);
+    assert.equal(parsed.value.steps, 8);
+  }
+
+  const toolsOff = selectToolsForPromptBudget(8192, {
+    hasAttachments: false,
+    hasGeneratedFiles: false,
+    generateImageEnabled: false,
+  });
+  assert.equal(toolsOff.some((t) => t.function.name === GENERATE_IMAGE_TOOL_NAME), false);
+
+  const toolsOn = selectToolsForPromptBudget(8192, {
+    hasAttachments: false,
+    hasGeneratedFiles: false,
+    generateImageEnabled: true,
+  });
+  assert.equal(toolsOn.some((t) => t.function.name === GENERATE_IMAGE_TOOL_NAME), true);
+
+  assert.equal(isWorkspaceOverlayTab('library'), false);
+  assert.deepEqual(resolveNavigationTransition({ tab: 'chat', overlay: null }, 'library'), {
+    tab: 'library',
+    overlay: null,
+  });
+
+  const cfg = resolveEffectiveImageModelConfig(
+    {
+      id: 'img_1',
+      name: 'Qwen Turbo',
+      filePath: 'a.gguf',
+      relativePath: 'a.gguf',
+      filename: 'a.gguf',
+      kind: 'diffusion',
+      sizeBytes: 1000,
+      isTurbo: true,
+      defaultSigmas: 'qwen-image-2.1-turbo',
+      defaultSteps: 8,
+      defaultCfgScale: 1,
+      needsTextEncoder: true,
+      needsVae: true,
+    },
+    { enabled: true, defaultSteps: 20, defaultCfgScale: 4 },
+  );
+  assert.equal(cfg.steps, 8);
+  assert.equal(cfg.cfgScale, 1);
+  assert.equal(cfg.sigmas, 'qwen-image-2.1-turbo');
+
+  // Verify Express router security + library endpoints in isolated temp dir
+  const tmpLib = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-img-router-'));
+  const app = express();
+  app.use(express.json());
+  app.use('/api/local-image', createLocalImageRouter({ imagesRootDir: tmpLib }));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  try {
+    const addr = server.address();
+    const base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+    const runtimeRes = await fetch(`${base}/api/local-image/runtime`);
+    assert.equal(runtimeRes.status, 200);
+    const runtimeJson = (await runtimeRes.json()) as { ok: boolean; curatedRepos: unknown[] };
+    assert.equal(runtimeJson.ok, true);
+    assert.ok(runtimeJson.curatedRepos.length >= 2);
+
+    const blockedRes = await fetch(`${base}/api/local-image/unload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' },
+      body: '{}',
+    });
+    assert.equal(blockedRes.status, 403);
+
+    const saved = localImageRunner.saveGeneratedImagePng({
+      accountId: 'test',
+      pngBuffer: Buffer.alloc(128, 3),
+      prompt: 'router test',
+      width: 512,
+      height: 512,
+      steps: 8,
+      cfgScale: 1,
+      seed: 1,
+      overrideRoot: tmpLib,
+    });
+    const libRes = await fetch(`${base}/api/local-image/library?account=test`);
+    const libJson = (await libRes.json()) as { images: Array<{ id: string }> };
+    assert.equal(libJson.images.length, 1);
+    assert.equal(libJson.images[0].id, saved.id);
+
+    const fileRes = await fetch(`${base}/api/local-image/file/${saved.id}?account=test`);
+    assert.equal(fileRes.status, 200);
+    assert.equal(fileRes.headers.get('content-type'), 'image/png');
+
+    const delRes = await fetch(`${base}/api/local-image/file/${saved.id}?account=test`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+    const libAfter = await fetch(`${base}/api/local-image/library?account=test`);
+    const libAfterJson = (await libAfter.json()) as { images: unknown[] };
+    assert.equal(libAfterJson.images.length, 0);
+  } finally {
+    server.close();
+    fs.rmSync(tmpLib, { recursive: true, force: true });
+  }
+});
+
+test('LibraryView keeps Images and Files strictly separated into two tabs', () => {
+  const images = [
+    {
+      id: 'img_abc123',
+      filename: 'img_abc123.png',
+      url: '/api/local-image/file/img_abc123?account=test',
+      prompt: 'Cybernetic wolf in Tokyo',
+      width: 1024,
+      height: 1024,
+      steps: 8,
+      cfgScale: 1,
+      seed: 77,
+      sizeBytes: 2048,
+      createdAt: Date.now(),
+    },
+  ];
+  const files = [
+    {
+      id: 'wf_1',
+      filename: 'notes.md',
+      title: 'Notes',
+      language: 'markdown',
+      content: '# Hello',
+      sizeBytes: 7,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      lockedByUser: false,
+    },
+  ];
+
+  const imagesHtml = renderToStaticMarkup(
+    React.createElement(LibraryView, {
+      initialTab: 'images',
+      images,
+      workspaceFiles: files,
+      onDeleteImage: () => {},
+    }),
+  );
+  assert.ok(imagesHtml.includes('data-testid="library-tab-images"'));
+  assert.ok(imagesHtml.includes('data-testid="library-tab-files"'));
+  assert.ok(imagesHtml.includes('data-testid="library-image-card-img_abc123"'));
+  assert.equal(imagesHtml.includes('notes.md'), false);
+
+  const filesHtml = renderToStaticMarkup(
+    React.createElement(LibraryView, {
+      initialTab: 'files',
+      images,
+      workspaceFiles: files,
+      onDeleteImage: () => {},
+    }),
+  );
+  assert.ok(filesHtml.includes('data-testid="library-file-card-wf_1"'));
+  assert.ok(filesHtml.includes('notes.md'));
+  assert.equal(filesHtml.includes('Cybernetic wolf in Tokyo'), false);
+});

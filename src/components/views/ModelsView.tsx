@@ -7,6 +7,7 @@ import {
   Eye,
   FileUp,
   FolderOpen,
+  Image as ImageIcon,
   Pin,
   Plus,
   Power,
@@ -54,9 +55,12 @@ import type {
   GgufKvCacheType,
   LocalGgufModelLoadSettings,
   LocalGgufSettings,
+  LocalImageModelProfile,
+  LocalImageSettings,
   ModelProfile,
   WorkerStatus,
 } from '../../core/types';
+import { ImageModelsSection } from './ImageModelsSection';
 import { ModelIconPicker } from '../chat/ModelIconPicker';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
@@ -72,6 +76,11 @@ interface ModelsViewProps {
   localGgufSettings?: LocalGgufSettings;
   onUpdateLocalGgufSettings?: (patch: Partial<LocalGgufSettings>) => void;
   onScanLocalGgufFolder?: (folderPath?: string) => Promise<void>;
+  localImageSettings?: LocalImageSettings;
+  onUpdateLocalImageSettings?: (patch: Partial<LocalImageSettings>) => void;
+  onBeforeLoadImageModel?: () => Promise<void> | void;
+  onDiscoveredImageModelsChange?: (models: LocalImageModelProfile[]) => void;
+  initialSectionTab?: 'gguf' | 'image' | 'servers';
   ggufRuntimeStatus?: LocalGgufRuntimeStatus | null;
   isScanningGguf?: boolean;
   ggufScanNotice?: { kind: 'ok' | 'err'; text: string } | null;
@@ -880,6 +889,11 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
   localGgufSettings,
   onUpdateLocalGgufSettings,
   onScanLocalGgufFolder,
+  localImageSettings,
+  onUpdateLocalImageSettings,
+  onBeforeLoadImageModel,
+  onDiscoveredImageModelsChange,
+  initialSectionTab,
   ggufRuntimeStatus = null,
   isScanningGguf = false,
   ggufScanNotice = null,
@@ -960,7 +974,8 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     [models, showNativeGgufSection],
   );
 
-  const [activeSectionTab, setActiveSectionTab] = useState<'gguf' | 'servers'>(() => {
+  const [activeSectionTab, setActiveSectionTab] = useState<'gguf' | 'image' | 'servers'>(() => {
+    if (initialSectionTab) return initialSectionTab;
     if (!showNativeGgufSection) return 'servers';
     if (
       activeBackendType === 'lowcon_local' ||
@@ -972,7 +987,14 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
     return 'gguf';
   });
 
-  const effectiveTab: 'gguf' | 'servers' = showNativeGgufSection ? activeSectionTab : 'servers';
+  useEffect(() => {
+    if (initialSectionTab) {
+      setActiveSectionTab(initialSectionTab);
+    }
+  }, [initialSectionTab]);
+
+  const effectiveTab: 'gguf' | 'image' | 'servers' =
+    !showNativeGgufSection && activeSectionTab === 'gguf' ? 'servers' : activeSectionTab;
   const [polledVram, setPolledVram] = useState<{
     totalBytes: number;
     freeBytes: number;
@@ -1423,6 +1445,30 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                 )}
               </button>
 
+              {onUpdateLocalImageSettings && (
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="servers-tab-image"
+                  aria-selected={effectiveTab === 'image'}
+                  onClick={() => setActiveSectionTab('image')}
+                  className={`relative inline-flex items-center gap-2 whitespace-nowrap pb-2.5 text-[13px] font-medium transition-colors ${
+                    effectiveTab === 'image'
+                      ? 'text-[var(--lc-ink)]'
+                      : 'text-[var(--lc-mute)] hover:text-[var(--lc-ink2)]'
+                  }`}
+                >
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  <span>Image Models</span>
+                  {effectiveTab === 'image' && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-0 bottom-[-1px] left-0 h-[2px] rounded-full bg-[var(--lc-accent)]"
+                    />
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 role="tab"
@@ -1860,7 +1906,18 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
             </section>
           )}
 
-          {/* Tab 2: Local Servers */}
+          {/* Tab 2: Local Image Models */}
+          {effectiveTab === 'image' && onUpdateLocalImageSettings && (
+            <ImageModelsSection
+              settings={localImageSettings ?? { enabled: false }}
+              llmModelsDir={localGgufSettings?.modelsDir}
+              onUpdateSettings={onUpdateLocalImageSettings}
+              onBeforeLoadImageModel={onBeforeLoadImageModel}
+              onDiscoveredModelsChange={onDiscoveredImageModelsChange}
+            />
+          )}
+
+          {/* Tab 3: Local Servers */}
           {effectiveTab === 'servers' && (
             <section data-testid="local-servers-panel" className="pt-5">
               {/* Add Local Server Form */}

@@ -24,6 +24,7 @@ import { DiffReviewModal } from './components/modals/DiffReviewModal';
 import { PromptInspectorModal } from './components/modals/PromptInspectorModal';
 import { SourcesModal } from './components/modals/SourcesModal';
 import { WorkspaceOverlayModal } from './components/modals/WorkspaceOverlayModal';
+import { LibraryView } from './components/views/LibraryView';
 import { MemoryView, type MemoryFilter } from './components/views/MemoryView';
 import { ModelsView } from './components/views/ModelsView';
 import { ProfileView } from './components/views/ProfileView';
@@ -352,6 +353,17 @@ import {
   upsertMessageFileChange,
 } from './core/agentActions';
 import {
+  deleteGeneratedImageApi,
+  fetchGeneratedImageLibraryApi,
+  GENERATE_IMAGE_TOOL_NAME,
+  generateLocalImageApi,
+  parseGenerateImageArgs,
+  resolveEffectiveImageModelConfig,
+  saveGeneratedImageToProjectApi,
+  scanLocalImageModelsApi,
+  unloadLocalImageModelApi,
+} from './core/localImage';
+import {
   getEffectiveContextLimit,
   type AgentActionEntry,
   type AgentPlanStep,
@@ -365,7 +377,9 @@ import {
   type DiagnosticEntry,
   type EffortLevel,
   type GeneratedFileArtifact,
+  type GeneratedImageArtifact,
   type LiveWebAppSession,
+  type LocalImageModelProfile,
   type MemoryNote,
   type MessageFileChange,
   type ModelProfile,
@@ -636,6 +650,7 @@ function buildLivePreviewInspection(
     canCompareFiles,
     webSearchEnabled: Boolean(settings.webSearch?.enabled),
     allowWebPageFetch: settings.webSearch?.allowPageFetch !== false,
+    generateImageEnabled: Boolean(settings.localImage?.enabled),
   });
   const optInSelectedTools =
     effectiveLimit >= 1024
@@ -856,6 +871,89 @@ export const App: React.FC = () => {
     typeof window !== 'undefined' ? window.innerHeight : 900,
   );
   const [mobileDrawer, setMobileDrawer] = useState<'none' | 'left' | 'right'>('none');
+  const [imageLibrary, setImageLibrary] = useState<GeneratedImageArtifact[]>([]);
+  const [discoveredImageModels, setDiscoveredImageModels] = useState<LocalImageModelProfile[]>([]);
+  const [requestedModelsTab, setRequestedModelsTab] = useState<'gguf' | 'image' | 'servers' | undefined>(undefined);
+  const [isGeneratingImage, setIsGeneratingImage] = useState(false);
+  const sdServerWarmRef = useRef(false);
+
+  const refreshImageLibrary = useCallback(async (acctId?: string) => {
+    try {
+      const targetAcct = acctId ?? activeAccountIdRef.current;
+      const res = await fetchGeneratedImageLibraryApi(targetAcct);
+      if (res.ok && Array.isArray(res.images)) {
+        setImageLibrary(res.images);
+      }
+    } catch {
+      // ignore offline/SSR
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshImageLibrary(activeAccountId);
+  }, [activeAccountId, refreshImageLibrary]);
+
+  const resolveActiveImageModel = useCallback(async (): Promise<LocalImageModelProfile | null> => {
+    const imgSettings = workspaceRef.current.settings.localImage;
+    let pool = discoveredImageModels;
+    if (!pool.length) {
+      const scanRes = await scanLocalImageModelsApi({
+        imageModelsDir: imgSettings?.modelsDir,
+        llmModelsDir: workspaceRef.current.settings.localGguf?.modelsDir,
+      }).catch(() => null);
+      if (scanRes?.ok && scanRes.models.length > 0) {
+        pool = scanRes.models;
+        setDiscoveredImageModels(pool);
+      }
+    }
+    if (!pool.length) return null;
+    if (imgSettings?.selectedModelId) {
+      const match = pool.find((m) => m.id === imgSettings.selectedModelId);
+      if (match) return match;
+    }
+    return pool[0];
+  }, [discoveredImageModels]);
+
+  const handleDeleteGeneratedImage = useCallback(async (imageId: string) => {
+    const res = await deleteGeneratedImageApi(activeAccountIdRef.current, imageId).catch(() => null);
+    if (res?.ok) {
+      setImageLibrary((prev) => prev.filter((img) => img.id !== imageId));
+      setWorkspace((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) => ({
+          ...s,
+          messages: s.messages.map((m) =>
+            m.generatedImages?.some((img) => img.id === imageId)
+              ? { ...m, generatedImages: m.generatedImages.filter((img) => img.id !== imageId) }
+              : m,
+          ),
+        })),
+      }));
+    }
+  }, []);
+
+  const handleSaveGeneratedImageToProject = useCallback(
+    async (image: GeneratedImageArtifact) => {
+      const rootDir = workspaceRef.current.settings.projectTools?.rootDir?.trim() ?? '';
+      if (!rootDir) {
+        return { ok: false, error: 'Set a project folder in Agent mode first.' };
+      }
+      const res = await saveGeneratedImageToProjectApi({
+        accountId: activeAccountIdRef.current,
+        imageId: image.id,
+        projectRootDir: rootDir,
+        relativePath: image.filename,
+      });
+      if (res.ok) {
+        setBannerError(null);
+        logger.info('images', `Saved ${image.filename} to ${res.relativePath ?? rootDir}`);
+      } else {
+        setBannerError(res.error || 'Could not save image to project folder.');
+      }
+      return res;
+    },
+    [logger],
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1662,6 +1760,76 @@ export const App: React.FC = () => {
       return unloadPromise;
     },
     [logger],
+  );
+
+  const unloadLlmForImageServer = useCallback(async () => {
+    try {
+      controllerRef.current?.unloadModel();
+    } catch {
+      // ignore
+    }
+    const backend = workspaceRef.current.settings.activeBackendType;
+    if (backend === 'lowcon_local') {
+      await unloadLocalGgufModel().catch(() => {});
+    } else if (backend === 'lm_studio') {
+      await triggerLmStudioUnloadAll(workspaceRef.current.settings);
+    }
+  }, [triggerLmStudioUnloadAll]);
+
+  const handleRegenerateGeneratedImage = useCallback(
+    async (image: GeneratedImageArtifact, useNewSeed = true) => {
+      const model = await resolveActiveImageModel();
+      if (!model) {
+        setBannerError('No local image model configured. Open Servers › Image Models first.');
+        return;
+      }
+      setIsGeneratingImage(true);
+      setBannerError(null);
+      try {
+        await unloadLlmForImageServer();
+        sdServerWarmRef.current = true;
+        const cfg = resolveEffectiveImageModelConfig(model, workspaceRef.current.settings.localImage);
+        const res = await generateLocalImageApi({
+          ...cfg,
+          accountId: activeAccountIdRef.current,
+          prompt: image.prompt,
+          negativePrompt: image.negativePrompt ?? '',
+          width: image.width,
+          height: image.height,
+          steps: image.steps,
+          cfgScale: image.cfgScale,
+          seed: useNewSeed ? -1 : image.seed,
+          sigmas: image.sigmas ?? cfg.sigmas,
+          sessionId: image.sessionId,
+          messageId: image.messageId,
+        });
+        if (!res.ok || !res.image) {
+          setBannerError(res.error || 'Image generation failed.');
+          return;
+        }
+        setImageLibrary((prev) => [res.image!, ...prev]);
+        if (image.sessionId && image.messageId) {
+          setWorkspace((prev) => ({
+            ...prev,
+            sessions: prev.sessions.map((s) =>
+              s.id === image.sessionId
+                ? {
+                    ...s,
+                    messages: s.messages.map((m) =>
+                      m.id === image.messageId
+                        ? { ...m, generatedImages: [...(m.generatedImages ?? []), res.image!] }
+                        : m,
+                    ),
+                  }
+                : s,
+            ),
+          }));
+        }
+      } finally {
+        setIsGeneratingImage(false);
+      }
+    },
+    [resolveActiveImageModel, unloadLlmForImageServer],
   );
 
 function isStaleAutoGeneratedGgufName(
@@ -2521,6 +2689,13 @@ function isStaleAutoGeneratedGgufName(
       setBannerError(null);
       pausedQueueOnStopRef.current = false;
 
+      // Free VRAM from any warm sd-server before running a new LLM chat/agent turn
+      if (sdServerWarmRef.current) {
+        sdServerWarmRef.current = false;
+        await unloadLocalImageModelApi().catch(() => {});
+        logger.info('images', 'Unloaded warm sd-server to free VRAM for the next LLM turn.');
+      }
+
       const continueIdx = params.continueAssistantMessageId
         ? targetSession.messages.findIndex(
             (m) => m.id === params.continueAssistantMessageId && m.role === 'assistant',
@@ -2716,6 +2891,7 @@ function isStaleAutoGeneratedGgufName(
         canCompareFiles: turnReadableNames.size >= 2,
         webSearchEnabled: Boolean(currentWs.settings.webSearch?.enabled),
         allowWebPageFetch: currentWs.settings.webSearch?.allowPageFetch !== false,
+        generateImageEnabled: Boolean(currentWs.settings.localImage?.enabled),
       });
       const optInLocal =
         effectiveLimit >= 1024
@@ -3048,6 +3224,10 @@ function isStaleAutoGeneratedGgufName(
       const collectedFiles: GeneratedFileArtifact[] = [
         ...(continueTargetMsg?.generatedFiles ?? []),
       ];
+      const collectedImages: GeneratedImageArtifact[] = [
+        ...(continueTargetMsg?.generatedImages ?? []),
+      ];
+      let imageGenSummaryThisTurn = '';
       const toolActivityLabels: string[] = [...(continueTargetMsg?.toolActivity ?? [])];
       const actionEntries: AgentActionEntry[] = [...(continueTargetMsg?.actionEntries ?? [])];
       const workTimeline: Array<{ kind: 'thinking'; id: string; text: string } | { kind: 'tool'; entryId: string }> = [
@@ -3236,6 +3416,7 @@ function isStaleAutoGeneratedGgufName(
           thinkingDurationMs: thinkingDurationMs ?? m.thinkingDurationMs,
           ...(activePlanSteps.length > 0 ? { planSteps: [...activePlanSteps] } : {}),
           ...(collectedFiles.length > 0 ? { generatedFiles: [...collectedFiles] } : {}),
+          ...(collectedImages.length > 0 ? { generatedImages: [...collectedImages] } : {}),
           ...(toolActivityLabels.length > 0 ? { toolActivity: [...toolActivityLabels] } : {}),
           ...(actionEntries.length > 0 ? { actionEntries: [...actionEntries] } : {}),
           ...(workTimeline.length > 0 ? { workTimeline: workTimeline.map((item) => ({ ...item })) } : {}),
@@ -10061,6 +10242,113 @@ function isStaleAutoGeneratedGgufName(
               agentProfile.maxToolResultChars,
             ),
           });
+        } else if (tc.function.name === GENERATE_IMAGE_TOOL_NAME) {
+          const parsed = parseGenerateImageArgs(tc.function.arguments);
+          let imgResultJson = '';
+          if (!parsed.ok) {
+            hadUnresolvedToolError = true;
+            imgResultJson = JSON.stringify({ status: 'error', error: parsed.error });
+            toolActivityLabels.push(`Failed generate_image: ${parsed.error}`);
+            pushActionEntry({
+              id: tc.id,
+              kind: 'other',
+              verb: 'Image failed',
+              label: parsed.error,
+              status: 'failed',
+            });
+          } else {
+            const imgModel = await resolveActiveImageModel();
+            if (!imgModel) {
+              hadUnresolvedToolError = true;
+              const errMsg = 'No local image model found. Configure one in Servers › Image Models.';
+              imgResultJson = JSON.stringify({ status: 'error', error: errMsg });
+              toolActivityLabels.push(`Failed generate_image: ${errMsg}`);
+              pushActionEntry({
+                id: tc.id,
+                kind: 'other',
+                verb: 'Image failed',
+                label: errMsg,
+                status: 'failed',
+              });
+            } else {
+              pushActionEntry({
+                id: tc.id,
+                kind: 'other',
+                verb: 'Generating image',
+                label: imgModel.name,
+                status: 'running',
+              });
+              setIsGeneratingImage(true);
+              try {
+                // Swap LLM out of 12 GB VRAM and keep sd-server warm for follow-up images
+                await unloadLlmForImageServer();
+                sdServerWarmRef.current = true;
+                const imgSettings = workspaceRef.current.settings.localImage;
+                const cfg = resolveEffectiveImageModelConfig(imgModel, imgSettings);
+                const genRes = await generateLocalImageApi({
+                  ...cfg,
+                  accountId: activeAccountIdRef.current,
+                  prompt: parsed.value.prompt,
+                  negativePrompt: parsed.value.negativePrompt,
+                  width: parsed.value.width ?? imgSettings?.defaultWidth ?? 1024,
+                  height: parsed.value.height ?? imgSettings?.defaultHeight ?? 1024,
+                  steps: parsed.value.steps ?? cfg.steps,
+                  cfgScale: parsed.value.cfgScale ?? cfg.cfgScale,
+                  seed: parsed.value.seed ?? -1,
+                  sigmas: cfg.sigmas,
+                  sessionId: targetSessionId,
+                  messageId: assistantMsgId,
+                });
+                if (!genRes.ok || !genRes.image) {
+                  hadUnresolvedToolError = true;
+                  const errMsg = genRes.error || 'Image generation failed.';
+                  imgResultJson = JSON.stringify({ status: 'error', error: errMsg });
+                  toolActivityLabels.push(`Failed generate_image: ${errMsg}`);
+                  pushActionEntry({
+                    id: tc.id,
+                    kind: 'other',
+                    verb: 'Image failed',
+                    label: errMsg,
+                    status: 'failed',
+                  });
+                } else {
+                  const img = genRes.image;
+                  collectedImages.push(img);
+                  setImageLibrary((prev) => [img, ...prev]);
+                  const secLabel = img.generationMs ? `, ${Math.round(img.generationMs / 1000)}s` : '';
+                  const line = `Generated image (${img.width}×${img.height}, ${img.steps} steps, seed ${img.seed}${secLabel}) with ${img.modelName || imgModel.name}. Saved to Library › Images.`;
+                  imageGenSummaryThisTurn = imageGenSummaryThisTurn
+                    ? `${imageGenSummaryThisTurn}\n${line}`
+                    : line;
+                  imgResultJson = JSON.stringify({ status: 'ok', imageId: img.id, filename: img.filename });
+                  toolActivityLabels.push(`Generated ${img.width}×${img.height} image`);
+                  pushActionEntry({
+                    id: tc.id,
+                    kind: 'other',
+                    verb: 'Generated',
+                    label: `${img.width}×${img.height} PNG (${img.steps} steps)`,
+                    status: 'ok',
+                  });
+                  updateAssistantMessage((m) => ({
+                    ...m,
+                    generatedImages: [...collectedImages],
+                    actionEntries: [...actionEntries],
+                    toolActivity: [...toolActivityLabels],
+                  }));
+                }
+              } finally {
+                setIsGeneratingImage(false);
+              }
+            }
+          }
+          compactCallsForBudget.push(tc);
+          inTurnToolTurns.push({
+            id: `tool_res_${tc.id}`,
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.function.name,
+            content: imgResultJson,
+          });
         } else if (tc.function.name === UPDATE_PLAN_TOOL_NAME) {
           const exec = executeUpdatePlanTool(tc.function.arguments, activePlanSteps);
           if (exec.ok) {
@@ -10173,6 +10461,28 @@ function isStaleAutoGeneratedGgufName(
         return;
       }
 
+      if (imageGenSummaryThisTurn) {
+        // Keep sd-server warm and skip reloading the LLM until the next non-image prompt
+        stopDrip();
+        setLiveTokensPerSecond(null);
+        setLastTurnInspection(null);
+        updateAssistantMessage((m) => {
+          const prefix = m.content.trim();
+          return {
+            ...m,
+            content: prefix ? `${prefix}\n\n${imageGenSummaryThisTurn}` : imageGenSummaryThisTurn,
+            generatedImages: [...collectedImages],
+            toolActivity: toolActivityLabels.length > 0 ? [...toolActivityLabels] : m.toolActivity,
+            actionEntries: actionEntries.length > 0 ? [...actionEntries] : m.actionEntries,
+            stopReason: 'done',
+            isThinkingActive: false,
+            thinkingDurationMs: getTotalThinkingDurationMs() ?? m.thinkingDurationMs,
+          };
+        });
+        setGeneratingSessionId((curr) => (curr === targetSessionId ? null : curr));
+        return;
+      }
+
       if (duplicateReadCount + duplicateMemoryCount === roundToolCalls.length) {
         plannerForceFinalText = true;
         currentStepReasoningOverride = 'low';
@@ -10255,7 +10565,7 @@ function isStaleAutoGeneratedGgufName(
       }));
     }
     },
-    [logger],
+    [logger, resolveActiveImageModel, unloadLlmForImageServer],
   );
 
   const handleSendMessage = useCallback(async () => {
@@ -11184,17 +11494,21 @@ function isStaleAutoGeneratedGgufName(
                 ? 'Agent'
                 : currentTab === 'chat'
                   ? 'Chat'
-                  : currentTab === 'models'
-                    ? 'Servers'
-                    : 'Vault'}
+                  : currentTab === 'library'
+                    ? 'Library'
+                    : currentTab === 'models'
+                      ? 'Servers'
+                      : 'Vault'}
             </span>
             <span className="shrink-0 text-[var(--lc-side-mute)]/65">/</span>
             <span className="truncate font-medium text-[var(--lc-side-ink)]">
               {(currentTab === 'chat' || currentTab === 'agent') && activeSession
                 ? activeSession.title
-                : currentTab === 'models'
-                  ? 'Inference Servers & Local GGUF Runtime'
-                  : 'Obsidian Lite'}
+                : currentTab === 'library'
+                  ? 'Images & Workspace Files'
+                  : currentTab === 'models'
+                    ? 'Inference Servers & Local GGUF Runtime'
+                    : 'Obsidian Lite'}
             </span>
             {currentTab === 'agent' && (
               <button
@@ -11696,6 +12010,13 @@ function isStaleAutoGeneratedGgufName(
                       : { file, sessionId: activeSession.id },
                   );
                 }}
+                onOpenLibraryImages={() => handleSelectTab('library')}
+                onRegenerateGeneratedImage={(img, newSeed) =>
+                  void handleRegenerateGeneratedImage(img, newSeed)
+                }
+                onSaveGeneratedImageToProject={(img) =>
+                  void handleSaveGeneratedImageToProject(img)
+                }
                 activeSwarmRunId={
                   hasActiveSwarm
                     ? (activeSwarmInspector?.runId ?? activeSwarmRuns[activeSwarmRuns.length - 1]?.id ?? null)
@@ -11980,6 +12301,26 @@ function isStaleAutoGeneratedGgufName(
                 }));
               }}
               onScanLocalGgufFolder={handleScanLocalGgufFolder}
+              localImageSettings={workspace.settings.localImage}
+              initialSectionTab={requestedModelsTab}
+              onUpdateLocalImageSettings={(patch) => {
+                setLastTurnInspection(null);
+                setWorkspace((prev) => ({
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    localImage: {
+                      ...(prev.settings.localImage ?? { enabled: false }),
+                      ...patch,
+                    },
+                  },
+                }));
+              }}
+              onBeforeLoadImageModel={async () => {
+                await unloadLlmForImageServer();
+                sdServerWarmRef.current = true;
+              }}
+              onDiscoveredImageModelsChange={setDiscoveredImageModels}
               ggufRuntimeStatus={ggufRuntimeStatus}
               isScanningGguf={isScanningGguf}
               ggufScanNotice={ggufScanNotice}
@@ -12103,6 +12444,45 @@ function isStaleAutoGeneratedGgufName(
                 });
                 logger.info('models', `Removed model profile ${modelId}`);
               }}
+            />
+            </ErrorBoundary>
+            </div>
+          )}
+
+          {currentTab === 'library' && (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--lc-line)]/80 bg-[var(--lc-bg)] shadow-xs">
+            <ErrorBoundary
+              key="library-view-boundary"
+              inline
+              title="Library view encountered an error"
+            >
+            <LibraryView
+              hideTopHeader
+              images={imageLibrary}
+              workspaceFiles={workspace.workspaceFiles}
+              projectRootDir={workspace.settings.projectTools?.rootDir ?? ''}
+              isGeneratingImage={isGeneratingImage}
+              onRefreshImages={() => void refreshImageLibrary()}
+              onDeleteImage={handleDeleteGeneratedImage}
+              onRegenerateImage={handleRegenerateGeneratedImage}
+              onSaveImageToProject={handleSaveGeneratedImageToProject}
+              onOpenImageModelSettings={() => {
+                setRequestedModelsTab('image');
+                setCurrentTab('models');
+              }}
+              onUploadWorkspaceFiles={handleUploadWorkspaceFiles}
+              onPreviewWorkspaceFile={(file) => {
+                setPreviewFile({
+                  sessionId: activeSession?.id ?? '',
+                  file: workspaceFileToArtifact(file),
+                  workspaceFileId: file.id,
+                });
+                setCurrentTab('chat');
+              }}
+              onToggleWorkspaceFileLock={handleToggleWorkspaceFileLock}
+              onDeleteWorkspaceFile={handleDeleteWorkspaceFile}
+              leftSidebarOpen={effectiveLeftOpen}
+              onToggleLeftSidebar={handleToggleLeftSidebar}
             />
             </ErrorBoundary>
             </div>

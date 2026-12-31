@@ -505,7 +505,8 @@ app.on('before-quit', (event) => {
   const hasActiveGguf = Boolean(ggufRunner.getRuntimeStatus().pid);
   const hasLocalUsage = Boolean(serverMod && serverMod.hasTrackedLocalUsage());
   const hasActiveWebApps = Boolean(projectToolsMod.listWebAppPreviews().apps?.length);
-  if (!hasActiveGguf && !hasLocalUsage && !hasActiveWebApps) {
+  const stopImageFn = serverMod && typeof serverMod.stopLocalImageServer === 'function' ? serverMod.stopLocalImageServer : null;
+  if (!hasActiveGguf && !hasLocalUsage && !hasActiveWebApps && !stopImageFn) {
     quitUnloadDone = true;
     closeEmbeddedServer();
     return;
@@ -519,6 +520,9 @@ app.on('before-quit', (event) => {
     ggufRunner.stopRunner().catch(() => {}),
     projectToolsMod.stopAllWebAppPreviews().catch(() => {}),
   ];
+  if (stopImageFn) {
+    stopTasks.push(stopImageFn().catch(() => {}));
+  }
   if (hasLocalUsage && serverMod) {
     stopTasks.push(serverMod.unloadAllLocalModels().catch(() => {}));
   }
@@ -532,6 +536,9 @@ app.on('before-quit', (event) => {
 app.on('will-quit', () => {
   void getLocalGgufRunnerModule().stopRunner().catch(() => {});
   void getProjectToolsModule().stopAllWebAppPreviews().catch(() => {});
+  if (desktopServerModule && typeof desktopServerModule.stopLocalImageServer === 'function') {
+    void desktopServerModule.stopLocalImageServer().catch(() => {});
+  }
   closeEmbeddedServer();
 });
 

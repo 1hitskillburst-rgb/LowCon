@@ -18,6 +18,7 @@ import {
   FilePenLine,
   FileText,
   FolderOpen,
+  FolderOutput,
   FolderPlus,
   GitBranch,
   GitCompareArrows,
@@ -33,6 +34,7 @@ import {
   Pin,
   Plug,
   RotateCcw,
+  RotateCw,
   Shield,
   ShieldAlert,
   Square,
@@ -107,6 +109,7 @@ import {
   type ContextSegmentKey,
   type EffortLevel,
   type GeneratedFileArtifact,
+  type GeneratedImageArtifact,
   type LocalPermissionMode,
   type MessageFileChange,
   type ModelProfile,
@@ -836,6 +839,9 @@ interface ChatViewProps {
   onSaveAsNote: (content: string, messageId: string) => void;
   activePreviewFileId?: string | null;
   onOpenFilePreview: (file: GeneratedFileArtifact) => void;
+  onOpenLibraryImages?: () => void;
+  onRegenerateGeneratedImage?: (image: GeneratedImageArtifact, newSeed?: boolean) => void;
+  onSaveGeneratedImageToProject?: (image: GeneratedImageArtifact) => void;
   activeSwarmRunId?: string | null;
   onOpenSwarmInspector?: (messageId: string, runId?: string) => void;
   onOpenProjectFileByPath?: (relPath: string) => void;
@@ -923,6 +929,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSaveAsNote,
   activePreviewFileId,
   onOpenFilePreview,
+  onOpenLibraryImages,
+  onRegenerateGeneratedImage,
+  onSaveGeneratedImageToProject,
   activeSwarmRunId,
   onOpenSwarmInspector,
   onOpenProjectFileByPath,
@@ -2472,6 +2481,100 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           </div>
                         )}
 
+                        {/* Generated Image Cards */}
+                        {msg.generatedImages && msg.generatedImages.length > 0 && (
+                          <div className="grid max-w-[520px] grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
+                            {msg.generatedImages.map((img) => (
+                              <div
+                                key={img.id}
+                                data-testid={`generated-image-card-${img.id}`}
+                                className="overflow-hidden rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] shadow-xs"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxImage({
+                                      id: img.id,
+                                      name: img.filename,
+                                      mimeType: 'image/png',
+                                      dataUrl: img.url,
+                                      width: img.width,
+                                      height: img.height,
+                                      sizeBytes: img.sizeBytes,
+                                    })
+                                  }
+                                  className="relative block aspect-square w-full overflow-hidden bg-[var(--lc-bg)]"
+                                >
+                                  <img
+                                    src={img.url}
+                                    alt={img.prompt}
+                                    className="h-full w-full object-cover transition-transform duration-200 hover:scale-[1.02]"
+                                  />
+                                  <span className="absolute right-2 bottom-2 rounded-[5px] bg-black/65 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white tabular-nums">
+                                    {img.width}×{img.height}
+                                  </span>
+                                </button>
+                                <div className="flex items-center justify-between gap-2 px-2.5 py-2 text-[11px] text-[var(--lc-mute)]">
+                                  <span className="truncate tabular-nums">
+                                    {img.steps} steps · seed {img.seed}
+                                  </span>
+                                  <div className="flex shrink-0 items-center gap-0.5">
+                                    <button
+                                      type="button"
+                                      aria-label="Download image"
+                                      title="Download PNG"
+                                      onClick={() => {
+                                        const a = document.createElement('a');
+                                        a.href = img.url;
+                                        a.download = img.filename;
+                                        document.body.appendChild(a);
+                                        a.click();
+                                        a.remove();
+                                      }}
+                                      className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                                    >
+                                      <Download className="h-3 w-3" />
+                                    </button>
+                                    {onRegenerateGeneratedImage && (
+                                      <button
+                                        type="button"
+                                        aria-label="Regenerate with new seed"
+                                        title="Regenerate with new seed"
+                                        onClick={() => onRegenerateGeneratedImage(img, true)}
+                                        className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                                      >
+                                        <RotateCw className="h-3 w-3" />
+                                      </button>
+                                    )}
+                                    {projectRootDir && onSaveGeneratedImageToProject && (
+                                      <button
+                                        type="button"
+                                        aria-label="Save to project folder"
+                                        title="Save to project folder"
+                                        onClick={() => onSaveGeneratedImageToProject(img)}
+                                        className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                                      >
+                                        <FolderOutput className="h-3 w-3" />
+                                      </button>
+                                    )}
+                                    {onOpenLibraryImages && (
+                                      <button
+                                        type="button"
+                                        aria-label="Open Library Images"
+                                        title="View in Library › Images"
+                                        onClick={onOpenLibraryImages}
+                                        className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                                      >
+                                        <Image className="h-3 w-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
                         {/* Completed Response File-Diff Review Bar */}
                         {!isMsgStreaming &&
                           !msg.isError &&
@@ -2489,7 +2592,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                         {/* Message Action Row */}
                         {(hasVisibleContent ||
-                          Boolean(msg.generatedFiles && msg.generatedFiles.length > 0)) &&
+                          Boolean(msg.generatedFiles && msg.generatedFiles.length > 0) ||
+                          Boolean(msg.generatedImages && msg.generatedImages.length > 0)) &&
                           !msg.isError &&
                           !isMsgStreaming && (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">

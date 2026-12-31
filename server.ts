@@ -5,7 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createLocalGgufRouter,
+  createLocalImageRouter,
   createLocalLlmProxyRouter,
+  stopLocalImageServer,
   unloadAllLocalModels,
 } from './server/localLlmProxy.ts';
 import { createProjectToolsRouter } from './server/projectToolsRouter.ts';
@@ -283,6 +285,7 @@ export function createApiApp(): express.Express {
 
   app.use('/api/local-llm', createLocalLlmProxyRouter());
   app.use('/api/local-gguf', createLocalGgufRouter());
+  app.use('/api/local-image', createLocalImageRouter());
   app.use('/api/project', createProjectToolsRouter());
 
   app.get('/api/voice/status', (req, res) => {
@@ -535,6 +538,7 @@ async function startServer() {
     Promise.race([
       Promise.all([
         unloadAllLocalModels().catch(() => {}),
+        stopLocalImageServer().catch(() => {}),
         projectTools.stopAllWebAppPreviews().catch(() => {}),
       ]),
       timeout,

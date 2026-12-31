@@ -190,6 +190,37 @@ const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
   stopRunner: () => Promise<{ ok: boolean; stopped: boolean; pid: number | null }>;
 };
 
+const localImageRunner = require('../desktop/localImageRunner.cjs') as {
+  getImageRunnerStatus: (customPath?: string) => Record<string, unknown>;
+  installSdServerRuntime: () => Promise<Record<string, unknown>>;
+  scanLocalImageModels: (params?: { imageModelsDir?: string; llmModelsDir?: string }) => Record<string, unknown>;
+  ensureImageServerLoaded: (params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  stopImageServer: () => Promise<Record<string, unknown>>;
+  generateImage: (params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  listGeneratedImages: (accountId?: string, overrideRoot?: string) => unknown[];
+  getGeneratedImagePath: (accountId?: string, imageId?: string, overrideRoot?: string) => string | null;
+  deleteGeneratedImage: (accountId?: string, imageId?: string, overrideRoot?: string) => Record<string, unknown>;
+  saveGeneratedImageToProject: (params: {
+    accountId?: string;
+    imageId?: string;
+    projectRootDir?: string;
+    relativePath?: string;
+    overrideRoot?: string;
+  }) => Record<string, unknown>;
+  inspectHfImageRepo: (repoId: string) => Promise<Record<string, unknown>>;
+  startHfImageDownload: (params: {
+    repoId?: string;
+    files?: unknown[];
+    targetDir?: string;
+  }) => Record<string, unknown>;
+  getHfDownloadStatus: () => Record<string, unknown>;
+  cancelHfDownload: () => Record<string, unknown>;
+};
+
+export function stopLocalImageServer(): Promise<Record<string, unknown>> {
+  return localImageRunner.stopImageServer();
+}
+
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 let lastTrackedEndpoint = '';
@@ -1849,6 +1880,249 @@ export function createLocalGgufRouter(): Router {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  });
+
+  return router;
+}
+
+export function createLocalImageRouter(options?: { imagesRootDir?: string }): Router {
+  const router = Router();
+  const overrideRoot = options?.imagesRootDir;
+
+  router.use((req: Request, res: Response, next) => {
+    const fetchSite = (req.headers['sec-fetch-site'] ?? '').toString().trim().toLowerCase();
+    if (fetchSite === 'cross-site') {
+      res.status(403).json({
+        error: 'LowCon privacy boundary: Cross-site requests to local image runner are blocked.',
+      });
+      return;
+    }
+
+    const originHeader = req.headers.origin;
+    if (typeof originHeader === 'string' && originHeader.trim()) {
+      const hostHeader = (req.headers.host ?? '').trim().toLowerCase();
+      try {
+        const parsedOrigin = new URL(originHeader);
+        if (!hostHeader || parsedOrigin.host.toLowerCase() !== hostHeader) {
+          res.status(403).json({
+            error: 'LowCon privacy boundary: Cross-origin requests to local image runner are blocked.',
+          });
+          return;
+        }
+      } catch {
+        res.status(403).json({
+          error: 'LowCon privacy boundary: Invalid request Origin header rejected.',
+        });
+        return;
+      }
+    }
+
+    const method = req.method.toUpperCase();
+    if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+      const contentType = (req.headers['content-type'] ?? '').toString().trim().toLowerCase();
+      if (!contentType.startsWith('application/json')) {
+        res.status(415).json({
+          error: 'Unsupported Content-Type: expected application/json.',
+        });
+        return;
+      }
+    }
+
+    next();
+  });
+
+  router.get('/runtime', (req: Request, res: Response) => {
+    const customPath =
+      typeof req.query.customPath === 'string' && req.query.customPath.trim()
+        ? req.query.customPath.trim()
+        : undefined;
+    res.status(200).json({ ok: true, ...localImageRunner.getImageRunnerStatus(customPath) });
+  });
+
+  router.post('/runtime/install', async (_req: Request, res: Response) => {
+    try {
+      const result = await localImageRunner.installSdServerRuntime();
+      res.status(result.ok === false ? 400 : 200).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/scan', (req: Request, res: Response) => {
+    const body = parseJsonObjectBody(req.body);
+    if (!body) {
+      res.status(400).json({ ok: false, error: 'Invalid request body: expected a JSON object.' });
+      return;
+    }
+    const result = localImageRunner.scanLocalImageModels({
+      imageModelsDir: typeof body.imageModelsDir === 'string' ? body.imageModelsDir : undefined,
+      llmModelsDir: typeof body.llmModelsDir === 'string' ? body.llmModelsDir : undefined,
+    });
+    res.status(200).json(result);
+  });
+
+  router.post('/load', async (req: Request, res: Response) => {
+    try {
+      const body = parseJsonObjectBody(req.body);
+      if (!body) {
+        res.status(400).json({ ok: false, error: 'Invalid request body: expected a JSON object.' });
+        return;
+      }
+      const result = await localImageRunner.ensureImageServerLoaded({
+        sdServerPath: typeof body.sdServerPath === 'string' ? body.sdServerPath : undefined,
+        modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+        modelName: typeof body.modelName === 'string' ? body.modelName : undefined,
+        modelPath: typeof body.modelPath === 'string' ? body.modelPath : '',
+        kind: body.kind === 'checkpoint' ? 'checkpoint' : 'diffusion',
+        textEncoderPath: typeof body.textEncoderPath === 'string' ? body.textEncoderPath : '',
+        vaePath: typeof body.vaePath === 'string' ? body.vaePath : '',
+        diffusionFlashAttn: body.diffusionFlashAttn !== false,
+        offloadTextEncoderToCpu: body.offloadTextEncoderToCpu === true,
+        vaeTiling: body.vaeTiling !== false,
+        threads: typeof body.threads === 'number' && Number.isFinite(body.threads) ? body.threads : undefined,
+        forceReload: body.forceReload === true,
+      });
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/unload', async (_req: Request, res: Response) => {
+    try {
+      const result = await localImageRunner.stopImageServer();
+      res.status(200).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/generate', async (req: Request, res: Response) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const body = parseJsonObjectBody(req.body);
+      if (!body) {
+        res.status(400).json({ ok: false, error: 'Invalid request body: expected a JSON object.' });
+        return;
+      }
+      const result = await localImageRunner.generateImage({
+        accountId: typeof body.accountId === 'string' ? body.accountId : 'default',
+        prompt: typeof body.prompt === 'string' ? body.prompt : '',
+        negativePrompt: typeof body.negativePrompt === 'string' ? body.negativePrompt : '',
+        width: typeof body.width === 'number' ? body.width : undefined,
+        height: typeof body.height === 'number' ? body.height : undefined,
+        steps: typeof body.steps === 'number' ? body.steps : undefined,
+        cfgScale: typeof body.cfgScale === 'number' ? body.cfgScale : undefined,
+        seed: typeof body.seed === 'number' ? body.seed : -1,
+        sigmas: typeof body.sigmas === 'string' ? body.sigmas : '',
+        sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+        messageId: typeof body.messageId === 'string' ? body.messageId : undefined,
+        sdServerPath: typeof body.sdServerPath === 'string' ? body.sdServerPath : undefined,
+        modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+        modelName: typeof body.modelName === 'string' ? body.modelName : undefined,
+        modelPath: typeof body.modelPath === 'string' ? body.modelPath : '',
+        kind: body.kind === 'checkpoint' ? 'checkpoint' : 'diffusion',
+        textEncoderPath: typeof body.textEncoderPath === 'string' ? body.textEncoderPath : '',
+        vaePath: typeof body.vaePath === 'string' ? body.vaePath : '',
+        diffusionFlashAttn: body.diffusionFlashAttn !== false,
+        offloadTextEncoderToCpu: body.offloadTextEncoderToCpu === true,
+        vaeTiling: body.vaeTiling !== false,
+        threads: typeof body.threads === 'number' && Number.isFinite(body.threads) ? body.threads : undefined,
+        overrideRoot,
+        signal: controller.signal,
+      });
+      if (!res.headersSent && !res.destroyed) {
+        res.status(result.ok ? 200 : 400).json(result);
+      }
+    } catch (err) {
+      if (!res.headersSent && !res.destroyed) {
+        res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  router.get('/library', (req: Request, res: Response) => {
+    const accountId = typeof req.query.account === 'string' ? req.query.account : 'default';
+    res.status(200).json({
+      ok: true,
+      images: localImageRunner.listGeneratedImages(accountId, overrideRoot),
+    });
+  });
+
+  router.get('/file/:id', (req: Request, res: Response) => {
+    const accountId = typeof req.query.account === 'string' ? req.query.account : 'default';
+    const imageId = String(req.params.id || '');
+    const filePath = localImageRunner.getGeneratedImagePath(accountId, imageId, overrideRoot);
+    if (!filePath) {
+      res.status(404).json({ ok: false, error: 'Image not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.sendFile(filePath);
+  });
+
+  router.delete('/file/:id', (req: Request, res: Response) => {
+    const accountId = typeof req.query.account === 'string' ? req.query.account : 'default';
+    const imageId = String(req.params.id || '');
+    const result = localImageRunner.deleteGeneratedImage(accountId, imageId, overrideRoot);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  router.post('/save-to-project', (req: Request, res: Response) => {
+    const body = parseJsonObjectBody(req.body);
+    if (!body) {
+      res.status(400).json({ ok: false, error: 'Invalid request body: expected a JSON object.' });
+      return;
+    }
+    const result = localImageRunner.saveGeneratedImageToProject({
+      accountId: typeof body.accountId === 'string' ? body.accountId : 'default',
+      imageId: typeof body.imageId === 'string' ? body.imageId : '',
+      projectRootDir: typeof body.projectRootDir === 'string' ? body.projectRootDir : '',
+      relativePath: typeof body.relativePath === 'string' ? body.relativePath : undefined,
+      overrideRoot,
+    });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  router.post('/hf/inspect', async (req: Request, res: Response) => {
+    const body = parseJsonObjectBody(req.body);
+    if (!body) {
+      res.status(400).json({ ok: false, error: 'Invalid request body: expected a JSON object.' });
+      return;
+    }
+    const result = await localImageRunner.inspectHfImageRepo(
+      typeof body.repoId === 'string' ? body.repoId : '',
+    );
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  router.post('/hf/download', (req: Request, res: Response) => {
+    const body = parseJsonObjectBody(req.body);
+    if (!body) {
+      res.status(400).json({ ok: false, error: 'Invalid request body: expected a JSON object.' });
+      return;
+    }
+    const result = localImageRunner.startHfImageDownload({
+      repoId: typeof body.repoId === 'string' ? body.repoId : '',
+      files: Array.isArray(body.files) ? body.files : [],
+      targetDir: typeof body.targetDir === 'string' ? body.targetDir : undefined,
+    });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  router.get('/hf/status', (_req: Request, res: Response) => {
+    res.status(200).json({ ok: true, ...localImageRunner.getHfDownloadStatus() });
+  });
+
+  router.post('/hf/cancel', (_req: Request, res: Response) => {
+    res.status(200).json(localImageRunner.cancelHfDownload());
   });
 
   return router;

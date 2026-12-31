@@ -9,7 +9,14 @@ export type BackendType =
   | 'jan'
   | 'custom_local';
 
-export type NavigationTab = 'chat' | 'agent' | 'models' | 'memory' | 'settings' | 'profile';
+export type NavigationTab =
+  | 'chat'
+  | 'agent'
+  | 'library'
+  | 'models'
+  | 'memory'
+  | 'settings'
+  | 'profile';
 
 export type SessionKind = 'chat' | 'agent';
 
@@ -315,6 +322,7 @@ export interface ChatMessage {
   sources: string[];
   turnBudget?: TurnContextBudget;
   generatedFiles?: GeneratedFileArtifact[];
+  generatedImages?: GeneratedImageArtifact[];
   attachedFiles?: AttachedFileAttachment[];
   attachedImages?: AttachedImageAttachment[];
   toolActivity?: string[];
@@ -479,6 +487,70 @@ export interface LocalGgufSettings {
   modelLoadOverrides?: Record<string, LocalGgufModelLoadSettings>;
 }
 
+export interface LocalImageModelOverride {
+  textEncoderPath?: string;
+  vaePath?: string;
+  steps?: number;
+  cfgScale?: number;
+  sigmas?: string;
+}
+
+export interface LocalImageSettings {
+  enabled: boolean;
+  sdServerPath?: string;
+  modelsDir?: string;
+  selectedModelId?: string;
+  defaultWidth?: number;
+  defaultHeight?: number;
+  defaultSteps?: number;
+  defaultCfgScale?: number;
+  diffusionFlashAttn?: boolean;
+  offloadTextEncoderToCpu?: boolean;
+  vaeTiling?: boolean;
+  threads?: number;
+  modelOverrides?: Record<string, LocalImageModelOverride>;
+}
+
+export interface LocalImageModelProfile {
+  id: string;
+  name: string;
+  filePath: string;
+  relativePath: string;
+  filename: string;
+  kind: 'diffusion' | 'checkpoint';
+  sizeBytes: number;
+  textEncoderPath?: string;
+  textEncoderSource?: 'image_dir' | 'llm_dir' | 'manual';
+  vaePath?: string;
+  isTurbo: boolean;
+  defaultSigmas?: string;
+  defaultSteps: number;
+  defaultCfgScale: number;
+  needsTextEncoder: boolean;
+  needsVae: boolean;
+}
+
+export interface GeneratedImageArtifact {
+  id: string;
+  filename: string;
+  url: string;
+  prompt: string;
+  negativePrompt?: string;
+  width: number;
+  height: number;
+  steps: number;
+  cfgScale: number;
+  seed: number;
+  sigmas?: string;
+  modelId?: string;
+  modelName?: string;
+  createdAt: number;
+  sizeBytes: number;
+  sessionId?: string;
+  messageId?: string;
+  generationMs?: number;
+}
+
 export interface SwarmSettings {
   enabled: boolean;
   workerModelId: string;
@@ -601,6 +673,7 @@ export interface AppSettings {
   userProfile?: UserProfileSettings;
   projectTools?: ProjectToolsSettings;
   localGguf?: LocalGgufSettings;
+  localImage?: LocalImageSettings;
   swarm?: SwarmSettings;
   voiceDictation?: VoiceDictationSettings;
   webSearch?: WebSearchSettings;

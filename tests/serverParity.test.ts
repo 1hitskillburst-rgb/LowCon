@@ -32,11 +32,15 @@ test('server.ts, server/*.ts, and desktop/server.cjs maintain route parity', () 
     'desktop/server.cjs /api/project/* routes drifted from server/projectToolsRouter.ts',
   );
 
-  // 2. /api/local-llm/* and /api/local-gguf/* routes must exist in desktop/server.cjs
-  const tsProxyRoutes = extractMatches(localProxyTs, /\.(?:get|post)\(\s*'([^']+)'/g);
+  // 2. /api/local-llm/*, /api/local-gguf/*, and /api/local-image/* routes must exist in desktop/server.cjs
+  const tsProxyRoutes = extractMatches(localProxyTs, /\.(?:get|post|delete)\(\s*'([^']+)'/g);
   for (const route of tsProxyRoutes) {
+    const paramPrefix = route.includes('/:') ? route.slice(0, route.indexOf('/:') + 1) : '';
     assert.ok(
-      desktopCjs.includes(`/api/local-llm${route}`) || desktopCjs.includes(`/api/local-gguf${route}`),
+      desktopCjs.includes(`/api/local-llm${route}`) ||
+        desktopCjs.includes(`/api/local-gguf${route}`) ||
+        desktopCjs.includes(`/api/local-image${route}`) ||
+        (paramPrefix.length > 1 && desktopCjs.includes(`/api/local-image${paramPrefix}`)),
       `Route ${route} from server/localLlmProxy.ts is missing in desktop/server.cjs`,
     );
   }

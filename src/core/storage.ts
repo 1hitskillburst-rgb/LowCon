@@ -1,6 +1,7 @@
 import { deleteIdbItem, getIdbItem, setIdbItem } from './idbStorage';
 import { isValidImageDataUrl } from './imageAttachments';
 import { sanitizeLocalGgufSettings } from './localGgufConfig';
+import { createDefaultLocalImageSettings, sanitizeLocalImageSettings } from './localImage';
 import {
   createDefaultProviderEndpoints,
   getLocalProviderMeta,
@@ -488,6 +489,7 @@ export function createDefaultSettings(): AppSettings {
       modelsDir: '',
       llamaServerPath: '',
     },
+    localImage: createDefaultLocalImageSettings(),
     swarm: {
       enabled: false,
       workerModelId: '',
@@ -658,6 +660,7 @@ function sanitizeLoadedSettings(
         : {}),
     },
     localGguf: sanitizeLocalGgufSettings(rawSettings?.localGguf),
+    localImage: sanitizeLocalImageSettings(rawSettings?.localImage),
     contextLimitMode: rawSettings?.contextLimitMode === 'auto' ? 'auto' : 'manual',
     swarm: sanitizeSwarmSettings(rawSettings?.swarm),
     voiceDictation: sanitizeVoiceDictationSettings(rawSettings?.voiceDictation),
@@ -1260,6 +1263,22 @@ export function mergeWorkspacesForSync(
       modelLoadOverrides: {
         ...(older.settings.localGguf?.modelLoadOverrides ?? {}),
         ...(newer.settings.localGguf?.modelLoadOverrides ?? {}),
+      },
+    }),
+    localImage: sanitizeLocalImageSettings({
+      ...(older.settings.localImage ?? { enabled: false }),
+      ...(newer.settings.localImage ?? { enabled: false }),
+      sdServerPath:
+        newer.settings.localImage?.sdServerPath?.trim() ||
+        older.settings.localImage?.sdServerPath?.trim() ||
+        '',
+      modelsDir:
+        newer.settings.localImage?.modelsDir?.trim() ||
+        older.settings.localImage?.modelsDir?.trim() ||
+        '',
+      modelOverrides: {
+        ...(older.settings.localImage?.modelOverrides ?? {}),
+        ...(newer.settings.localImage?.modelOverrides ?? {}),
       },
     }),
     voiceDictation: sanitizeVoiceDictationSettings({

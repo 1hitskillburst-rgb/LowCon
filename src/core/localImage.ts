@@ -1,0 +1,496 @@
+import type {
+  GeneratedImageArtifact,
+  LocalImageModelOverride,
+  LocalImageModelProfile,
+  LocalImageSettings,
+  ToolDefinition,
+} from './types';
+
+export const GENERATE_IMAGE_TOOL_NAME = 'generate_image';
+
+export const IMAGE_SIZE_PRESETS: Array<{ label: string; width: number; height: number }> = [
+  { label: '1024 × 1024 (Square)', width: 1024, height: 1024 },
+  { label: '1024 × 768 (Landscape 4:3)', width: 1024, height: 768 },
+  { label: '768 × 1024 (Portrait 3:4)', width: 768, height: 1024 },
+  { label: '1280 × 720 (Wide 16:9)', width: 1280, height: 720 },
+  { label: '720 × 1280 (Vertical 9:16)', width: 720, height: 1280 },
+  { label: '768 × 768 (Fast)', width: 768, height: 768 },
+  { label: '512 × 512 (Draft)', width: 512, height: 512 },
+];
+
+export interface CuratedHfImageRepo {
+  id: string;
+  label: string;
+  description: string;
+  recommendedRole: 'diffusion' | 'text_encoder' | 'vae' | 'checkpoint';
+}
+
+export const CURATED_HF_IMAGE_REPOS: CuratedHfImageRepo[] = [
+  {
+    id: 'unsloth/Qwen-Image-2.1-GGUF',
+    label: 'Qwen-Image-2.1 (Unsloth GGUF)',
+    description: 'Quantized DiT weights (Q4_K_M / Q5_K_M / Q6_K) plus VAE — great fit for 12 GB VRAM.',
+    recommendedRole: 'diffusion',
+  },
+  {
+    id: 'chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized',
+    label: 'Qwen-Image-2.1 Uncensored Omni',
+    description: 'Community quantized Qwen-Image-2.1 Omni GGUF release.',
+    recommendedRole: 'diffusion',
+  },
+  {
+    id: 'Qwen/Qwen3-VL-8B-Instruct-GGUF',
+    label: 'Qwen3-VL-8B-Instruct (Text Encoder)',
+    description: 'Required paired text encoder for Qwen-Image-2.1 (grab Q4_K_M; reusable for chat).',
+    recommendedRole: 'text_encoder',
+  },
+];
+
+export const GENERATE_IMAGE_TOOL_DEFINITION: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: GENERATE_IMAGE_TOOL_NAME,
+    description:
+      'Generate a local image using the configured on-device image model (stable-diffusion.cpp). Saves the PNG to Library > Images automatically and displays it inline in chat. Write a rich, detailed visual prompt.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description: 'Detailed visual description of the image to generate.',
+        },
+        negative_prompt: {
+          type: 'string',
+          description: 'Optional things to exclude (e.g., blurry, watermark, distorted).',
+        },
+        width: {
+          type: 'integer',
+          description: 'Image width in pixels (multiple of 64, 256–2048). Defaults to user setting.',
+        },
+        height: {
+          type: 'integer',
+          description: 'Image height in pixels (multiple of 64, 256–2048). Defaults to user setting.',
+        },
+        steps: {
+          type: 'integer',
+          description: 'Denoising steps (1–100). Optional; defaults to active model recommendation.',
+        },
+        cfg_scale: {
+          type: 'number',
+          description: 'Guidance scale (0–30). Optional; defaults to active model recommendation.',
+        },
+        seed: {
+          type: 'integer',
+          description: 'Optional seed (-1 for random).',
+        },
+      },
+      required: ['prompt'],
+    },
+  },
+};
+
+export interface ParsedGenerateImageArgs {
+  prompt: string;
+  negativePrompt: string;
+  width?: number;
+  height?: number;
+  steps?: number;
+  cfgScale?: number;
+  seed?: number;
+}
+
+export function parseGenerateImageArgs(
+  rawArgs: string,
+): { ok: true; value: ParsedGenerateImageArgs } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawArgs || '{}');
+  } catch {
+    return { ok: false, error: 'Invalid JSON arguments for generate_image.' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'generate_image arguments must be a JSON object.' };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const prompt = typeof obj.prompt === 'string' ? obj.prompt.trim() : '';
+  if (!prompt) {
+    return { ok: false, error: 'generate_image requires a non-empty prompt.' };
+  }
+  const snap64 = (v: unknown) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    return Math.min(2048, Math.max(256, Math.round(n / 64) * 64));
+  };
+  const width = obj.width !== undefined ? snap64(obj.width) : undefined;
+  const height = obj.height !== undefined ? snap64(obj.height) : undefined;
+  const steps =
+    obj.steps !== undefined && Number.isFinite(Number(obj.steps))
+      ? Math.min(100, Math.max(1, Math.round(Number(obj.steps))))
+      : undefined;
+  const cfgScale =
+    obj.cfg_scale !== undefined && Number.isFinite(Number(obj.cfg_scale))
+      ? Math.min(30, Math.max(0, Number(obj.cfg_scale)))
+      : undefined;
+  const seed =
+    obj.seed !== undefined && Number.isFinite(Number(obj.seed))
+      ? Math.round(Number(obj.seed))
+      : undefined;
+
+  return {
+    ok: true,
+    value: {
+      prompt,
+      negativePrompt: typeof obj.negative_prompt === 'string' ? obj.negative_prompt.trim() : '',
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+      ...(steps !== undefined ? { steps } : {}),
+      ...(cfgScale !== undefined ? { cfgScale } : {}),
+      ...(seed !== undefined ? { seed } : {}),
+    },
+  };
+}
+
+export function createDefaultLocalImageSettings(): LocalImageSettings {
+  return {
+    enabled: false,
+    sdServerPath: '',
+    modelsDir: '',
+    selectedModelId: '',
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+    defaultSteps: 20,
+    defaultCfgScale: 4.0,
+    diffusionFlashAttn: true,
+    offloadTextEncoderToCpu: false,
+    vaeTiling: true,
+  };
+}
+
+function clampDim(raw: unknown, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(2048, Math.max(256, Math.round(n / 64) * 64));
+}
+
+function sanitizeModelOverride(raw: unknown): LocalImageModelOverride | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const out: LocalImageModelOverride = {};
+  if (typeof obj.textEncoderPath === 'string' && obj.textEncoderPath.trim()) {
+    out.textEncoderPath = obj.textEncoderPath.trim().slice(0, 1024);
+  }
+  if (typeof obj.vaePath === 'string' && obj.vaePath.trim()) {
+    out.vaePath = obj.vaePath.trim().slice(0, 1024);
+  }
+  if (typeof obj.steps === 'number' && Number.isFinite(obj.steps) && obj.steps >= 1) {
+    out.steps = Math.min(100, Math.max(1, Math.round(obj.steps)));
+  }
+  if (typeof obj.cfgScale === 'number' && Number.isFinite(obj.cfgScale) && obj.cfgScale >= 0) {
+    out.cfgScale = Math.min(30, Math.max(0, Number(obj.cfgScale)));
+  }
+  if (typeof obj.sigmas === 'string' && obj.sigmas.trim()) {
+    out.sigmas = obj.sigmas.trim().slice(0, 64);
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function sanitizeLocalImageSettings(raw?: Partial<LocalImageSettings>): LocalImageSettings {
+  const defaults = createDefaultLocalImageSettings();
+  if (!raw || typeof raw !== 'object') return defaults;
+  const overrides: Record<string, LocalImageModelOverride> = {};
+  if (raw.modelOverrides && typeof raw.modelOverrides === 'object') {
+    for (const [k, v] of Object.entries(raw.modelOverrides)) {
+      if (typeof k !== 'string' || !k.trim()) continue;
+      const cleaned = sanitizeModelOverride(v);
+      if (cleaned) overrides[k.trim().slice(0, 160)] = cleaned;
+    }
+  }
+  return {
+    enabled: raw.enabled === true,
+    sdServerPath: typeof raw.sdServerPath === 'string' ? raw.sdServerPath.trim().slice(0, 1024) : '',
+    modelsDir: typeof raw.modelsDir === 'string' ? raw.modelsDir.trim().slice(0, 1024) : '',
+    selectedModelId:
+      typeof raw.selectedModelId === 'string' ? raw.selectedModelId.trim().slice(0, 128) : '',
+    defaultWidth: clampDim(raw.defaultWidth, 1024),
+    defaultHeight: clampDim(raw.defaultHeight, 1024),
+    defaultSteps:
+      typeof raw.defaultSteps === 'number' && Number.isFinite(raw.defaultSteps)
+        ? Math.min(100, Math.max(1, Math.round(raw.defaultSteps)))
+        : 20,
+    defaultCfgScale:
+      typeof raw.defaultCfgScale === 'number' && Number.isFinite(raw.defaultCfgScale)
+        ? Math.min(30, Math.max(0, Number(raw.defaultCfgScale)))
+        : 4.0,
+    diffusionFlashAttn: raw.diffusionFlashAttn !== false,
+    offloadTextEncoderToCpu: raw.offloadTextEncoderToCpu === true,
+    vaeTiling: raw.vaeTiling !== false,
+    ...(typeof raw.threads === 'number' && Number.isInteger(raw.threads) && raw.threads > 0
+      ? { threads: Math.min(128, Math.max(1, raw.threads)) }
+      : {}),
+    ...(Object.keys(overrides).length > 0 ? { modelOverrides: overrides } : {}),
+  };
+}
+
+export function resolveEffectiveImageModelConfig(
+  model: LocalImageModelProfile,
+  settings?: LocalImageSettings,
+) {
+  const ov = settings?.modelOverrides?.[model.id];
+  return {
+    modelId: model.id,
+    modelName: model.name,
+    modelPath: model.filePath,
+    kind: model.kind,
+    textEncoderPath: ov?.textEncoderPath || model.textEncoderPath || '',
+    vaePath: ov?.vaePath || model.vaePath || '',
+    steps: ov?.steps ?? (model.isTurbo ? model.defaultSteps : settings?.defaultSteps ?? model.defaultSteps),
+    cfgScale:
+      ov?.cfgScale ?? (model.isTurbo ? model.defaultCfgScale : settings?.defaultCfgScale ?? model.defaultCfgScale),
+    sigmas: ov?.sigmas ?? model.defaultSigmas ?? '',
+    diffusionFlashAttn: settings?.diffusionFlashAttn !== false,
+    offloadTextEncoderToCpu: settings?.offloadTextEncoderToCpu === true,
+    vaeTiling: settings?.vaeTiling !== false,
+    threads: settings?.threads,
+    sdServerPath: settings?.sdServerPath,
+  };
+}
+
+// --- API response types & helpers ---
+
+export interface LocalImageInstallState {
+  status: 'idle' | 'installing' | 'done' | 'error';
+  phase: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  currentFile: string;
+  error: string;
+  installedPath: string;
+  backendVariant: string;
+}
+
+export interface LocalImageRuntimeStatus {
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  pid: number | null;
+  port: number | null;
+  endpoint: string;
+  modelId: string;
+  modelName: string;
+  modelPath: string;
+  kind: 'diffusion' | 'checkpoint';
+  textEncoderPath?: string;
+  vaePath?: string;
+  backendVariant: string;
+  lastError?: string;
+  logs: string[];
+  runtimeFound: boolean;
+  binaryPath?: string;
+  runtimeSource?: string;
+  defaultInstallDir: string;
+  defaultModelsDir: string;
+  installState: LocalImageInstallState;
+  curatedRepos: CuratedHfImageRepo[];
+}
+
+export interface LocalImageAuxFile {
+  path: string;
+  relativePath: string;
+  filename: string;
+  sizeBytes: number;
+  source?: 'image_dir' | 'llm_dir';
+}
+
+export interface LocalImageScanResult {
+  ok: boolean;
+  modelsDir: string;
+  modelsDirExists: boolean;
+  models: LocalImageModelProfile[];
+  textEncoders: LocalImageAuxFile[];
+  vaes: LocalImageAuxFile[];
+  defaultModelsDir: string;
+  error?: string;
+}
+
+export interface HfRepoFile {
+  path: string;
+  filename: string;
+  sizeBytes: number;
+  role: 'diffusion' | 'text_encoder' | 'vae' | 'checkpoint';
+}
+
+export interface HfDownloadStatus {
+  status: 'idle' | 'downloading' | 'done' | 'error' | 'cancelled';
+  repoId: string;
+  currentFile: string;
+  completedFiles: string[];
+  totalFiles: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  error: string;
+  targetDir: string;
+}
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, init);
+  const data = (await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))) as T;
+  return data;
+}
+
+export async function fetchLocalImageRuntime(
+  customPath?: string,
+): Promise<LocalImageRuntimeStatus & { ok: boolean }> {
+  const q = customPath?.trim() ? `?customPath=${encodeURIComponent(customPath.trim())}` : '';
+  return fetchJson(`/api/local-image/runtime${q}`);
+}
+
+export async function installLocalImageRuntimeApi(): Promise<{
+  ok: boolean;
+  started?: boolean;
+  alreadyRunning?: boolean;
+  installState?: LocalImageInstallState;
+  error?: string;
+}> {
+  return fetchJson('/api/local-image/runtime/install', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+}
+
+export async function scanLocalImageModelsApi(params: {
+  imageModelsDir?: string;
+  llmModelsDir?: string;
+}): Promise<LocalImageScanResult> {
+  return fetchJson('/api/local-image/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function loadLocalImageModelApi(params: {
+  sdServerPath?: string;
+  modelId?: string;
+  modelName?: string;
+  modelPath: string;
+  kind: 'diffusion' | 'checkpoint';
+  textEncoderPath?: string;
+  vaePath?: string;
+  diffusionFlashAttn?: boolean;
+  offloadTextEncoderToCpu?: boolean;
+  vaeTiling?: boolean;
+  threads?: number;
+  forceReload?: boolean;
+}): Promise<{ ok: boolean; reloaded?: boolean; endpoint?: string; error?: string }> {
+  return fetchJson('/api/local-image/load', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function unloadLocalImageModelApi(): Promise<{ ok: boolean; status?: string }> {
+  return fetchJson('/api/local-image/unload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+}
+
+export async function generateLocalImageApi(params: {
+  accountId: string;
+  prompt: string;
+  negativePrompt?: string;
+  width?: number;
+  height?: number;
+  steps?: number;
+  cfgScale?: number;
+  seed?: number;
+  sigmas?: string;
+  sessionId?: string;
+  messageId?: string;
+  sdServerPath?: string;
+  modelId?: string;
+  modelName?: string;
+  modelPath: string;
+  kind: 'diffusion' | 'checkpoint';
+  textEncoderPath?: string;
+  vaePath?: string;
+  diffusionFlashAttn?: boolean;
+  offloadTextEncoderToCpu?: boolean;
+  vaeTiling?: boolean;
+  threads?: number;
+  signal?: AbortSignal;
+}): Promise<{ ok: boolean; reloaded?: boolean; image?: GeneratedImageArtifact; error?: string }> {
+  const { signal, ...body } = params;
+  return fetchJson('/api/local-image/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export async function fetchGeneratedImageLibraryApi(
+  accountId: string,
+): Promise<{ ok: boolean; images: GeneratedImageArtifact[] }> {
+  return fetchJson(`/api/local-image/library?account=${encodeURIComponent(accountId)}`);
+}
+
+export async function deleteGeneratedImageApi(
+  accountId: string,
+  imageId: string,
+): Promise<{ ok: boolean; deletedId?: string; error?: string }> {
+  return fetchJson(
+    `/api/local-image/file/${encodeURIComponent(imageId)}?account=${encodeURIComponent(accountId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export async function saveGeneratedImageToProjectApi(params: {
+  accountId: string;
+  imageId: string;
+  projectRootDir: string;
+  relativePath?: string;
+}): Promise<{ ok: boolean; path?: string; relativePath?: string; sizeBytes?: number; error?: string }> {
+  return fetchJson('/api/local-image/save-to-project', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function inspectHfImageRepoApi(
+  repoId: string,
+): Promise<{ ok: boolean; repoId?: string; files?: HfRepoFile[]; error?: string }> {
+  return fetchJson('/api/local-image/hf/inspect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ repoId }),
+  });
+}
+
+export async function startHfImageDownloadApi(params: {
+  repoId: string;
+  files: Array<{ path: string; sizeBytes?: number }>;
+  targetDir?: string;
+}): Promise<{ ok: boolean; error?: string } & Partial<HfDownloadStatus>> {
+  return fetchJson('/api/local-image/hf/download', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function fetchHfImageDownloadStatusApi(): Promise<HfDownloadStatus & { ok: boolean }> {
+  return fetchJson('/api/local-image/hf/status');
+}
+
+export async function cancelHfImageDownloadApi(): Promise<{ ok: boolean }> {
+  return fetchJson('/api/local-image/hf/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+}

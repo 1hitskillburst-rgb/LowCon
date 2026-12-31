@@ -89,6 +89,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   const navItems: Array<{ id: NavigationTab; label: string; count?: number }> = [
     { id: 'chat', label: 'Chat', count: chatSessions.length },
     { id: 'agent', label: 'Agent', count: agentSessions.length },
+    { id: 'library', label: 'Library' },
     { id: 'models', label: 'Servers' },
     { id: 'memory', label: 'Vault' },
   ];

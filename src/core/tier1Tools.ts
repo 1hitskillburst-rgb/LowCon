@@ -1,4 +1,5 @@
 import { compactTier1ToolDefinition } from './agentContext';
+import { GENERATE_IMAGE_TOOL_DEFINITION, GENERATE_IMAGE_TOOL_NAME } from './localImage';
 import { findDuplicateMemoryNote, retrieveMemoryNotes } from './memory';
 import {
   buildVaultGraph,
@@ -627,6 +628,7 @@ const TIER1_POLICY_BULLETS: Record<string, string> = {
   [COMPARE_FILES_TOOL_NAME]: `- \`${COMPARE_FILES_TOOL_NAME}\`: Compute a deterministic unified diff and exact line change counts between two files or text snippets.`,
   [WEB_SEARCH_TOOL_NAME]: `- \`${WEB_SEARCH_TOOL_NAME}\`: Search the live web for current facts, documentation, or references. Avoid guessing a year in queries unless the user specified one. Cite source URLs clearly in your answer; note if a fallback provider (e.g. Wikipedia) was used.`,
   [FETCH_WEBPAGE_TOOL_NAME]: `- \`${FETCH_WEBPAGE_TOOL_NAME}\`: Read clean extracted text from one public URL returned by \`${WEB_SEARCH_TOOL_NAME}\` when snippets aren't enough.`,
+  [GENERATE_IMAGE_TOOL_NAME]: `- \`${GENERATE_IMAGE_TOOL_NAME}\`: Generate a local PNG image with the user's configured image model and save it to Library › Images.`,
 };
 
 /**
@@ -679,6 +681,7 @@ export function selectToolsForPromptBudget(
     canCompareFiles?: boolean;
     webSearchEnabled?: boolean;
     allowWebPageFetch?: boolean;
+    generateImageEnabled?: boolean;
   } = {
     hasAttachments: false,
     hasGeneratedFiles: false,
@@ -723,6 +726,12 @@ export function selectToolsForPromptBudget(
       if (options.allowWebPageFetch !== false && !existing.has(FETCH_WEBPAGE_TOOL_NAME)) {
         out.push(FETCH_WEBPAGE_TOOL_DEFINITION);
         existing.add(FETCH_WEBPAGE_TOOL_NAME);
+      }
+    }
+    if (options.generateImageEnabled === true && modelContextLimit >= 2048) {
+      if (!existing.has(GENERATE_IMAGE_TOOL_NAME)) {
+        out.push(GENERATE_IMAGE_TOOL_DEFINITION);
+        existing.add(GENERATE_IMAGE_TOOL_NAME);
       }
     }
     return out;
@@ -876,6 +885,8 @@ export function getToolPendingActivityLabel(toolName: string): string {
       return 'Searching the web...';
     case FETCH_WEBPAGE_TOOL_NAME:
       return 'Reading webpage...';
+    case GENERATE_IMAGE_TOOL_NAME:
+      return 'Generating local image...';
     case 'list_files':
       return 'Listing project files...';
     case 'find_files':

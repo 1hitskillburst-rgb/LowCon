@@ -579,6 +579,7 @@ const COMPACT_TIER1_DESCRIPTIONS: Record<string, string> = {
   compare_files: 'Unified diff between two files.',
   web_search: 'Search the live web for titles, URLs, and snippets.',
   fetch_webpage: 'Extract clean readable text from a public URL.',
+  generate_image: 'Generate a local PNG image via stable-diffusion.cpp.',
 };
 
 /**
