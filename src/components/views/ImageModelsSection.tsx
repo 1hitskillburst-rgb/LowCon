@@ -288,35 +288,45 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
   const activeSizeKey = `${settings.defaultWidth ?? 1024}x${settings.defaultHeight ?? 1024}`;
 
   return (
-    <section data-testid="image-models-panel" className="space-y-4 pt-5">
-      {/* Enable toggle + Runtime Status Card */}
-      <div className="rounded-[10px] border border-[var(--lc-line)] bg-[var(--lc-panel)]/40 p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-[14px] font-semibold tracking-tight text-[var(--lc-ink)]">
-              Native Image Generation (stable-diffusion.cpp)
+    <section
+      data-testid="image-models-panel"
+      className="divide-y divide-[var(--lc-line-soft)]"
+    >
+      {/* 1. Integration Toggle & Runtime */}
+      <div className="py-5">
+        <div className="flex flex-col gap-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[13.5px] font-medium text-[var(--lc-ink)]">
+              Enable generate_image tool
             </h2>
             <p className="mt-0.5 text-[12px] text-[var(--lc-mute)]">
-              Runs locally on loopback via <code className="font-mono text-[11px]">sd-server</code> — zero Python or external apps required.
+              Let chats and agents generate PNGs locally via <code className="font-mono text-[11px]">sd-server</code> — zero Python or external apps.
             </p>
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] font-medium text-[var(--lc-ink)]">
-            <input
-              type="checkbox"
-              data-testid="image-gen-enable-toggle"
-              checked={settings.enabled}
-              onChange={(e) => onUpdateSettings({ enabled: e.target.checked })}
-              className="h-4 w-4 accent-[var(--lc-accent)]"
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.enabled}
+            aria-label="Enable generate_image tool"
+            data-testid="image-gen-enable-toggle"
+            onClick={() => onUpdateSettings({ enabled: !settings.enabled })}
+            className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full transition-colors ${
+              settings.enabled ? 'bg-[var(--lc-accent)]' : 'bg-[var(--lc-line)]'
+            }`}
+          >
+            <span
+              className={`inline-block h-[16px] w-[16px] transform rounded-full bg-white shadow-xs transition-transform ${
+                settings.enabled ? 'translate-x-[21px]' : 'translate-x-[3px]'
+              }`}
             />
-            <span>Enable generate_image tool</span>
-          </label>
+          </button>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--lc-line-soft)] pt-3 text-[12px]">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--lc-line-soft)]/70 py-3">
+          <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
             <span
               aria-hidden="true"
-              className={`h-2 w-2 shrink-0 rounded-full ${
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                 runtime?.status === 'ready'
                   ? 'bg-[var(--lc-success)]'
                   : runtime?.runtimeFound
@@ -328,15 +338,19 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               {runtime?.status === 'ready'
                 ? `Loaded: ${runtime.modelName} (${runtime.backendVariant.toUpperCase()})`
                 : runtime?.runtimeFound
-                  ? `Runtime ready (${runtime.backendVariant.toUpperCase()}): ${runtime.binaryPath}`
+                  ? `Runtime ready (${runtime.backendVariant.toUpperCase()}) · ${runtime.binaryPath}`
                   : 'sd-server runtime not installed yet'}
             </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
             {runtime?.status === 'ready' && (
-              <button type="button" onClick={() => void handleUnload()} className={SECONDARY_BTN_CLASS}>
-                <Power className="h-3.5 w-3.5 text-[var(--lc-danger)]" />
+              <button
+                type="button"
+                onClick={() => void handleUnload()}
+                className="inline-flex h-[32px] items-center gap-1.5 text-[12px] font-medium text-[var(--lc-mute)] transition-colors hover:text-[var(--lc-danger)]"
+              >
+                <Power className="h-3.5 w-3.5" />
                 <span>Unload</span>
               </button>
             )}
@@ -360,12 +374,12 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
         </div>
 
         {runtime?.installState && runtime.installState.status !== 'idle' && (
-          <div className="mt-2.5 space-y-1">
-            <div className="flex items-center justify-between text-[11.5px] text-[var(--lc-mute)] tabular-nums">
+          <div className="pb-2">
+            <div className="mb-1 flex items-center justify-between text-[11.5px] text-[var(--lc-mute)] tabular-nums">
               <span>{runtime.installState.phase || runtime.installState.error}</span>
               <span>{runtime.installState.percent}%</span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--lc-surface)]">
+            <div className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--lc-line-soft)]">
               <div
                 style={{ width: `${runtime.installState.percent}%` }}
                 className={`h-full rounded-full transition-[width] duration-300 ${
@@ -378,14 +392,14 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               />
             </div>
             {runtime.installState.error && (
-              <p className="text-[11.5px] text-[var(--lc-danger)]">{runtime.installState.error}</p>
+              <p className="mt-1 text-[11.5px] text-[var(--lc-danger)]">{runtime.installState.error}</p>
             )}
           </div>
         )}
 
-        <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 border-t border-[var(--lc-line-soft)]/70 pt-3.5 sm:grid-cols-2">
           <div className="space-y-1">
-            <label className="block text-[11px] font-medium text-[var(--lc-mute)]">
+            <label className="block text-[11.5px] font-medium text-[var(--lc-mute)]">
               Image models folder
             </label>
             <div className="flex items-center gap-1.5">
@@ -395,7 +409,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
                 value={settings.modelsDir ?? ''}
                 onChange={(e) => onUpdateSettings({ modelsDir: e.target.value })}
                 placeholder={runtime?.defaultModelsDir || 'Default (%APPDATA%/lowcon/image-models)'}
-                className={`${INPUT_CLASS} min-w-0 flex-1`}
+                className={`${INPUT_CLASS} min-w-0 flex-1 font-mono text-[12px]`}
               />
               {hasDesktopPicker && (
                 <button
@@ -429,7 +443,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
           </div>
 
           <div className="space-y-1">
-            <label className="block text-[11px] font-medium text-[var(--lc-mute)]">
+            <label className="block text-[11.5px] font-medium text-[var(--lc-mute)]">
               Custom sd-server path (optional)
             </label>
             <input
@@ -437,14 +451,42 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               value={settings.sdServerPath ?? ''}
               onChange={(e) => onUpdateSettings({ sdServerPath: e.target.value })}
               placeholder="Auto-detected"
-              className={`${INPUT_CLASS} w-full`}
+              className={`${INPUT_CLASS} w-full font-mono text-[12px]`}
             />
           </div>
         </div>
 
-        {/* Defaults Row */}
-        <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-[var(--lc-line-soft)] pt-3 text-[12px]">
-          <label className="inline-flex items-center gap-1.5 text-[var(--lc-mute)]">
+        {notice && (
+          <div
+            role={notice.kind === 'err' ? 'alert' : 'status'}
+            className={`mt-2.5 flex items-center justify-between gap-2 text-[12px] ${
+              notice.kind === 'ok' ? 'text-[var(--lc-success)]' : 'text-[var(--lc-danger)]'
+            }`}
+          >
+            <span>{notice.text}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="Dismiss"
+              className="opacity-70 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 2. Generation Defaults */}
+      <div className="py-5">
+        <div className="mb-3">
+          <h2 className="text-[13.5px] font-medium text-[var(--lc-ink)]">Defaults</h2>
+          <p className="mt-0.5 text-[12px] text-[var(--lc-mute)]">
+            Applied when the prompt does not request a specific size, step count, or guidance scale.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[12.5px]">
+          <label className="inline-flex items-center gap-2 text-[var(--lc-mute)]">
             <span>Size</span>
             <select
               value={activeSizeKey}
@@ -452,7 +494,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
                 const [w, h] = e.target.value.split('x').map(Number);
                 if (w && h) onUpdateSettings({ defaultWidth: w, defaultHeight: h });
               }}
-              className={`${INPUT_CLASS} h-7 px-2 text-[11.5px]`}
+              className={`${INPUT_CLASS} px-2 text-[12px]`}
             >
               {IMAGE_SIZE_PRESETS.map((p) => (
                 <option key={`${p.width}x${p.height}`} value={`${p.width}x${p.height}`}>
@@ -461,7 +503,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               ))}
             </select>
           </label>
-          <label className="inline-flex items-center gap-1.5 text-[var(--lc-mute)]">
+          <label className="inline-flex items-center gap-2 text-[var(--lc-mute)]">
             <span>Steps</span>
             <input
               type="number"
@@ -471,10 +513,10 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               onChange={(e) =>
                 onUpdateSettings({ defaultSteps: Math.max(1, Math.min(100, Number(e.target.value) || 20)) })
               }
-              className={`${INPUT_CLASS} h-7 w-[60px] tabular-nums`}
+              className={`${INPUT_CLASS} w-[66px] tabular-nums`}
             />
           </label>
-          <label className="inline-flex items-center gap-1.5 text-[var(--lc-mute)]">
+          <label className="inline-flex items-center gap-2 text-[var(--lc-mute)]">
             <span>CFG</span>
             <input
               type="number"
@@ -487,83 +529,84 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
                   defaultCfgScale: Math.max(0, Math.min(30, Number(e.target.value) || 0)),
                 })
               }
-              className={`${INPUT_CLASS} h-7 w-[60px] tabular-nums`}
+              className={`${INPUT_CLASS} w-[66px] tabular-nums`}
             />
           </label>
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--lc-ink2)]">
-            <input
-              type="checkbox"
-              checked={settings.diffusionFlashAttn !== false}
-              onChange={(e) => onUpdateSettings({ diffusionFlashAttn: e.target.checked })}
-              className="accent-[var(--lc-accent)]"
-            />
-            <span>Flash Attn</span>
-          </label>
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--lc-ink2)]">
-            <input
-              type="checkbox"
-              checked={settings.vaeTiling !== false}
-              onChange={(e) => onUpdateSettings({ vaeTiling: e.target.checked })}
-              className="accent-[var(--lc-accent)]"
-            />
-            <span>VAE tiling</span>
-          </label>
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--lc-ink2)]">
-            <input
-              type="checkbox"
-              checked={settings.offloadTextEncoderToCpu === true}
-              onChange={(e) => onUpdateSettings({ offloadTextEncoderToCpu: e.target.checked })}
-              className="accent-[var(--lc-accent)]"
-            />
-            <span>CPU offload</span>
-          </label>
+
+          <div className="flex flex-wrap items-center gap-4 text-[12px] text-[var(--lc-ink2)]">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={settings.diffusionFlashAttn !== false}
+                onChange={(e) => onUpdateSettings({ diffusionFlashAttn: e.target.checked })}
+                className="accent-[var(--lc-accent)]"
+              />
+              <span>Flash Attn</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={settings.vaeTiling !== false}
+                onChange={(e) => onUpdateSettings({ vaeTiling: e.target.checked })}
+                className="accent-[var(--lc-accent)]"
+              />
+              <span>VAE tiling</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={settings.offloadTextEncoderToCpu === true}
+                onChange={(e) => onUpdateSettings({ offloadTextEncoderToCpu: e.target.checked })}
+                className="accent-[var(--lc-accent)]"
+              />
+              <span>CPU offload</span>
+            </label>
+          </div>
         </div>
       </div>
 
-      {/* Inline Feedback */}
-      {notice && (
-        <div
-          role={notice.kind === 'err' ? 'alert' : 'status'}
-          className={`flex items-center justify-between gap-2 rounded-[8px] border px-3 py-2 text-[12px] ${
-            notice.kind === 'ok'
-              ? 'border-[var(--lc-success)]/30 bg-[var(--lc-success)]/8 text-[var(--lc-success)]'
-              : 'border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 text-[var(--lc-danger)]'
-          }`}
-        >
-          <span>{notice.text}</span>
-          <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss">
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Hugging Face Downloader */}
-      <div className="rounded-[10px] border border-[var(--lc-line)] bg-[var(--lc-surface)]/40">
+      {/* 3. Hugging Face Downloader (flat collapsible section) */}
+      <div className="py-5">
         <button
           type="button"
           data-testid="hf-downloader-toggle"
+          aria-expanded={hfOpen}
           onClick={() => setHfOpen((o) => !o)}
-          className="flex w-full items-center justify-between px-4 py-3 text-left text-[13px] font-semibold text-[var(--lc-ink)] hover:bg-[var(--lc-hover)]/40"
+          className="flex w-full items-center justify-between text-left"
         >
-          <span className="inline-flex items-center gap-2">
-            <Download className="h-4 w-4 text-[var(--lc-accent)]" />
-            <span>Download models from Hugging Face</span>
-          </span>
-          {hfOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+          <div>
+            <span className="inline-flex items-center gap-2 text-[13.5px] font-medium text-[var(--lc-ink)]">
+              <Download className="h-3.5 w-3.5 text-[var(--lc-mute)]" />
+              <span>Download from Hugging Face</span>
+            </span>
+            <p className="mt-0.5 text-[12px] text-[var(--lc-mute)]">
+              Fetch GGUF diffusion weights, text encoders, and VAEs directly into your image models folder.
+            </p>
+          </div>
+          {hfOpen ? (
+            <ChevronDown className="h-4 w-4 shrink-0 text-[var(--lc-mute)]" />
+          ) : (
+            <ChevronRight className="h-4 w-4 shrink-0 text-[var(--lc-mute)]" />
+          )}
         </button>
 
         {hfOpen && (
-          <div className="space-y-3 border-t border-[var(--lc-line-soft)] p-4">
-            <div className="flex flex-wrap gap-1.5">
+          <div className="mt-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px]">
+              <span className="text-[var(--lc-mute)]">Presets:</span>
               {CURATED_HF_IMAGE_REPOS.map((preset) => (
                 <button
                   key={preset.id}
                   type="button"
                   onClick={() => void handleInspectHfRepo(preset.id)}
                   title={preset.description}
-                  className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--lc-surf-ink)] hover:border-[var(--lc-accent)]/55 hover:text-[var(--lc-accent)]"
+                  className={`inline-flex items-center gap-1 transition-colors hover:text-[var(--lc-accent)] ${
+                    hfInspectedRepo === preset.id
+                      ? 'font-medium text-[var(--lc-accent)]'
+                      : 'text-[var(--lc-ink2)]'
+                  }`}
                 >
-                  <Sparkles className="h-3 w-3" />
+                  <Sparkles className="h-3 w-3 opacity-75" />
                   <span>{preset.label}</span>
                 </button>
               ))}
@@ -590,14 +633,14 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
             </div>
 
             {hfFiles.length > 0 && (
-              <div className="space-y-2.5 rounded-[8px] border border-[var(--lc-line-soft)] bg-[var(--lc-bg)] p-3">
-                <div className="flex items-center justify-between text-[11.5px] text-[var(--lc-mute)]">
+              <div className="pt-1">
+                <div className="mb-1.5 flex items-center justify-between text-[11.5px] text-[var(--lc-mute)]">
                   <span>
                     {hfInspectedRepo} · {hfFiles.length} files
                   </span>
                   <span>{hfSelectedPaths.size} selected</span>
                 </div>
-                <div className="max-h-[240px] space-y-2 overflow-y-auto pr-1">
+                <div className="max-h-[240px] divide-y divide-[var(--lc-line-soft)]/60 overflow-y-auto border-y border-[var(--lc-line-soft)]">
                   {(['diffusion', 'text_encoder', 'vae', 'checkpoint'] as const).map((role) => {
                     const group = groupedHfFiles[role] ?? [];
                     if (!group.length) return null;
@@ -610,48 +653,46 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
                             ? 'VAEs (--vae)'
                             : 'Checkpoints (-m)';
                     return (
-                      <div key={role}>
+                      <div key={role} className="py-2">
                         <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--lc-mute)]">
                           {label}
                         </div>
-                        <div className="space-y-1">
-                          {group.map((f) => {
-                            const checked = hfSelectedPaths.has(f.path);
-                            return (
-                              <label
-                                key={f.path}
-                                className="flex cursor-pointer items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-[12px] hover:bg-[var(--lc-hover)]/50"
-                              >
-                                <span className="inline-flex min-w-0 items-center gap-2">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() =>
-                                      setHfSelectedPaths((prev) => {
-                                        const next = new Set(prev);
-                                        if (next.has(f.path)) next.delete(f.path);
-                                        else next.add(f.path);
-                                        return next;
-                                      })
-                                    }
-                                    className="accent-[var(--lc-accent)]"
-                                  />
-                                  <span className="truncate font-mono text-[11.5px] text-[var(--lc-ink)]">
-                                    {f.path}
-                                  </span>
+                        {group.map((f) => {
+                          const checked = hfSelectedPaths.has(f.path);
+                          return (
+                            <label
+                              key={f.path}
+                              className="flex cursor-pointer items-center justify-between gap-2 py-1 text-[12px] hover:text-[var(--lc-ink)]"
+                            >
+                              <span className="inline-flex min-w-0 items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setHfSelectedPaths((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(f.path)) next.delete(f.path);
+                                      else next.add(f.path);
+                                      return next;
+                                    })
+                                  }
+                                  className="accent-[var(--lc-accent)]"
+                                />
+                                <span className="truncate font-mono text-[11.5px] text-[var(--lc-ink2)]">
+                                  {f.path}
                                 </span>
-                                <span className="shrink-0 text-[11px] text-[var(--lc-mute)] tabular-nums">
-                                  {formatBytes(f.sizeBytes)}
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </div>
+                              </span>
+                              <span className="shrink-0 text-[11px] text-[var(--lc-mute)] tabular-nums">
+                                {formatBytes(f.sizeBytes)}
+                              </span>
+                            </label>
+                          );
+                        })}
                       </div>
                     );
                   })}
                 </div>
-                <div className="flex items-center justify-end gap-2 pt-1">
+                <div className="flex justify-end pt-2.5">
                   <button
                     type="button"
                     disabled={isDownloading || hfSelectedPaths.size === 0}
@@ -666,8 +707,8 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
             )}
 
             {hfDownload && hfDownload.status !== 'idle' && (
-              <div className="space-y-1 rounded-[8px] border border-[var(--lc-line-soft)] bg-[var(--lc-bg)] p-2.5">
-                <div className="flex items-center justify-between text-[11.5px] text-[var(--lc-ink2)] tabular-nums">
+              <div className="pt-1">
+                <div className="mb-1 flex items-center justify-between text-[11.5px] text-[var(--lc-ink2)] tabular-nums">
                   <span className="truncate">
                     {hfDownload.status === 'downloading'
                       ? `Downloading ${hfDownload.currentFile}...`
@@ -688,7 +729,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
                     )}
                   </div>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--lc-surface)]">
+                <div className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--lc-line-soft)]">
                   <div
                     style={{ width: `${hfDownload.percent}%` }}
                     className={`h-full rounded-full transition-[width] duration-300 ${
@@ -706,31 +747,32 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
         )}
       </div>
 
-      {/* Discovered Image Models List */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <h3 className="text-[13px] font-semibold text-[var(--lc-ink)]">
-            Discovered Image Models ({models.length})
-          </h3>
+      {/* 4. Discovered Image Models (flat hairline list) */}
+      <div className="py-5">
+        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-[13.5px] font-medium text-[var(--lc-ink)]">
+            Discovered Image Models{' '}
+            <span className="font-normal text-[var(--lc-mute)] tabular-nums">({models.length})</span>
+          </h2>
           {llmModelsDir && (
-            <span className="text-[11px] text-[var(--lc-mute)]">
-              Auto-checking LLM folder for reusable text encoders
+            <span className="text-[11.5px] text-[var(--lc-mute)]">
+              Also checking LLM folder for reusable text encoders
             </span>
           )}
         </div>
 
         {models.length === 0 ? (
-          <div className="rounded-[10px] border border-dashed border-[var(--lc-line)] px-5 py-10 text-center">
-            <ImageIcon className="mx-auto h-7 w-7 text-[var(--lc-mute)]/65" aria-hidden="true" />
-            <p className="mt-2 text-[13px] font-medium text-[var(--lc-ink)]">
+          <div className="py-8 text-center">
+            <ImageIcon className="mx-auto h-6 w-6 text-[var(--lc-mute)]/55" aria-hidden="true" />
+            <p className="mt-2 text-[13px] font-medium text-[var(--lc-ink2)]">
               No image models found yet
             </p>
-            <p className="mt-1 text-[12px] text-[var(--lc-mute)]">
-              Use the Hugging Face downloader above (e.g. Qwen-Image-2.1 + Qwen3-VL-8B-Instruct + VAE) or drop files into your image models folder and click Scan.
+            <p className="mx-auto mt-1 max-w-[440px] text-[12px] text-[var(--lc-mute)]">
+              Download Qwen-Image-2.1, its paired text encoder, and VAE above, or drop files into your image models folder and click Scan.
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-[var(--lc-line-soft)] rounded-[10px] border border-[var(--lc-line)] bg-[var(--lc-surface)]/30">
+          <div className="divide-y divide-[var(--lc-line-soft)] border-t border-[var(--lc-line-soft)]">
             {models.map((m) => {
               const isSelected = settings.selectedModelId === m.id;
               const isLoaded = runtime?.status === 'ready' && runtime.modelPath === m.filePath;
@@ -738,39 +780,35 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               const cfg = resolveEffectiveImageModelConfig(m, settings);
               const teObj = textEncoders.find((te) => te.path === cfg.textEncoderPath);
               return (
-                <div key={m.id} className="p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div key={m.id} className="py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-[13px] font-semibold text-[var(--lc-ink)]">
-                          {m.name}
-                        </span>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px]">
+                        <span className="truncate font-medium text-[var(--lc-ink)]">{m.name}</span>
                         {m.isTurbo && (
-                          <span className="rounded-[4px] bg-[var(--lc-accent)]/15 px-1.5 py-[1px] text-[10px] font-semibold text-[var(--lc-accent)]">
-                            Turbo · 8 steps
-                          </span>
+                          <span className="text-[11.5px] text-[var(--lc-mute)]">· Turbo (8 steps)</span>
                         )}
                         {isLoaded && (
-                          <span className="rounded-[4px] bg-[var(--lc-success)]/15 px-1.5 py-[1px] text-[10px] font-semibold text-[var(--lc-success)]">
-                            Loaded
+                          <span className="text-[11.5px] font-medium text-[var(--lc-success)]">
+                            · Loaded
                           </span>
                         )}
                         {isSelected && (
-                          <span className="rounded-[4px] border border-[var(--lc-accent)]/35 px-1.5 py-[1px] text-[10px] font-medium text-[var(--lc-accent)]">
-                            Active
+                          <span className="text-[11.5px] font-medium text-[var(--lc-accent)]">
+                            · Active
                           </span>
                         )}
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[var(--lc-mute)] tabular-nums">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--lc-mute)] tabular-nums">
                         <span>{formatBytes(m.sizeBytes)}</span>
-                        <span>· {m.kind === 'checkpoint' ? 'Single checkpoint' : 'Diffusion (DiT)'}</span>
+                        <span>· {m.kind === 'checkpoint' ? 'Single checkpoint' : 'Diffusion'}</span>
                         {m.kind === 'diffusion' && (
                           <span>
                             · Text encoder:{' '}
                             {cfg.textEncoderPath ? (
                               <span className="text-[var(--lc-ink2)]">
                                 {teObj?.filename || cfg.textEncoderPath.split(/[\\/]/).pop()}
-                                {teObj?.source === 'llm_dir' ? ' (reused from LLM folder)' : ''}
+                                {teObj?.source === 'llm_dir' ? ' (reused)' : ''}
                               </span>
                             ) : (
                               <span className="text-[var(--lc-warn)]">missing</span>
@@ -796,8 +834,9 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
                       <button
                         type="button"
                         onClick={() => setExpandedModelId(isExpanded ? null : m.id)}
-                        className={SECONDARY_BTN_CLASS}
+                        className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-[7px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
                         title="Configure model slots & defaults"
+                        aria-label="Configure model slots"
                       >
                         <SlidersHorizontal className="h-3.5 w-3.5" />
                       </button>
@@ -825,7 +864,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
                   </div>
 
                   {isExpanded && (
-                    <div className="mt-3 grid grid-cols-1 gap-2.5 border-t border-[var(--lc-line-soft)] pt-3 text-[12px] sm:grid-cols-2">
+                    <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--lc-line-soft)]/70 pt-3 text-[12px] sm:grid-cols-2">
                       {m.kind === 'diffusion' && (
                         <>
                           <label className="space-y-1">

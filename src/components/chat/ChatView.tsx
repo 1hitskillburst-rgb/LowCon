@@ -2483,12 +2483,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                         {/* Generated Image Cards */}
                         {msg.generatedImages && msg.generatedImages.length > 0 && (
-                          <div className="grid max-w-[520px] grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
+                          <div className="grid max-w-[520px] grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
                             {msg.generatedImages.map((img) => (
                               <div
                                 key={img.id}
                                 data-testid={`generated-image-card-${img.id}`}
-                                className="overflow-hidden rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] shadow-xs"
+                                className="space-y-1.5"
                               >
                                 <button
                                   type="button"
@@ -2503,20 +2503,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                       sizeBytes: img.sizeBytes,
                                     })
                                   }
-                                  className="relative block aspect-square w-full overflow-hidden bg-[var(--lc-bg)]"
+                                  className="block aspect-square w-full overflow-hidden rounded-[10px] border border-[var(--lc-line-soft)] bg-[var(--lc-surface)] transition-colors hover:border-[var(--lc-accent)]/50"
                                 >
                                   <img
                                     src={img.url}
                                     alt={img.prompt}
-                                    className="h-full w-full object-cover transition-transform duration-200 hover:scale-[1.02]"
+                                    className="h-full w-full object-cover"
                                   />
-                                  <span className="absolute right-2 bottom-2 rounded-[5px] bg-black/65 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white tabular-nums">
-                                    {img.width}×{img.height}
-                                  </span>
                                 </button>
-                                <div className="flex items-center justify-between gap-2 px-2.5 py-2 text-[11px] text-[var(--lc-mute)]">
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--lc-mute)]">
                                   <span className="truncate tabular-nums">
-                                    {img.steps} steps · seed {img.seed}
+                                    {img.width}×{img.height} · {img.steps} steps · seed {img.seed}
                                   </span>
                                   <div className="flex shrink-0 items-center gap-0.5">
                                     <button

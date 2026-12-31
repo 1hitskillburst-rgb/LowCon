@@ -200,22 +200,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </header>
       )}
 
-      {/* Top Controls + 2 Strictly Separate Sub-Tabs */}
-      <div className="shrink-0 border-b border-[var(--lc-line-soft)] px-6 pt-5 pb-3.5 md:px-8">
-        <div className="mx-auto flex max-w-[1160px] flex-wrap items-end justify-between gap-4">
-          <div>
+      {/* Page Header + Clean Underline Tabs matching ModelsView */}
+      <div className="shrink-0 px-6 pt-6 md:px-10">
+        <div className="mx-auto max-w-[960px]">
+          <div className="pb-4">
             <h1 className="text-[20px] font-semibold tracking-tight text-[var(--lc-ink)]">
               Library
             </h1>
-            <p className="mt-0.5 text-[12.5px] text-[var(--lc-mute)]">
-              Generated images and saved workspace files stored in separate collections.
+            <p className="mt-1 text-[13px] text-[var(--lc-mute)]">
+              Generated images and saved workspace files, kept in separate collections.
             </p>
           </div>
 
           <div
             role="tablist"
             aria-label="Library sections"
-            className="inline-flex items-center gap-1 rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1"
+            className="flex items-center gap-6 border-b border-[var(--lc-line)]"
           >
             <button
               type="button"
@@ -223,17 +223,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               data-testid="library-tab-images"
               aria-selected={activeSubTab === 'images'}
               onClick={() => setActiveSubTab('images')}
-              className={`inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-[12.5px] font-semibold transition-colors ${
+              className={`relative inline-flex items-center gap-2 whitespace-nowrap pb-2.5 text-[13px] font-medium transition-colors ${
                 activeSubTab === 'images'
-                  ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)]'
-                  : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                  ? 'text-[var(--lc-ink)]'
+                  : 'text-[var(--lc-mute)] hover:text-[var(--lc-ink2)]'
               }`}
             >
               <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Images</span>
-              <span className="rounded-full bg-[var(--lc-bg)]/60 px-1.5 py-[1px] text-[10.5px] tabular-nums">
+              <span className="text-[11.5px] text-[var(--lc-mute)] tabular-nums">
                 {images.length}
               </span>
+              {activeSubTab === 'images' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-0 bottom-[-1px] left-0 h-[2px] rounded-full bg-[var(--lc-accent)]"
+                />
+              )}
             </button>
 
             <button
@@ -242,25 +248,31 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               data-testid="library-tab-files"
               aria-selected={activeSubTab === 'files'}
               onClick={() => setActiveSubTab('files')}
-              className={`inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-[12.5px] font-semibold transition-colors ${
+              className={`relative inline-flex items-center gap-2 whitespace-nowrap pb-2.5 text-[13px] font-medium transition-colors ${
                 activeSubTab === 'files'
-                  ? 'bg-[var(--lc-surf-active-bg)] text-[var(--lc-surf-active-fg)]'
-                  : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                  ? 'text-[var(--lc-ink)]'
+                  : 'text-[var(--lc-mute)] hover:text-[var(--lc-ink2)]'
               }`}
             >
               <FileText className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Files</span>
-              <span className="rounded-full bg-[var(--lc-bg)]/60 px-1.5 py-[1px] text-[10.5px] tabular-nums">
+              <span className="text-[11.5px] text-[var(--lc-mute)] tabular-nums">
                 {workspaceFiles.length}
               </span>
+              {activeSubTab === 'files' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-0 bottom-[-1px] left-0 h-[2px] rounded-full bg-[var(--lc-accent)]"
+                />
+              )}
             </button>
           </div>
         </div>
       </div>
 
       {/* Scrollable Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 md:px-8">
-        <div className="mx-auto max-w-[1160px] pb-10">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 md:px-10">
+        <div className="mx-auto max-w-[960px] pb-12">
           {activeSubTab === 'images' ? (
             <section data-testid="library-images-panel" aria-label="Saved generated images">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
@@ -312,10 +324,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {filteredImages.length === 0 ? (
                 <div
                   data-testid="library-images-empty"
-                  className="flex flex-col items-center justify-center rounded-[12px] border border-dashed border-[var(--lc-line)] bg-[var(--lc-surface)]/45 px-6 py-16 text-center"
+                  className="flex flex-col items-center justify-center px-6 py-20 text-center"
                 >
-                  <ImageIcon className="h-8 w-8 text-[var(--lc-mute)]/70" aria-hidden="true" />
-                  <h2 className="mt-3 text-[15px] font-semibold text-[var(--lc-ink)]">
+                  <ImageIcon className="h-7 w-7 text-[var(--lc-mute)]/55" aria-hidden="true" />
+                  <h2 className="mt-3 text-[14.5px] font-semibold text-[var(--lc-ink)]">
                     {images.length === 0 ? 'No generated images yet' : 'No matching images'}
                   </h2>
                   <p className="mt-1 max-w-[380px] text-[12.5px] leading-relaxed text-[var(--lc-mute)]">
@@ -337,13 +349,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               ) : (
                 <div
                   data-testid="library-images-grid"
-                  className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4"
+                  className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4"
                 >
                   {filteredImages.map((img) => (
                     <article
                       key={img.id}
                       data-testid={`library-image-card-${img.id}`}
-                      className="group overflow-hidden rounded-[12px] border border-[var(--lc-line)] bg-[var(--lc-surface)] transition-colors hover:border-[var(--lc-accent)]/55"
+                      className="group space-y-2"
                     >
                       <button
                         type="button"
@@ -351,26 +363,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           setSaveNotice(null);
                           setSelectedImage(img);
                         }}
-                        className="relative block aspect-square w-full overflow-hidden bg-[var(--lc-bg)]"
+                        className="block aspect-square w-full overflow-hidden rounded-[10px] border border-[var(--lc-line-soft)] bg-[var(--lc-surface)] transition-colors group-hover:border-[var(--lc-accent)]/50"
                       >
                         <img
                           src={img.url}
                           alt={img.prompt}
                           loading="lazy"
-                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
                         />
-                        <span className="absolute right-2 bottom-2 rounded-[5px] bg-black/65 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white backdrop-blur-xs tabular-nums">
-                          {img.width}×{img.height}
-                        </span>
                       </button>
 
-                      <div className="space-y-2 p-2.5">
-                        <p className="line-clamp-2 text-[12px] leading-snug text-[var(--lc-surf-ink)]">
+                      <div className="space-y-1">
+                        <p className="line-clamp-1 text-[12px] text-[var(--lc-ink)]">
                           {img.prompt}
                         </p>
                         <div className="flex items-center justify-between gap-1.5">
-                          <span className="truncate text-[10.5px] text-[var(--lc-mute)] tabular-nums">
-                            {img.steps} steps{img.generationMs ? ` · ${formatDurationSec(img.generationMs)}` : ''}
+                          <span className="truncate text-[11px] text-[var(--lc-mute)] tabular-nums">
+                            {img.width}×{img.height} · {img.steps} steps
+                            {img.generationMs ? ` · ${formatDurationSec(img.generationMs)}` : ''}
                           </span>
                           <div className="flex shrink-0 items-center gap-0.5">
                             <button
@@ -481,10 +491,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {filteredFiles.length === 0 ? (
                 <div
                   data-testid="library-files-empty"
-                  className="flex flex-col items-center justify-center rounded-[12px] border border-dashed border-[var(--lc-line)] bg-[var(--lc-surface)]/45 px-6 py-16 text-center"
+                  className="flex flex-col items-center justify-center px-6 py-20 text-center"
                 >
-                  <FileText className="h-8 w-8 text-[var(--lc-mute)]/70" aria-hidden="true" />
-                  <h2 className="mt-3 text-[15px] font-semibold text-[var(--lc-ink)]">
+                  <FileText className="h-7 w-7 text-[var(--lc-mute)]/55" aria-hidden="true" />
+                  <h2 className="mt-3 text-[14.5px] font-semibold text-[var(--lc-ink)]">
                     {workspaceFiles.length === 0 ? 'No saved files yet' : 'No matching files'}
                   </h2>
                   <p className="mt-1 max-w-[380px] text-[12.5px] leading-relaxed text-[var(--lc-mute)]">
@@ -496,7 +506,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               ) : (
                 <div
                   data-testid="library-files-grid"
-                  className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+                  className="divide-y divide-[var(--lc-line-soft)] border-t border-[var(--lc-line-soft)]"
                 >
                   {filteredFiles.map((file) => {
                     const ext = (getWorkspaceFileExtension(file) || 'txt').toUpperCase();
@@ -504,75 +514,64 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       <article
                         key={file.id}
                         data-testid={`library-file-card-${file.id}`}
-                        className="flex flex-col justify-between gap-2.5 rounded-[12px] border border-[var(--lc-line)] bg-[var(--lc-surface)] p-3.5 transition-colors hover:border-[var(--lc-accent)]/50"
+                        className="flex items-center justify-between gap-4 py-3 transition-colors hover:bg-[var(--lc-hover)]/25"
                       >
-                        <div className="flex items-start gap-2.5">
-                          <span className="inline-flex h-9 w-11 shrink-0 items-center justify-center rounded-[7px] bg-[var(--lc-bg)] font-mono text-[10.5px] font-semibold text-[var(--lc-accent)]">
-                            {ext.slice(0, 5)}
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <span className="w-[46px] shrink-0 font-mono text-[11px] font-semibold text-[var(--lc-mute)]">
+                            {ext.slice(0, 6)}
                           </span>
                           <div className="min-w-0 flex-1">
                             <button
                               type="button"
                               onClick={() => onPreviewWorkspaceFile?.(file)}
-                              className="block max-w-full truncate text-left text-[13px] font-semibold text-[var(--lc-surf-ink)] hover:text-[var(--lc-accent)]"
+                              className="block max-w-full truncate text-left text-[13px] font-medium text-[var(--lc-ink)] hover:text-[var(--lc-accent)]"
                               title={file.filename}
                             >
                               {file.filename}
                             </button>
-                            <div className="mt-0.5 text-[11px] text-[var(--lc-mute)] tabular-nums">
+                            <div className="mt-0.5 text-[11.5px] text-[var(--lc-mute)] tabular-nums">
                               {formatWorkspaceFileSize(file.sizeBytes)} · {formatRelativeTime(file.updatedAt)}
+                              {file.lockedByUser ? ' · Locked' : ''}
                             </div>
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between border-t border-[var(--lc-line-soft)] pt-2">
-                          <span className="inline-flex items-center gap-1 text-[11px] text-[var(--lc-mute)]">
-                            {file.lockedByUser ? (
-                              <>
-                                <Lock className="h-3 w-3 text-[var(--lc-warn)]" />
-                                <span>Locked</span>
-                              </>
-                            ) : (
-                              <span>Unlocked</span>
-                            )}
-                          </span>
-                          <div className="flex items-center gap-0.5">
-                            {onToggleWorkspaceFileLock && (
-                              <button
-                                type="button"
-                                aria-label={file.lockedByUser ? 'Unlock file' : 'Lock file'}
-                                title={file.lockedByUser ? 'Unlock file' : 'Lock file'}
-                                onClick={() => onToggleWorkspaceFileLock(file.id, !file.lockedByUser)}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
-                              >
-                                {file.lockedByUser ? (
-                                  <Unlock className="h-3.5 w-3.5" />
-                                ) : (
-                                  <Lock className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                            )}
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {onToggleWorkspaceFileLock && (
                             <button
                               type="button"
-                              aria-label="Download file"
-                              title="Download file"
-                              onClick={() => triggerDownloadText(file.filename, file.content)}
+                              aria-label={file.lockedByUser ? 'Unlock file' : 'Lock file'}
+                              title={file.lockedByUser ? 'Unlock file' : 'Lock file'}
+                              onClick={() => onToggleWorkspaceFileLock(file.id, !file.lockedByUser)}
                               className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
                             >
-                              <Download className="h-3.5 w-3.5" />
+                              {file.lockedByUser ? (
+                                <Unlock className="h-3.5 w-3.5" />
+                              ) : (
+                                <Lock className="h-3.5 w-3.5" />
+                              )}
                             </button>
-                            {onDeleteWorkspaceFile && (
-                              <button
-                                type="button"
-                                aria-label="Delete file"
-                                title="Delete file"
-                                onClick={() => onDeleteWorkspaceFile(file.id)}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] hover:bg-[var(--lc-danger)]/10 hover:text-[var(--lc-danger)]"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </div>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="Download file"
+                            title="Download file"
+                            onClick={() => triggerDownloadText(file.filename, file.content)}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </button>
+                          {onDeleteWorkspaceFile && (
+                            <button
+                              type="button"
+                              aria-label="Delete file"
+                              title="Delete file"
+                              onClick={() => onDeleteWorkspaceFile(file.id)}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-mute)] hover:bg-[var(--lc-danger)]/10 hover:text-[var(--lc-danger)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
                       </article>
                     );
