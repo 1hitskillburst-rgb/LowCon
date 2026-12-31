@@ -2513,13 +2513,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                     className="h-full w-full object-cover"
                                   />
                                 </button>
-                                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--lc-mute)]">
-                                  <span className="truncate tabular-nums">
+                                <div className="space-y-1 text-[11px] text-[var(--lc-mute)]">
+                                  <div className="tabular-nums">
                                     {img.width}×{img.height} · {img.steps} steps
                                     {img.generationMs ? ` · ${Math.round(img.generationMs / 1000)}s` : ''}
                                     {img.isEdit ? ' · Edited' : ''}
-                                  </span>
-                                  <div className="flex shrink-0 items-center gap-0.5">
+                                  </div>
+                                  <div className="flex items-center gap-0.5">
                                     {onEditGeneratedImage && (
                                       <button
                                         type="button"
