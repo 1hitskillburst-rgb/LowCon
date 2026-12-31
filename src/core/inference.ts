@@ -50,6 +50,7 @@ import type {
   GgufFlashAttentionMode,
   GgufKvCacheType,
   GgufKvGeometry,
+  GgufRuntimeFamily,
   GpuLayersSetting,
   ModelProfile,
   StructuredChatMessage,
@@ -85,12 +86,18 @@ export interface LocalGgufRuntimeStatus {
     binaryPath: string;
     source: string;
     backendVariant: string;
+    runtimeFamily?: GgufRuntimeFamily;
+    supportedFamilies?: GgufRuntimeFamily[];
+    runtimeLabel?: string;
     envPathDirs: string[];
   } | null;
   candidates: Array<{
     binaryPath: string;
     source: string;
     backendVariant: string;
+    runtimeFamily?: GgufRuntimeFamily;
+    supportedFamilies?: GgufRuntimeFamily[];
+    runtimeLabel?: string;
   }>;
   status: 'stopped' | 'starting' | 'ready' | 'error';
   pid: number | null;
@@ -110,6 +117,9 @@ export interface LocalGgufRuntimeStatus {
   draftModelPath?: string;
   extraArgs?: string;
   backendVariant: string;
+  binaryPath?: string;
+  runtimeFamily?: GgufRuntimeFamily;
+  runtimeLabel?: string;
   lastError?: string;
   logs: string[];
 }
@@ -2395,6 +2405,9 @@ export async function loadLocalGgufModel(params: {
       extraArgs?: string;
       modelId: string;
       backendVariant: string;
+      binaryPath?: string;
+      runtimeFamily?: GgufRuntimeFamily;
+      runtimeLabel?: string;
       reloaded?: boolean;
     }
   | { ok: false; error: string }
@@ -2424,6 +2437,9 @@ export async function loadLocalGgufModel(params: {
       extraArgs?: string;
       modelId?: string;
       backendVariant?: string;
+      binaryPath?: string;
+      runtimeFamily?: GgufRuntimeFamily;
+      runtimeLabel?: string;
       reloaded?: boolean;
       error?: string;
     } | null;
@@ -2447,6 +2463,9 @@ export async function loadLocalGgufModel(params: {
       extraArgs: data.extraArgs,
       modelId: data.modelId ?? params.modelId ?? params.modelPath,
       backendVariant: data.backendVariant ?? 'Native',
+      binaryPath: data.binaryPath,
+      runtimeFamily: data.runtimeFamily,
+      runtimeLabel: data.runtimeLabel,
       reloaded: data.reloaded,
     };
   } catch (err) {

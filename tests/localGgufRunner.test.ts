@@ -116,6 +116,7 @@ const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
       pathDirs?: string[];
       standaloneBackendRoots?: string[];
       hasNvidia?: boolean;
+      preferredFamily?: string;
       env?: Record<string, string | undefined>;
     },
   ) => {
@@ -124,14 +125,21 @@ const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
       binaryPath: string;
       source: string;
       backendVariant: string;
+      runtimeFamily: string;
+      supportedFamilies: string[];
+      runtimeLabel: string;
       envPathDirs: string[];
     } | null;
     candidates: Array<{
       binaryPath: string;
       source: string;
       backendVariant: string;
+      runtimeFamily: string;
+      supportedFamilies: string[];
+      runtimeLabel: string;
     }>;
   };
+  inferRequiredRuntimeFamily: (modelPath?: string, modelId?: string) => string;
   findLlamaServerBinary: (
     customPath?: string,
     options?: Record<string, unknown>,
@@ -1421,4 +1429,225 @@ test('Auto Context mode picks best-fit context per model and hardware VRAM, resp
   );
   assert.match(html, /data-testid="ctx-preset-Auto"/);
   assert.match(html, /aria-pressed="true"/);
+});
+
+test('localGgufRunner supports multi-runtime families (standard, prism, dory, loyal) without hijacking standard models', async () => {
+  const {
+    resolveEffectiveGgufLoadSettings,
+    sanitizeLocalGgufSettings,
+    suggestGgufRuntimeFamily,
+    validateExtraArgsClient,
+  } = await import('../src/core/localGgufConfig');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-multi-rt-'));
+  try {
+    const exeName = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+    const managedRoot = path.join(tmpDir, 'managed');
+    const prismDir = path.join(managedRoot, 'prism-cuda13');
+    const doryDir = path.join(managedRoot, 'dory-cuda13');
+    const backendsRoot = path.join(tmpDir, 'backends');
+    const stockDir = path.join(backendsRoot, 'llama.cpp-win-x86_64-nvidia-cuda12-avx2-2.89.0');
+    const vendorCuda13 = path.join(backendsRoot, 'vendor', 'win-llama-cuda13-vendor-v1');
+    const vendorCuda12 = path.join(backendsRoot, 'vendor', 'win-llama-cuda12-vendor-v2');
+    for (const d of [prismDir, doryDir, stockDir, vendorCuda13, vendorCuda12]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+
+    const prismExe = path.join(prismDir, exeName);
+    const doryExe = path.join(doryDir, exeName);
+    const stockExe = path.join(stockDir, exeName);
+    fs.writeFileSync(prismExe, 'stub');
+    fs.writeFileSync(doryExe, 'stub');
+    fs.writeFileSync(stockExe, 'stub');
+    fs.writeFileSync(
+      path.join(prismDir, 'lowcon-runtime.json'),
+      JSON.stringify({
+        family: 'prism',
+        label: 'PrismML + Loyal (CUDA 13.5)',
+        supports: ['prism', 'loyal'],
+      }),
+    );
+
+    const commonOpts = {
+      managedRuntimeDir: managedRoot,
+      resourcesBinDir: path.join(tmpDir, 'no-res'),
+      pathDirs: [],
+      standaloneBackendRoots: [backendsRoot],
+      hasNvidia: true,
+      env: {},
+    };
+
+    // 1. Standard model must select stock standard build, NOT managed prism/dory forks
+    const stdRes = localGgufRunner.detectLlamaServerRuntimes(undefined, commonOpts);
+    assert.equal(stdRes.selected?.binaryPath, stockExe);
+    assert.equal(stdRes.selected?.runtimeFamily, 'standard');
+    assert.equal(stdRes.candidates.length, 3);
+
+    // 2. Specialized preferredFamily selects matching fork + manifest label
+    const prismRes = localGgufRunner.detectLlamaServerRuntimes(undefined, {
+      ...commonOpts,
+      preferredFamily: 'prism',
+    });
+    assert.equal(prismRes.selected?.binaryPath, prismExe);
+    assert.equal(prismRes.selected?.runtimeFamily, 'prism');
+    assert.equal(prismRes.selected?.runtimeLabel, 'PrismML + Loyal (CUDA 13.5)');
+
+    const loyalRes = localGgufRunner.detectLlamaServerRuntimes(undefined, {
+      ...commonOpts,
+      preferredFamily: 'loyal',
+    });
+    assert.equal(loyalRes.selected?.binaryPath, prismExe);
+
+    const doryRes = localGgufRunner.detectLlamaServerRuntimes(undefined, {
+      ...commonOpts,
+      preferredFamily: 'dory',
+    });
+    assert.equal(doryRes.selected?.binaryPath, doryExe);
+    assert.equal(doryRes.selected?.runtimeFamily, 'dory');
+    assert.equal(doryRes.selected?.backendVariant, 'CUDA 13');
+
+    // 3. Explicit customPath overrides preferredFamily completely
+    const explicitRes = localGgufRunner.detectLlamaServerRuntimes(stockExe, {
+      ...commonOpts,
+      preferredFamily: 'dory',
+    });
+    assert.equal(explicitRes.selected?.binaryPath, stockExe);
+    assert.equal(explicitRes.selected?.source, 'custom');
+
+    // 4. inferRequiredRuntimeFamily and suggestGgufRuntimeFamily match consistently
+    assert.equal(
+      localGgufRunner.inferRequiredRuntimeFamily('C:\\models\\maternion\\NVIDIA-Nemotron-Labs-Dory2.0-4B-Q6_K_XL.gguf'),
+      'dory',
+    );
+    assert.equal(
+      localGgufRunner.inferRequiredRuntimeFamily('C:\\models\\DogukanUrker\\loyal-6gb-PTQ1_0-GGUF\\loyal-6gb-PTQ1_0.gguf'),
+      'prism',
+    );
+    assert.equal(
+      localGgufRunner.inferRequiredRuntimeFamily('C:\\models\\OmarAlaaeldein\\Loyal-Puli-1.5-30B-PTQ1G-GGUF\\Loyal-Puli-1.5-30B-PTQ1G.gguf'),
+      'prism',
+    );
+    assert.equal(
+      localGgufRunner.inferRequiredRuntimeFamily('C:\\models\\prism-ml\\Ternary-Bonsai-2.5-27B-Q2_0.gguf'),
+      'prism',
+    );
+    assert.equal(
+      localGgufRunner.inferRequiredRuntimeFamily('C:\\models\\LoyalAI\\loyal-6gb\\loyal-6gb.gguf'),
+      'loyal',
+    );
+    assert.equal(
+      localGgufRunner.inferRequiredRuntimeFamily('C:\\models\\lmstudio\\gemma-4-12B-it-QAT-Q4_0.gguf'),
+      'standard',
+    );
+    assert.equal(
+      suggestGgufRuntimeFamily({
+        id: 'lowcon_gguf_dory',
+        name: 'Dory 2.0 4B',
+        localFilePath: 'C:\\models\\Dory2.0-4B-NVFP4.gguf',
+        quantization: 'NVFP4',
+        architecture: 'dory',
+      }),
+      'dory',
+    );
+    assert.equal(
+      suggestGgufRuntimeFamily({
+        id: 'lowcon_gguf_puli',
+        name: 'Loyal Puli 1.5 30B',
+        localFilePath: 'C:\\models\\Loyal-Puli-1.5-30B-PTQ1G.gguf',
+        quantization: 'PTQ1_G',
+        architecture: 'muse-glimmer',
+      }),
+      'prism',
+    );
+
+    // 5. shouldReloadRunner reloads when runtime binaryPath changes
+    const readyState = {
+      status: 'ready',
+      child: {},
+      port: 41741,
+      binaryPath: stockExe,
+      modelPath: 'C:\\models\\x.gguf',
+      mmprojPath: '',
+      ctxSize: 8192,
+      gpuLayers: 'auto',
+      flashAttention: 'auto',
+      cacheTypeK: 'f16',
+      cacheTypeV: 'f16',
+      threads: null,
+      batchSize: null,
+      ubatchSize: null,
+      draftModelPath: '',
+      extraArgs: '',
+    };
+    assert.equal(
+      localGgufRunner.shouldReloadRunner(readyState, {
+        binaryPath: stockExe,
+        modelPath: 'C:\\models\\x.gguf',
+        mmprojPath: '',
+        requestedCtx: 8192,
+        flashAttention: 'auto',
+        cacheTypeK: 'f16',
+        cacheTypeV: 'f16',
+        threads: null,
+        batchSize: null,
+        ubatchSize: null,
+        draftModelPath: '',
+        extraArgs: '',
+      }),
+      false,
+    );
+    assert.equal(
+      localGgufRunner.shouldReloadRunner(readyState, {
+        binaryPath: doryExe,
+        modelPath: 'C:\\models\\x.gguf',
+        mmprojPath: '',
+        requestedCtx: 8192,
+        flashAttention: 'auto',
+        cacheTypeK: 'f16',
+        cacheTypeV: 'f16',
+        threads: null,
+        batchSize: null,
+        ubatchSize: null,
+        draftModelPath: '',
+        extraArgs: '',
+      }),
+      true,
+    );
+
+    // 6. collectVendorDllDirs prioritizes cuda13 over cuda12 for cuda13 binaries
+    const cuda13Bin = path.join(backendsRoot, 'llama.cpp-win-x86_64-cuda13', exeName);
+    fs.mkdirSync(path.dirname(cuda13Bin), { recursive: true });
+    fs.writeFileSync(cuda13Bin, 'stub');
+    const dirs = localGgufRunner.collectVendorDllDirs(cuda13Bin);
+    assert.equal(dirs[1], vendorCuda13);
+
+    // 7. sanitizeLocalGgufSettings & resolveEffectiveGgufLoadSettings preserve runtimePath
+    const sanitized = sanitizeLocalGgufSettings({
+      modelsDir: 'C:\\models',
+      modelLoadOverrides: {
+        'lowcon_gguf_dory': {
+          runtimePath: `  ${doryExe}  `,
+          extraArgs:
+            '--no-context-shift --override-kv dory.num_loops=int:2,dory.recurrent_kv_cache_mode=str:per_loop',
+        },
+      },
+    });
+    const eff = resolveEffectiveGgufLoadSettings(
+      { id: 'lowcon_gguf_dory', backendType: 'lowcon_local', contextLimit: 65536 },
+      sanitized,
+      16384,
+    );
+    assert.equal(eff.runtimePath, doryExe);
+    assert.equal(eff.hasOverride, true);
+
+    // 8. Dory & Puli recommended extra args pass both client and server allowlists
+    const doryExtra =
+      '--no-context-shift --override-kv dory.num_loops=int:2,dory.recurrent_kv_cache_mode=str:per_loop';
+    assert.equal(localGgufRunner.parseAndValidateExtraArgs(doryExtra).ok, true);
+    assert.equal(validateExtraArgsClient(doryExtra).ok, true);
+    assert.equal(localGgufRunner.parseAndValidateExtraArgs('-ot token_embd=CPU').ok, true);
+    assert.equal(validateExtraArgsClient('-ot token_embd=CPU').ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

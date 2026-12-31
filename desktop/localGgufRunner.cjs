@@ -159,9 +159,80 @@ const runnerState = {
   extraArgsTokens: [],
   backendVariant: '',
   binaryPath: '',
+  runtimeFamily: 'standard',
+  runtimeLabel: '',
   lastError: '',
   logs: [],
 };
+
+const VALID_RUNTIME_FAMILIES = new Set(['standard', 'prism', 'dory', 'loyal']);
+
+function normalizeBinaryPathKey(p) {
+  if (!p) return '';
+  const resolved = path.resolve(String(p));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function readRuntimeManifest(binaryPath) {
+  if (!binaryPath) return null;
+  try {
+    const manifestPath = path.join(path.dirname(path.resolve(binaryPath)), 'lowcon-runtime.json');
+    if (!fs.existsSync(manifestPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const family =
+      typeof parsed.family === 'string' && VALID_RUNTIME_FAMILIES.has(parsed.family.trim().toLowerCase())
+        ? parsed.family.trim().toLowerCase()
+        : undefined;
+    const label =
+      typeof parsed.label === 'string' && parsed.label.trim()
+        ? parsed.label.trim().slice(0, 80)
+        : undefined;
+    const supports = Array.isArray(parsed.supports)
+      ? parsed.supports
+          .filter((s) => typeof s === 'string' && VALID_RUNTIME_FAMILIES.has(s.trim().toLowerCase()))
+          .map((s) => s.trim().toLowerCase())
+      : undefined;
+    return { family, label, supports };
+  } catch {
+    return null;
+  }
+}
+
+function classifyRuntimeFamily(binaryPath, manifest) {
+  if (manifest && manifest.family) return manifest.family;
+  const target = `${path.basename(path.dirname(String(binaryPath || '')))} ${path.basename(String(binaryPath || ''))}`.toLowerCase();
+  if (/prism|bonsai|ptq1|pq2/.test(target)) return 'prism';
+  if (/\bdory(?:[-_\s]*2)?\b|nemotron[-_\s]*academia/.test(target)) return 'dory';
+  if (/\bloyal\b|\btq1/.test(target)) return 'loyal';
+  return 'standard';
+}
+
+function buildRuntimeLabel(binaryPath, backendVariant, runtimeFamily, manifest) {
+  if (manifest && manifest.label) return manifest.label;
+  const familyName =
+    runtimeFamily === 'prism'
+      ? 'PrismML'
+      : runtimeFamily === 'dory'
+        ? 'Dory 2.0'
+        : runtimeFamily === 'loyal'
+          ? 'Loyal'
+          : 'Standard';
+  const dirName = path.basename(path.dirname(String(binaryPath || '')));
+  const verMatch = /(\d+\.\d+(?:\.\d+)?)/.exec(dirName);
+  const verSuffix = verMatch ? ` ${verMatch[1]}` : '';
+  return `${familyName} (${backendVariant})${verSuffix}`;
+}
+
+function inferRequiredRuntimeFamily(modelPath, modelId) {
+  const haystack = `${path.basename(path.dirname(String(modelPath || '')))} ${path.basename(String(modelPath || ''))} ${String(modelId || '')}`.toLowerCase();
+  if (/\bdory(?:[-_\s]*2(?:\.0)?)?\b/.test(haystack)) return 'dory';
+  if (/ptq1[_-]?[0g]|ptq1g|pq2[_-]?0|\bbonsai\b|loyal[-_\s]*6gb[-_\s]*ptq1|loyal[-_\s]*puli.*ptq1/.test(haystack)) {
+    return 'prism';
+  }
+  if (/\bloyal[-_\s]*6gb\b|\btq1[_-]?[0g]\b/.test(haystack)) return 'loyal';
+  return 'standard';
+}
 
 let lifecycleQueue = Promise.resolve();
 
@@ -182,6 +253,7 @@ function appendRunnerLog(line) {
 
 function classifyBackendVariant(binaryPath) {
   const lower = String(binaryPath || '').toLowerCase();
+  if (lower.includes('cuda13')) return 'CUDA 13';
   if (lower.includes('cuda12')) return 'CUDA 12';
   if (lower.includes('cuda')) return 'CUDA';
   if (lower.includes('vulkan')) return 'Vulkan';
@@ -194,6 +266,7 @@ function classifyBackendVariant(binaryPath) {
 
 function variantPriorityScore(binaryPath, hasNvidiaGpu) {
   const lower = String(binaryPath || '').toLowerCase();
+  if (lower.includes('cuda13')) return hasNvidiaGpu ? 520 : 125;
   if (lower.includes('cuda12')) return hasNvidiaGpu ? 500 : 120;
   if (lower.includes('cuda')) return hasNvidiaGpu ? 450 : 110;
   if (lower.includes('vulkan')) return 350;
@@ -282,8 +355,9 @@ function collectVendorDllDirs(binaryPath) {
   const binDir = path.dirname(path.resolve(binaryPath));
   const parentDir = path.dirname(binDir);
   const lowerBin = binaryPath.toLowerCase();
-  const wantsCuda12 = lowerBin.includes('cuda12');
-  const wantsCuda = !wantsCuda12 && lowerBin.includes('cuda');
+  const wantsCuda13 = lowerBin.includes('cuda13');
+  const wantsCuda12 = !wantsCuda13 && lowerBin.includes('cuda12');
+  const wantsCuda = !wantsCuda13 && !wantsCuda12 && lowerBin.includes('cuda');
   const wantsVulkan = lowerBin.includes('vulkan');
 
   const dirSet = new Set([binDir]);
@@ -307,8 +381,9 @@ function collectVendorDllDirs(binaryPath) {
         continue;
       }
       const isMatch =
+        (wantsCuda13 && lowerName.includes('cuda13')) ||
         (wantsCuda12 && lowerName.includes('cuda12')) ||
-        (wantsCuda && lowerName.includes('cuda') && !lowerName.includes('cuda12')) ||
+        (wantsCuda && lowerName.includes('cuda') && !lowerName.includes('cuda12') && !lowerName.includes('cuda13')) ||
         (wantsVulkan && lowerName.includes('vulkan'));
       if (isMatch) {
         prioritized.push(full);
@@ -362,11 +437,21 @@ function detectLlamaServerRuntimes(customPath, options = {}) {
     const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
     if (seenPaths.has(key)) return;
     seenPaths.add(key);
+    const manifest = readRuntimeManifest(normalized);
+    const backendVariant = classifyBackendVariant(normalized);
+    const runtimeFamily = classifyRuntimeFamily(normalized, manifest);
+    const supportedFamilies =
+      manifest && Array.isArray(manifest.supports) && manifest.supports.length > 0
+        ? [...new Set([runtimeFamily, ...manifest.supports])]
+        : [runtimeFamily];
     candidates.push({
       binaryPath: normalized,
       source,
       sourcePriority,
-      backendVariant: classifyBackendVariant(normalized),
+      backendVariant,
+      runtimeFamily,
+      supportedFamilies,
+      runtimeLabel: buildRuntimeLabel(normalized, backendVariant, runtimeFamily, manifest),
       variantScore: variantPriorityScore(normalized, hasNvidia),
       versionTuple: extractVersionTuple(normalized),
       envPathDirs: collectVendorDllDirs(normalized),
@@ -432,7 +517,29 @@ function detectLlamaServerRuntimes(customPath, options = {}) {
     }
   }
 
+  const preferredFamily =
+    typeof options.preferredFamily === 'string' && VALID_RUNTIME_FAMILIES.has(options.preferredFamily.trim().toLowerCase())
+      ? options.preferredFamily.trim().toLowerCase()
+      : 'standard';
+
   candidates.sort((a, b) => {
+    // Explicit customPath (sourcePriority 5000) always wins first
+    const aExplicit = a.sourcePriority >= 5000 ? 1 : 0;
+    const bExplicit = b.sourcePriority >= 5000 ? 1 : 0;
+    if (aExplicit !== bExplicit) return bExplicit - aExplicit;
+
+    // Specialized model families (prism, dory, loyal) pick a matching runtime before standard builds;
+    // standard models prefer standard runtimes so specialized forks in lowcon-runtime never hijack normal models.
+    if (preferredFamily !== 'standard') {
+      const aMatch = a.supportedFamilies.includes(preferredFamily) ? 1 : 0;
+      const bMatch = b.supportedFamilies.includes(preferredFamily) ? 1 : 0;
+      if (aMatch !== bMatch) return bMatch - aMatch;
+    } else {
+      const aStd = a.runtimeFamily === 'standard' ? 1 : 0;
+      const bStd = b.runtimeFamily === 'standard' ? 1 : 0;
+      if (aStd !== bStd) return bStd - aStd;
+    }
+
     if (a.sourcePriority !== b.sourcePriority) return b.sourcePriority - a.sourcePriority;
     if (a.variantScore !== b.variantScore) return b.variantScore - a.variantScore;
     const verCmp = compareVersionTuples(b.versionTuple, a.versionTuple);
@@ -863,6 +970,9 @@ function shouldReloadRunner(state, next) {
   if (!state || state.status !== 'ready' || !state.child || !state.port) {
     return true;
   }
+  if (next.binaryPath && normalizeBinaryPathKey(state.binaryPath) !== normalizeBinaryPathKey(next.binaryPath)) {
+    return true;
+  }
   if (state.modelPath !== next.modelPath) return true;
   if ((state.mmprojPath || '') !== (next.mmprojPath || '')) return true;
   if (state.ctxSize < next.requestedCtx) return true;
@@ -944,6 +1054,8 @@ async function spawnAndWaitReady({
   runnerState.extraArgsTokens = Array.isArray(extraArgsTokens) ? extraArgsTokens : [];
   runnerState.backendVariant = runtime.backendVariant;
   runnerState.binaryPath = runtime.binaryPath;
+  runnerState.runtimeFamily = runtime.runtimeFamily || 'standard';
+  runnerState.runtimeLabel = runtime.runtimeLabel || '';
 
   const child = spawn(runtime.binaryPath, args, {
     cwd: path.dirname(runtime.binaryPath),
@@ -1034,6 +1146,9 @@ async function spawnAndWaitReady({
         modelPath,
         mmprojPath: mmprojPath || undefined,
         backendVariant: runtime.backendVariant,
+        binaryPath: runtime.binaryPath,
+        runtimeFamily: runtime.runtimeFamily || 'standard',
+        runtimeLabel: runtime.runtimeLabel || undefined,
       };
     }
 
@@ -1149,7 +1264,11 @@ async function ensureModelLoadedInternal({
     return { ok: false, error: extraCheck.error };
   }
 
-  const runtime = findLlamaServerBinary(llamaServerPath);
+  const preferredFamily =
+    llamaServerPath && String(llamaServerPath).trim()
+      ? undefined
+      : inferRequiredRuntimeFamily(normModel, modelId);
+  const runtime = findLlamaServerBinary(llamaServerPath, preferredFamily ? { preferredFamily } : {});
   if (!runtime) {
     return {
       ok: false,
@@ -1173,6 +1292,7 @@ async function ensureModelLoadedInternal({
   });
 
   const nextCheck = {
+    binaryPath: runtime.binaryPath,
     modelPath: normModel,
     mmprojPath: resolvedMmproj,
     requestedCtx,
@@ -1212,6 +1332,9 @@ async function ensureModelLoadedInternal({
         modelPath: runnerState.modelPath,
         mmprojPath: runnerState.mmprojPath || undefined,
         backendVariant: runnerState.backendVariant,
+        binaryPath: runnerState.binaryPath,
+        runtimeFamily: runnerState.runtimeFamily || 'standard',
+        runtimeLabel: runnerState.runtimeLabel || undefined,
       };
     }
   }
@@ -1292,6 +1415,9 @@ function getRuntimeStatus(customPath, options = {}) {
           binaryPath: detected.selected.binaryPath,
           source: detected.selected.source,
           backendVariant: detected.selected.backendVariant,
+          runtimeFamily: detected.selected.runtimeFamily,
+          supportedFamilies: detected.selected.supportedFamilies,
+          runtimeLabel: detected.selected.runtimeLabel,
           envPathDirs: detected.selected.envPathDirs,
         }
       : null,
@@ -1299,6 +1425,9 @@ function getRuntimeStatus(customPath, options = {}) {
       binaryPath: c.binaryPath,
       source: c.source,
       backendVariant: c.backendVariant,
+      runtimeFamily: c.runtimeFamily,
+      supportedFamilies: c.supportedFamilies,
+      runtimeLabel: c.runtimeLabel,
     })),
     status: runnerState.status,
     pid: runnerState.pid,
@@ -1318,6 +1447,9 @@ function getRuntimeStatus(customPath, options = {}) {
     draftModelPath: runnerState.draftModelPath || undefined,
     extraArgs: runnerState.extraArgs || undefined,
     backendVariant: runnerState.backendVariant,
+    binaryPath: runnerState.binaryPath || undefined,
+    runtimeFamily: runnerState.runtimeFamily || 'standard',
+    runtimeLabel: runnerState.runtimeLabel || undefined,
     lastError: runnerState.lastError || undefined,
     logs: [...runnerState.logs],
   };
@@ -1326,15 +1458,19 @@ function getRuntimeStatus(customPath, options = {}) {
 module.exports = {
   buildLlamaServerArgs,
   buildRunnerChildEnv,
+  buildRuntimeLabel,
   classifyBackendVariant,
+  classifyRuntimeFamily,
   collectVendorDllDirs,
   detectLlamaServerRuntimes,
   ensureModelLoaded,
   findLlamaServerBinary,
   getManagedRuntimeRootDir,
   getRuntimeStatus,
+  inferRequiredRuntimeFamily,
   normalizeLoadOptions,
   parseAndValidateExtraArgs,
+  readRuntimeManifest,
   shouldReloadRunner,
   stopRunner,
   validateDraftModelPath,

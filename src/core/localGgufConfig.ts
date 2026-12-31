@@ -3,11 +3,24 @@ import type {
   GgufFlashAttentionMode,
   GgufKvCacheType,
   GgufKvGeometry,
+  GgufRuntimeFamily,
   GpuLayersSetting,
   LocalGgufModelLoadSettings,
   LocalGgufSettings,
   ModelProfile,
 } from './types';
+
+export function suggestGgufRuntimeFamily(
+  model: Pick<ModelProfile, 'id' | 'name' | 'localFilePath' | 'quantization' | 'architecture'>,
+): GgufRuntimeFamily {
+  const haystack = `${model.localFilePath ?? ''} ${model.name ?? ''} ${model.quantization ?? ''} ${model.architecture ?? ''} ${model.id ?? ''}`.toLowerCase();
+  if (/\bdory(?:[-_\s]*2(?:\.0)?)?\b/.test(haystack)) return 'dory';
+  if (/ptq1[_-]?[0g]|ptq1g|pq2[_-]?0|\bbonsai\b|loyal[-_\s]*6gb[-_\s]*ptq1|loyal[-_\s]*puli.*ptq1/.test(haystack)) {
+    return 'prism';
+  }
+  if (/\bloyal[-_\s]*6gb\b|\btq1[_-]?[0g]\b/.test(haystack)) return 'loyal';
+  return 'standard';
+}
 
 export const FLASH_ATTENTION_MODES: readonly GgufFlashAttentionMode[] = ['auto', 'on', 'off'];
 export const KV_CACHE_TYPES: readonly GgufKvCacheType[] = ['f16', 'q8_0', 'q4_0'];
@@ -207,6 +220,10 @@ export function sanitizeModelLoadOverridesEntry(
     const trimmed = rec.draftModelPath.replace(/\0/g, '').trim().slice(0, 1024);
     if (trimmed) out.draftModelPath = trimmed;
   }
+  if (typeof rec.runtimePath === 'string') {
+    const trimmed = rec.runtimePath.replace(/\0/g, '').trim().slice(0, 1024);
+    if (trimmed) out.runtimePath = trimmed;
+  }
   if (typeof rec.extraArgs === 'string') {
     const trimmed = rec.extraArgs.replace(/\0/g, '').trim().slice(0, MAX_EXTRA_ARGS_LEN);
     if (trimmed) out.extraArgs = trimmed;
@@ -276,6 +293,7 @@ export interface EffectiveGgufLoadSettings {
   batchSize?: number;
   ubatchSize?: number;
   draftModelPath?: string;
+  runtimePath?: string;
   extraArgs?: string;
   hasOverride: boolean;
 }
@@ -319,6 +337,7 @@ export function resolveEffectiveGgufLoadSettings(
   const batchSize = override?.batchSize ?? localGguf?.batchSize;
   const ubatchSize = override?.ubatchSize ?? localGguf?.ubatchSize;
   const draftModelPath = override?.draftModelPath || undefined;
+  const runtimePath = override?.runtimePath || undefined;
   const extraArgs =
     override?.extraArgs !== undefined ? override.extraArgs || undefined : localGguf?.extraArgs || undefined;
 
@@ -338,6 +357,7 @@ export function resolveEffectiveGgufLoadSettings(
     ...(batchSize !== undefined ? { batchSize } : {}),
     ...(ubatchSize !== undefined ? { ubatchSize } : {}),
     ...(draftModelPath ? { draftModelPath } : {}),
+    ...(runtimePath ? { runtimePath } : {}),
     ...(extraArgs ? { extraArgs } : {}),
     hasOverride,
   };

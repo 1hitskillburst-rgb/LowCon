@@ -123,9 +123,19 @@ const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
       binaryPath: string;
       source: string;
       backendVariant: string;
+      runtimeFamily?: string;
+      supportedFamilies?: string[];
+      runtimeLabel?: string;
       envPathDirs: string[];
     } | null;
-    candidates: Array<{ binaryPath: string; source: string; backendVariant: string }>;
+    candidates: Array<{
+      binaryPath: string;
+      source: string;
+      backendVariant: string;
+      runtimeFamily?: string;
+      supportedFamilies?: string[];
+      runtimeLabel?: string;
+    }>;
     status: string;
     pid: number | null;
     port: number | null;
@@ -144,6 +154,9 @@ const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
     draftModelPath?: string;
     extraArgs?: string;
     backendVariant: string;
+    binaryPath?: string;
+    runtimeFamily?: string;
+    runtimeLabel?: string;
     lastError?: string;
     logs: string[];
   };
@@ -185,6 +198,9 @@ const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
     modelPath?: string;
     mmprojPath?: string;
     backendVariant?: string;
+    binaryPath?: string;
+    runtimeFamily?: string;
+    runtimeLabel?: string;
     error?: string;
   }>;
   stopRunner: () => Promise<{ ok: boolean; stopped: boolean; pid: number | null }>;

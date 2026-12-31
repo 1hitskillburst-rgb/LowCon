@@ -38,6 +38,7 @@ import {
   isEffectiveFlashAttentionForcedOn,
   KV_CACHE_TYPES,
   resolveEffectiveGgufLoadSettings,
+  suggestGgufRuntimeFamily,
   validateExtraArgsClient,
 } from '../../core/localGgufConfig';
 import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
@@ -204,6 +205,32 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
     effectiveLoad.flashAttention,
     effectiveLoad.cacheTypeV,
   );
+  const suggestedFamily = useMemo(() => suggestGgufRuntimeFamily(model), [model]);
+  const runtimeCandidates = useMemo(
+    () => ggufRuntimeStatus?.candidates ?? [],
+    [ggufRuntimeStatus?.candidates],
+  );
+  const autoMatchedCandidate = useMemo(() => {
+    if (runtimeCandidates.length === 0) return null;
+    if (suggestedFamily !== 'standard') {
+      const match = runtimeCandidates.find(
+        (c) =>
+          c.runtimeFamily === suggestedFamily ||
+          (c.supportedFamilies ?? []).includes(suggestedFamily),
+      );
+      if (match) return match;
+    } else {
+      const std = runtimeCandidates.find((c) => (c.runtimeFamily ?? 'standard') === 'standard');
+      if (std) return std;
+    }
+    return runtimeCandidates[0] ?? null;
+  }, [runtimeCandidates, suggestedFamily]);
+  const hasSavedMissingRuntime = Boolean(
+    modelOverride?.runtimePath &&
+      !runtimeCandidates.some(
+        (c) => c.binaryPath.toLowerCase() === modelOverride.runtimePath?.toLowerCase(),
+      ),
+  );
 
   const selectedMmprojMeta = useMemo(
     () => availableMmprojFiles.find((mm) => mm.path === model.mmprojPath),
@@ -258,10 +285,14 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
     const rUbatch = ggufRuntimeStatus.ubatchSize ?? undefined;
     const rDraft = ggufRuntimeStatus.draftModelPath ?? '';
     const rExtra = ggufRuntimeStatus.extraArgs ?? '';
+    const expectedBin = (effectiveLoad.runtimePath || autoMatchedCandidate?.binaryPath || '').toLowerCase();
+    const activeBin = (ggufRuntimeStatus.binaryPath || '').toLowerCase();
+    const runtimeDiff = Boolean(expectedBin && activeBin && expectedBin !== activeBin);
     const gpuDiff =
       effectiveLoad.gpuLayers !== 'auto' &&
       String(ggufRuntimeStatus.gpuLayers) !== String(effectiveLoad.gpuLayers);
     return (
+      runtimeDiff ||
       gpuDiff ||
       ggufRuntimeStatus.ctxSize !== effectiveLoad.contextLength ||
       rFlash !== effectiveLoad.effectiveFlashAttention ||
@@ -273,7 +304,7 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
       rDraft !== (effectiveLoad.draftModelPath ?? '') ||
       rExtra !== (effectiveLoad.extraArgs ?? '')
     );
-  }, [effectiveLoad, ggufRuntimeStatus, isLoadedInWorker]);
+  }, [autoMatchedCandidate?.binaryPath, effectiveLoad, ggufRuntimeStatus, isLoadedInWorker]);
 
   const patchLoadOverride = (patch: Partial<LocalGgufModelLoadSettings>) => {
     if (!onUpdateLocalGgufSettings) return;
@@ -315,6 +346,13 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
       cacheTypeK: 'q8_0',
       cacheTypeV: 'q8_0',
       flashAttention: 'on',
+    });
+  };
+
+  const handleApplyDoryPreset = () => {
+    patchLoadOverride({
+      extraArgs:
+        '--no-context-shift --override-kv dory.num_loops=int:2,dory.recurrent_kv_cache_mode=str:per_loop',
     });
   };
 
@@ -557,6 +595,18 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
             >
               <span>q8_0 KV + FA On</span>
             </button>
+            {suggestedFamily === 'dory' && (
+              <button
+                type="button"
+                data-testid={`gguf-preset-dory-${model.id}`}
+                onClick={handleApplyDoryPreset}
+                disabled={!onUpdateLocalGgufSettings}
+                className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 text-[11.5px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:opacity-50"
+                title="Apply Dory 2.0 recommended flags (--no-context-shift and 2 recurrent loops)"
+              >
+                <span>Dory 2 loops</span>
+              </button>
+            )}
             {hasAnyLoadOverride && (
               <button
                 type="button"
@@ -789,9 +839,48 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
           </label>
         </div>
 
-        {/* Row 3: Extra safe llama-server args */}
-        <div className="mt-2.5">
-          <label className="flex flex-col gap-1 text-[12px]">
+        {/* Row 3: Runtime binary override & Extra safe llama-server args */}
+        <div className="mt-2.5 grid grid-cols-1 gap-2.5 text-[12px] sm:grid-cols-3">
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[var(--lc-mute)]">
+              Runtime binary
+            </span>
+            <div className="relative">
+              <select
+                data-testid={`gguf-runtime-select-${model.id}`}
+                value={modelOverride?.runtimePath ?? ''}
+                disabled={!onUpdateLocalGgufSettings}
+                onChange={(e) =>
+                  patchLoadOverride({
+                    runtimePath: e.target.value ? e.target.value : undefined,
+                  })
+                }
+                className={`${COMPACT_SELECT_CLASS} w-full appearance-none py-0 pr-7 pl-2 leading-[26px]`}
+              >
+                <option value="">
+                  {autoMatchedCandidate
+                    ? `Auto (${autoMatchedCandidate.runtimeLabel || autoMatchedCandidate.backendVariant})`
+                    : 'Auto (default)'}
+                </option>
+                {hasSavedMissingRuntime && modelOverride?.runtimePath && (
+                  <option value={modelOverride.runtimePath}>
+                    Missing: {modelOverride.runtimePath.split(/[\\/]/).slice(-2).join('/')}
+                  </option>
+                )}
+                {runtimeCandidates.map((c) => (
+                  <option key={c.binaryPath} value={c.binaryPath}>
+                    {c.runtimeLabel || `${c.backendVariant} · ${c.source}`}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 right-2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lc-surf-mute)]"
+              />
+            </div>
+          </label>
+
+          <label className="flex flex-col gap-1 sm:col-span-2">
             <span className="text-[11px] font-medium text-[var(--lc-mute)]">
               Extra Args (allowlisted flags only; network/host/port flags rejected)
             </span>
@@ -809,16 +898,16 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
               className={`${COMPACT_INPUT_CLASS} font-mono text-[11.5px]`}
             />
           </label>
-          {!extraArgsValidation.ok && (
-            <p
-              role="alert"
-              data-testid={`gguf-extra-args-error-${model.id}`}
-              className="mt-1 text-[11px] text-[var(--lc-danger)]"
-            >
-              {extraArgsValidation.error}
-            </p>
-          )}
         </div>
+        {!extraArgsValidation.ok && (
+          <p
+            role="alert"
+            data-testid={`gguf-extra-args-error-${model.id}`}
+            className="mt-1 text-[11px] text-[var(--lc-danger)]"
+          >
+            {extraArgsValidation.error}
+          </p>
+        )}
 
         {/* Pre-load VRAM Estimate */}
         <div
@@ -1519,6 +1608,13 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
 
                   <span
                     data-testid="gguf-runtime-badge"
+                    title={
+                      ggufRuntimeStatus?.candidates?.length
+                        ? ggufRuntimeStatus.candidates
+                            .map((c) => `${c.runtimeLabel || c.backendVariant} (${c.binaryPath})`)
+                            .join('\n')
+                        : undefined
+                    }
                     className={`inline-flex items-center gap-1.5 text-[12px] font-medium ${
                       ggufRuntimeStatus?.runtimeFound
                         ? 'text-[var(--lc-success)]'
@@ -1534,7 +1630,15 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                       }`}
                     />
                     {ggufRuntimeStatus?.runtimeFound
-                      ? `Runtime: ${ggufRuntimeStatus.selectedRuntime?.backendVariant ?? 'Native'}${
+                      ? `Runtime: ${
+                          ggufRuntimeStatus.selectedRuntime?.runtimeLabel ||
+                          ggufRuntimeStatus.selectedRuntime?.backendVariant ||
+                          'Native'
+                        }${
+                          (ggufRuntimeStatus.candidates?.length ?? 0) > 1
+                            ? ` · ${ggufRuntimeStatus.candidates.length} runtimes`
+                            : ''
+                        }${
                           ggufRuntimeStatus.status === 'ready' && ggufRuntimeStatus.port
                             ? ` · :${ggufRuntimeStatus.port}`
                             : ''

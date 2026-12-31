@@ -460,6 +460,8 @@ export type GgufKvCacheType = 'f16' | 'q8_0' | 'q4_0';
 
 export type GpuLayersSetting = 'auto' | number;
 
+export type GgufRuntimeFamily = 'standard' | 'prism' | 'dory' | 'loyal';
+
 export interface LocalGgufModelLoadSettings {
   flashAttention?: GgufFlashAttentionMode;
   cacheTypeK?: GgufKvCacheType;
@@ -470,6 +472,7 @@ export interface LocalGgufModelLoadSettings {
   batchSize?: number;
   ubatchSize?: number;
   draftModelPath?: string;
+  runtimePath?: string;
   extraArgs?: string;
 }
 
