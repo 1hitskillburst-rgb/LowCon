@@ -840,12 +840,12 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
         </div>
 
         {/* Row 3: Runtime binary override & Extra safe llama-server args */}
-        <div className="mt-2.5 grid grid-cols-1 gap-2.5 text-[12px] sm:grid-cols-3">
-          <label className="flex flex-col gap-1">
+        <div className="mt-2.5 grid grid-cols-1 gap-2.5 text-[12px] sm:grid-cols-2">
+          <label className="flex min-w-0 flex-col gap-1">
             <span className="text-[11px] font-medium text-[var(--lc-mute)]">
               Runtime binary
             </span>
-            <div className="relative">
+            <div className="relative min-w-0">
               <select
                 data-testid={`gguf-runtime-select-${model.id}`}
                 value={modelOverride?.runtimePath ?? ''}
@@ -855,7 +855,7 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                     runtimePath: e.target.value ? e.target.value : undefined,
                   })
                 }
-                className={`${COMPACT_SELECT_CLASS} w-full appearance-none py-0 pr-7 pl-2 leading-[26px]`}
+                className={`${COMPACT_SELECT_CLASS} w-full appearance-none truncate overflow-hidden whitespace-nowrap py-0 pr-7 pl-2 leading-[26px]`}
               >
                 <option value="">
                   {autoMatchedCandidate
@@ -880,7 +880,7 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
             </div>
           </label>
 
-          <label className="flex flex-col gap-1 sm:col-span-2">
+          <label className="flex min-w-0 flex-col gap-1">
             <span className="text-[11px] font-medium text-[var(--lc-mute)]">
               Extra Args (allowlisted flags only; network/host/port flags rejected)
             </span>

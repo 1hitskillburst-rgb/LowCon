@@ -178,7 +178,8 @@ function readRuntimeManifest(binaryPath) {
   try {
     const manifestPath = path.join(path.dirname(path.resolve(binaryPath)), 'lowcon-runtime.json');
     if (!fs.existsSync(manifestPath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const raw = fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const family =
       typeof parsed.family === 'string' && VALID_RUNTIME_FAMILIES.has(parsed.family.trim().toLowerCase())

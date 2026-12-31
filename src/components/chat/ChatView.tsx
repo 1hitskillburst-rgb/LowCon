@@ -2025,7 +2025,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             {' · '}
                             <span
                               style={{ color: getTpsColorVar(msg.tokensPerSecond) }}
-                              className="font-semibold tabular-nums"
+                              className="whitespace-nowrap font-semibold tabular-nums"
                             >
                               {msg.tokensPerSecond.toFixed(1)} tok/s
                             </span>

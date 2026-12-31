@@ -1461,11 +1461,12 @@ test('localGgufRunner supports multi-runtime families (standard, prism, dory, lo
     fs.writeFileSync(stockExe, 'stub');
     fs.writeFileSync(
       path.join(prismDir, 'lowcon-runtime.json'),
-      JSON.stringify({
-        family: 'prism',
-        label: 'PrismML + Loyal (CUDA 13.5)',
-        supports: ['prism', 'loyal'],
-      }),
+      '\uFEFF' +
+        JSON.stringify({
+          family: 'prism',
+          label: 'PrismML + Loyal (CUDA 13.5)',
+          supports: ['prism', 'loyal'],
+        }),
     );
 
     const commonOpts = {

@@ -103,6 +103,12 @@ const QUANT_FILENAME_PATTERNS = [
   ['q3_k_s', 'Q3_K_S'],
   ['q2_k_l', 'Q2_K_L'],
   ['q2_k', 'Q2_K'],
+  ['ptq1_0', 'PTQ1_0'],
+  ['ptq1_g', 'PTQ1_G'],
+  ['ptq1g', 'PTQ1_G'],
+  ['pq2_0', 'PQ2_0'],
+  ['nvfp4', 'NVFP4'],
+  ['q2_0', 'Q2_0'],
   ['tq2_0', 'TQ2_0'],
   ['tq1_0', 'TQ1_0'],
   ['bf16', 'BF16'],
@@ -466,6 +472,8 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
     typeof rawFileType === 'number' ? fileTypeToQuantization(rawFileType) : 'Unknown';
   if (quantization === 'Unknown') {
     quantization = detectQuantizationFromFilename(defaultName) || 'Unknown';
+  } else if (quantization === 'TQ1_0' && /ptq1[_-]?0/i.test(defaultName)) {
+    quantization = 'PTQ1_0';
   }
 
   const chatTemplate =
@@ -1091,10 +1099,13 @@ function scanGgufFolder(rootDir, options = {}) {
       continue;
     }
 
-    const quant =
+    let quant =
       (parsed && parsed.quantization && parsed.quantization !== 'Unknown'
         ? parsed.quantization
         : detectQuantizationFromFilename(file.filename)) || 'Unknown';
+    if (quant === 'TQ1_0' && /ptq1[_-]?0/i.test(file.filename)) {
+      quant = 'PTQ1_0';
+    }
     const baseName = extractRepoDisplayName(
       file.relativePath,
       file.filename,
