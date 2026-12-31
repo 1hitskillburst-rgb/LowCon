@@ -80,6 +80,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
   const [runtime, setRuntime] = useState<LocalImageRuntimeStatus | null>(null);
   const [models, setModels] = useState<LocalImageModelProfile[]>([]);
   const [textEncoders, setTextEncoders] = useState<LocalImageAuxFile[]>([]);
+  const [visionProjectors, setVisionProjectors] = useState<LocalImageAuxFile[]>([]);
   const [vaes, setVaes] = useState<LocalImageAuxFile[]>([]);
   const [isScanning, setIsScanning] = useState(false);
   const [isLoadingModelId, setIsLoadingModelId] = useState<string | null>(null);
@@ -118,6 +119,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
         if (res.ok) {
           setModels(res.models);
           setTextEncoders(res.textEncoders);
+          setVisionProjectors(res.visionProjectors ?? []);
           setVaes(res.vaes);
           onDiscoveredModelsChange?.(res.models);
           if (!settings.selectedModelId && res.models.length > 0) {
@@ -243,6 +245,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
         modelPath: cfg.modelPath,
         kind: cfg.kind,
         textEncoderPath: cfg.textEncoderPath,
+        visionProjectorPath: cfg.visionProjectorPath,
         vaePath: cfg.vaePath,
         diffusionFlashAttn: cfg.diffusionFlashAttn,
         offloadTextEncoderToCpu: cfg.offloadTextEncoderToCpu,
@@ -989,6 +992,38 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
                               />
                             </span>
                           </label>
+                          {visionProjectors.length > 0 && (
+                            <label className="space-y-1 sm:col-span-2">
+                              <span className="block text-[11px] text-[var(--lc-mute)]">
+                                Vision Projector (--llm_vision, optional — improves image editing)
+                              </span>
+                              <span className="relative flex items-center">
+                                <select
+                                  value={
+                                    settings.modelOverrides?.[m.id]?.visionProjectorPath ??
+                                    m.visionProjectorPath ??
+                                    ''
+                                  }
+                                  onChange={(e) =>
+                                    patchModelOverride(m.id, { visionProjectorPath: e.target.value })
+                                  }
+                                  className={`${SELECT_CLASS} w-full`}
+                                >
+                                  <option value="">None selected</option>
+                                  {visionProjectors.map((vp) => (
+                                    <option key={vp.path} value={vp.path}>
+                                      {vp.filename}
+                                      {vp.source === 'llm_dir' ? ' (LLM folder)' : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                                <ChevronDown
+                                  className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--lc-mute)]"
+                                  aria-hidden="true"
+                                />
+                              </span>
+                            </label>
+                          )}
                         </>
                       )}
                       <label className="space-y-1">

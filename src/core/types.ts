@@ -489,6 +489,7 @@ export interface LocalGgufSettings {
 
 export interface LocalImageModelOverride {
   textEncoderPath?: string;
+  visionProjectorPath?: string;
   vaePath?: string;
   steps?: number;
   cfgScale?: number;
@@ -521,6 +522,8 @@ export interface LocalImageModelProfile {
   sizeBytes: number;
   textEncoderPath?: string;
   textEncoderSource?: 'image_dir' | 'llm_dir' | 'manual';
+  visionProjectorPath?: string;
+  visionProjectorSource?: 'image_dir' | 'llm_dir' | 'manual';
   vaePath?: string;
   isTurbo: boolean;
   defaultSigmas?: string;
@@ -549,6 +552,8 @@ export interface GeneratedImageArtifact {
   sessionId?: string;
   messageId?: string;
   generationMs?: number;
+  isEdit?: boolean;
+  sourceImageId?: string;
 }
 
 export interface SwarmSettings {

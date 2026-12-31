@@ -1989,6 +1989,7 @@ async function handleLocalImageRoute(req, res, urlPath, parsedReqUrl) {
         modelPath: typeof body.modelPath === 'string' ? body.modelPath : '',
         kind: body.kind === 'checkpoint' ? 'checkpoint' : 'diffusion',
         textEncoderPath: typeof body.textEncoderPath === 'string' ? body.textEncoderPath : '',
+        visionProjectorPath: typeof body.visionProjectorPath === 'string' ? body.visionProjectorPath : '',
         vaePath: typeof body.vaePath === 'string' ? body.vaePath : '',
         diffusionFlashAttn: body.diffusionFlashAttn !== false,
         offloadTextEncoderToCpu: body.offloadTextEncoderToCpu === true,
@@ -2005,7 +2006,7 @@ async function handleLocalImageRoute(req, res, urlPath, parsedReqUrl) {
       return;
     }
     if (urlPath === '/api/local-image/generate' && method === 'POST') {
-      const body = await readJsonBody(req, 2 * 1024 * 1024);
+      const body = await readJsonBody(req, 16 * 1024 * 1024);
       const controller = new AbortController();
       const onClose = () => {
         if (!res.writableEnded) controller.abort();
@@ -2022,6 +2023,9 @@ async function handleLocalImageRoute(req, res, urlPath, parsedReqUrl) {
           cfgScale: typeof body.cfgScale === 'number' ? body.cfgScale : undefined,
           seed: typeof body.seed === 'number' ? body.seed : -1,
           sigmas: typeof body.sigmas === 'string' ? body.sigmas : '',
+          sourceImageDataUrl: typeof body.sourceImageDataUrl === 'string' ? body.sourceImageDataUrl : '',
+          sourceImageId: typeof body.sourceImageId === 'string' ? body.sourceImageId : '',
+          strength: typeof body.strength === 'number' && Number.isFinite(body.strength) ? body.strength : 0.75,
           sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
           messageId: typeof body.messageId === 'string' ? body.messageId : undefined,
           sdServerPath: typeof body.sdServerPath === 'string' ? body.sdServerPath : undefined,
@@ -2030,6 +2034,7 @@ async function handleLocalImageRoute(req, res, urlPath, parsedReqUrl) {
           modelPath: typeof body.modelPath === 'string' ? body.modelPath : '',
           kind: body.kind === 'checkpoint' ? 'checkpoint' : 'diffusion',
           textEncoderPath: typeof body.textEncoderPath === 'string' ? body.textEncoderPath : '',
+          visionProjectorPath: typeof body.visionProjectorPath === 'string' ? body.visionProjectorPath : '',
           vaePath: typeof body.vaePath === 'string' ? body.vaePath : '',
           diffusionFlashAttn: body.diffusionFlashAttn !== false,
           offloadTextEncoderToCpu: body.offloadTextEncoderToCpu === true,

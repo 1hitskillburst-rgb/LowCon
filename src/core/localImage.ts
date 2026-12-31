@@ -51,13 +51,21 @@ export const GENERATE_IMAGE_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: GENERATE_IMAGE_TOOL_NAME,
     description:
-      'Generate a local image using the configured on-device image model (stable-diffusion.cpp). Saves the PNG to Library > Images automatically and displays it inline in chat. Write a rich, detailed visual prompt.',
+      'Generate a new local image OR edit an existing image using the configured on-device image model (stable-diffusion.cpp). Saves the PNG to Library > Images automatically and displays it inline in chat. For editing a user-attached image set source_image to "latest_attached"; for editing the most recent generated image set source_image to "latest_generated" or its image ID.',
     parameters: {
       type: 'object',
       properties: {
         prompt: {
           type: 'string',
-          description: 'Detailed visual description of the image to generate.',
+          description: 'Detailed visual description of the image to generate, or the edit instruction when source_image is set.',
+        },
+        source_image: {
+          type: 'string',
+          description: 'Optional image to edit: "latest_attached" (user-uploaded image in chat), "latest_generated", or a generated image ID (img_...).',
+        },
+        strength: {
+          type: 'number',
+          description: 'Optional edit strength from 0.05 to 1.0 when editing (lower keeps more of the original; default 0.75).',
         },
         negative_prompt: {
           type: 'string',
@@ -92,6 +100,8 @@ export const GENERATE_IMAGE_TOOL_DEFINITION: ToolDefinition = {
 export interface ParsedGenerateImageArgs {
   prompt: string;
   negativePrompt: string;
+  sourceImage?: string;
+  strength?: number;
   width?: number;
   height?: number;
   steps?: number;
@@ -135,12 +145,22 @@ export function parseGenerateImageArgs(
     obj.seed !== undefined && Number.isFinite(Number(obj.seed))
       ? Math.round(Number(obj.seed))
       : undefined;
+  const sourceImage =
+    typeof obj.source_image === 'string' && obj.source_image.trim()
+      ? obj.source_image.trim().slice(0, 128)
+      : undefined;
+  const strength =
+    obj.strength !== undefined && Number.isFinite(Number(obj.strength))
+      ? Math.min(1, Math.max(0.05, Number(obj.strength)))
+      : undefined;
 
   return {
     ok: true,
     value: {
       prompt,
       negativePrompt: typeof obj.negative_prompt === 'string' ? obj.negative_prompt.trim() : '',
+      ...(sourceImage ? { sourceImage } : {}),
+      ...(strength !== undefined ? { strength } : {}),
       ...(width !== undefined ? { width } : {}),
       ...(height !== undefined ? { height } : {}),
       ...(steps !== undefined ? { steps } : {}),
@@ -178,6 +198,9 @@ function sanitizeModelOverride(raw: unknown): LocalImageModelOverride | null {
   const out: LocalImageModelOverride = {};
   if (typeof obj.textEncoderPath === 'string' && obj.textEncoderPath.trim()) {
     out.textEncoderPath = obj.textEncoderPath.trim().slice(0, 1024);
+  }
+  if (typeof obj.visionProjectorPath === 'string' && obj.visionProjectorPath.trim()) {
+    out.visionProjectorPath = obj.visionProjectorPath.trim().slice(0, 1024);
   }
   if (typeof obj.vaePath === 'string' && obj.vaePath.trim()) {
     out.vaePath = obj.vaePath.trim().slice(0, 1024);
@@ -295,6 +318,7 @@ export function resolveEffectiveImageModelConfig(
     modelPath: model.filePath,
     kind: model.kind,
     textEncoderPath: ov?.textEncoderPath || model.textEncoderPath || '',
+    visionProjectorPath: ov?.visionProjectorPath || model.visionProjectorPath || '',
     vaePath: ov?.vaePath || model.vaePath || '',
     steps: ov?.steps ?? (model.isTurbo ? model.defaultSteps : settings?.defaultSteps ?? model.defaultSteps),
     cfgScale:
@@ -332,6 +356,7 @@ export interface LocalImageRuntimeStatus {
   modelPath: string;
   kind: 'diffusion' | 'checkpoint';
   textEncoderPath?: string;
+  visionProjectorPath?: string;
   vaePath?: string;
   backendVariant: string;
   lastError?: string;
@@ -359,6 +384,7 @@ export interface LocalImageScanResult {
   modelsDirExists: boolean;
   models: LocalImageModelProfile[];
   textEncoders: LocalImageAuxFile[];
+  visionProjectors?: LocalImageAuxFile[];
   vaes: LocalImageAuxFile[];
   defaultModelsDir: string;
   error?: string;
@@ -429,6 +455,7 @@ export async function loadLocalImageModelApi(params: {
   modelPath: string;
   kind: 'diffusion' | 'checkpoint';
   textEncoderPath?: string;
+  visionProjectorPath?: string;
   vaePath?: string;
   diffusionFlashAttn?: boolean;
   offloadTextEncoderToCpu?: boolean;
@@ -461,6 +488,9 @@ export async function generateLocalImageApi(params: {
   cfgScale?: number;
   seed?: number;
   sigmas?: string;
+  sourceImageDataUrl?: string;
+  sourceImageId?: string;
+  strength?: number;
   sessionId?: string;
   messageId?: string;
   sdServerPath?: string;
@@ -469,6 +499,7 @@ export async function generateLocalImageApi(params: {
   modelPath: string;
   kind: 'diffusion' | 'checkpoint';
   textEncoderPath?: string;
+  visionProjectorPath?: string;
   vaePath?: string;
   diffusionFlashAttn?: boolean;
   offloadTextEncoderToCpu?: boolean;

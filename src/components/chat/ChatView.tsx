@@ -841,6 +841,7 @@ interface ChatViewProps {
   onOpenFilePreview: (file: GeneratedFileArtifact) => void;
   onOpenLibraryImages?: () => void;
   onRegenerateGeneratedImage?: (image: GeneratedImageArtifact, newSeed?: boolean) => void;
+  onEditGeneratedImage?: (image: GeneratedImageArtifact) => void;
   onSaveGeneratedImageToProject?: (image: GeneratedImageArtifact) => void;
   activeSwarmRunId?: string | null;
   onOpenSwarmInspector?: (messageId: string, runId?: string) => void;
@@ -931,6 +932,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenFilePreview,
   onOpenLibraryImages,
   onRegenerateGeneratedImage,
+  onEditGeneratedImage,
   onSaveGeneratedImageToProject,
   activeSwarmRunId,
   onOpenSwarmInspector,
@@ -2513,9 +2515,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 </button>
                                 <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--lc-mute)]">
                                   <span className="truncate tabular-nums">
-                                    {img.width}×{img.height} · {img.steps} steps · seed {img.seed}
+                                    {img.width}×{img.height} · {img.steps} steps
+                                    {img.generationMs ? ` · ${Math.round(img.generationMs / 1000)}s` : ''}
+                                    {img.isEdit ? ' · Edited' : ''}
                                   </span>
                                   <div className="flex shrink-0 items-center gap-0.5">
+                                    {onEditGeneratedImage && (
+                                      <button
+                                        type="button"
+                                        aria-label="Edit image"
+                                        title="Edit this image in chat"
+                                        onClick={() => onEditGeneratedImage(img)}
+                                        className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       aria-label="Download image"

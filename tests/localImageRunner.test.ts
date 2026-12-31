@@ -62,11 +62,17 @@ test('localImageRunner classifies files, auto-pairs Qwen-Image-2.1 with reused L
     assert.equal(sdxl.kind, 'checkpoint');
     assert.equal(sdxl.needsTextEncoder, false);
 
-    // mmproj must never show up as a text encoder
+    // mmproj must never show up as a text encoder, and should classify as vision_projector
     assert.equal(
       res.textEncoders.some((te: { filename: string }) => te.filename.includes('mmproj')),
       false,
     );
+    assert.equal(
+      res.visionProjectors.some((vp: { filename: string }) => vp.filename.includes('mmproj')),
+      true,
+    );
+    assert.equal(qwenModel.visionProjectorPath, path.resolve(mmprojFile));
+    assert.equal(qwenModel.visionProjectorSource, 'llm_dir');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -429,7 +435,70 @@ test('LibraryView keeps Images and Files strictly separated into two tabs', () =
   );
   assert.ok(filesHtml.includes('data-testid="library-file-card-wf_1"'));
   assert.ok(filesHtml.includes('notes.md'));
+  assert.ok(filesHtml.includes('data-testid="file-type-icon-markdown"'));
   assert.equal(filesHtml.includes('Cybernetic wolf in Tokyo'), false);
+});
+
+test('image editing args, real seed resolution, data URL validation, and --llm_vision flag work cleanly', () => {
+  const argsWithVision = localImageRunner.buildSdServerArgs({
+    port: 8370,
+    modelPath: 'C:/models/qwen-image-2.1-Q4_K_M.gguf',
+    kind: 'diffusion',
+    textEncoderPath: 'C:/models/Qwen3-VL-8B.gguf',
+    visionProjectorPath: 'C:/models/mmproj-Qwen3-VL-8B-f16.gguf',
+    vaePath: 'C:/models/qwen_image_2.1_vae_bf16.safetensors',
+  });
+  assert.ok(argsWithVision.includes('--llm_vision'));
+  assert.ok(argsWithVision.includes('C:/models/mmproj-Qwen3-VL-8B-f16.gguf'));
+
+  // Negative seed resolves to a real positive 31-bit integer
+  const randomSeedBuilt = localImageRunner.buildTxt2ImgPayload({ prompt: 'cabin', seed: -1 });
+  assert.ok(Number.isInteger(randomSeedBuilt.seed) && randomSeedBuilt.seed >= 1);
+  assert.equal(randomSeedBuilt.payload.seed, randomSeedBuilt.seed);
+
+  // Explicit seed preserved
+  const fixedSeedBuilt = localImageRunner.buildTxt2ImgPayload({ prompt: 'cabin', seed: 12345 });
+  assert.equal(fixedSeedBuilt.seed, 12345);
+
+  // Data URL validation
+  const fakePngB64 = Buffer.alloc(64, 9).toString('base64');
+  const validImg = localImageRunner.parseSourceImageDataUrl(`data:image/png;base64,${fakePngB64}`);
+  assert.ok(validImg && validImg.mimeType === 'image/png');
+  assert.equal(localImageRunner.parseSourceImageDataUrl('data:text/html;base64,PGh0bWw+'), null);
+  assert.equal(localImageRunner.parseSourceImageDataUrl('not-a-data-url'), null);
+
+  // Reload required when visionProjectorPath changes
+  const running = {
+    status: 'ready',
+    child: {},
+    port: 8370,
+    modelPath: 'a.gguf',
+    kind: 'diffusion',
+    textEncoderPath: 'te.gguf',
+    visionProjectorPath: '',
+    vaePath: 'vae.safetensors',
+    diffusionFlashAttn: true,
+    offloadTextEncoderToCpu: false,
+    vaeTiling: true,
+    threads: null,
+  };
+  assert.equal(
+    localImageRunner.shouldReloadImageServer(running, {
+      ...running,
+      visionProjectorPath: 'mmproj.gguf',
+    }),
+    true,
+  );
+
+  // Tool arg parser supports source_image & clamped strength
+  const parsedEdit = parseGenerateImageArgs(
+    JSON.stringify({ prompt: 'add snow', source_image: 'latest_attached', strength: 2.5 }),
+  );
+  assert.equal(parsedEdit.ok, true);
+  if (parsedEdit.ok) {
+    assert.equal(parsedEdit.value.sourceImage, 'latest_attached');
+    assert.equal(parsedEdit.value.strength, 1);
+  }
 });
 
 test('resolveAutoImageDefaults adapts to model type and GPU VRAM cleanly', () => {

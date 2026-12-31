@@ -628,7 +628,7 @@ const TIER1_POLICY_BULLETS: Record<string, string> = {
   [COMPARE_FILES_TOOL_NAME]: `- \`${COMPARE_FILES_TOOL_NAME}\`: Compute a deterministic unified diff and exact line change counts between two files or text snippets.`,
   [WEB_SEARCH_TOOL_NAME]: `- \`${WEB_SEARCH_TOOL_NAME}\`: Search the live web for current facts, documentation, or references. Avoid guessing a year in queries unless the user specified one. Cite source URLs clearly in your answer; note if a fallback provider (e.g. Wikipedia) was used.`,
   [FETCH_WEBPAGE_TOOL_NAME]: `- \`${FETCH_WEBPAGE_TOOL_NAME}\`: Read clean extracted text from one public URL returned by \`${WEB_SEARCH_TOOL_NAME}\` when snippets aren't enough.`,
-  [GENERATE_IMAGE_TOOL_NAME]: `- \`${GENERATE_IMAGE_TOOL_NAME}\`: Generate a local PNG image with the user's configured image model and save it to Library › Images.`,
+  [GENERATE_IMAGE_TOOL_NAME]: `- \`${GENERATE_IMAGE_TOOL_NAME}\`: Generate a new local PNG image or edit an attached/generated image (\`source_image\`: \`"latest_attached"\`, \`"latest_generated"\`, or an image ID) and save it to Library › Images.`,
 };
 
 /**

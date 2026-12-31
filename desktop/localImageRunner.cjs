@@ -238,7 +238,7 @@ function classifyImageModelFile(filePath, relPath = '') {
   const base = path.basename(filePath).toLowerCase();
   const combined = `${relPath} ${base}`.toLowerCase();
   if (!base.endsWith('.gguf') && !base.endsWith('.safetensors')) return 'ignore';
-  if (base.includes('mmproj')) return 'ignore';
+  if (base.includes('mmproj')) return 'vision_projector';
   if (base.includes('vae') || /^ae(\.[a-z0-9]+)?\.safetensors$/i.test(base) || base === 'ae.safetensors') {
     return 'vae';
   }
@@ -382,6 +382,34 @@ function pickBestVae(modelFile, vaes) {
   return sameDir[0] || null;
 }
 
+function pickBestVisionProjector(modelFile, visionProjectors) {
+  if (!visionProjectors.length) return null;
+  const modelKey = `${modelFile.relativePath} ${modelFile.filename}`.toLowerCase();
+  const modelDir = path.dirname(modelFile.path).toLowerCase();
+
+  if (detectQwenImage21(modelKey)) {
+    const qwenMatches = visionProjectors.filter((vp) =>
+      /qwen[-_]?3[-_]?vl.*8b/i.test(`${vp.relativePath} ${vp.filename}`),
+    );
+    const pool = qwenMatches.length
+      ? qwenMatches
+      : visionProjectors.filter((vp) => /qwen[-_]?3[-_]?vl|qwen[-_]?2\.5[-_]?vl/i.test(vp.filename));
+    if (pool.length) {
+      pool.sort((a, b) => {
+        const aSame = path.dirname(a.path).toLowerCase() === modelDir ? 0 : 1;
+        const bSame = path.dirname(b.path).toLowerCase() === modelDir ? 0 : 1;
+        if (aSame !== bSame) return aSame - bSame;
+        const aF16 = /f16|bf16/i.test(a.filename) ? 0 : 1;
+        const bF16 = /f16|bf16/i.test(b.filename) ? 0 : 1;
+        if (aF16 !== bF16) return aF16 - bF16;
+        return a.sizeBytes - b.sizeBytes;
+      });
+      return pool[0];
+    }
+  }
+  return visionProjectors.find((vp) => path.dirname(vp.path).toLowerCase() === modelDir) || null;
+}
+
 function scanLocalImageModels({ imageModelsDir, llmModelsDir } = {}) {
   const targetDir =
     imageModelsDir && typeof imageModelsDir === 'string' && imageModelsDir.trim()
@@ -396,13 +424,18 @@ function scanLocalImageModels({ imageModelsDir, llmModelsDir } = {}) {
 
   const diffusionFiles = [];
   const textEncoders = [];
+  const visionProjectors = [];
   const vaes = [];
   const seenTePaths = new Set();
+  const seenVpPaths = new Set();
 
   for (const file of rawImageFiles) {
     const role = classifyImageModelFile(file.path, file.relativePath);
     if (role === 'vae') {
       vaes.push({ ...file, source: 'image_dir' });
+    } else if (role === 'vision_projector') {
+      seenVpPaths.add(file.path.toLowerCase());
+      visionProjectors.push({ ...file, source: 'image_dir' });
     } else if (role === 'text_encoder') {
       seenTePaths.add(file.path.toLowerCase());
       textEncoders.push({ ...file, source: 'image_dir' });
@@ -411,11 +444,17 @@ function scanLocalImageModels({ imageModelsDir, llmModelsDir } = {}) {
     }
   }
 
-  // Also allow reusing matching text encoder GGUFs (e.g., Qwen3-VL-8B-Instruct) already in LLM folder
+  // Also allow reusing matching text encoder & vision projector GGUFs already in LLM folder
   for (const file of rawLlmFiles) {
     if (!file.filename.toLowerCase().endsWith('.gguf')) continue;
-    if (file.filename.toLowerCase().includes('mmproj')) continue;
-    if (classifyImageModelFile(file.path, file.relativePath) === 'text_encoder') {
+    const role = classifyImageModelFile(file.path, file.relativePath);
+    if (role === 'vision_projector') {
+      const key = file.path.toLowerCase();
+      if (!seenVpPaths.has(key)) {
+        seenVpPaths.add(key);
+        visionProjectors.push({ ...file, source: 'llm_dir' });
+      }
+    } else if (role === 'text_encoder') {
       const key = file.path.toLowerCase();
       if (!seenTePaths.has(key)) {
         seenTePaths.add(key);
@@ -428,6 +467,7 @@ function scanLocalImageModels({ imageModelsDir, llmModelsDir } = {}) {
     const isQwen21 = detectQwenImage21(`${file.relativePath} ${file.filename}`);
     const isTurbo = detectIsTurboModel(`${file.relativePath} ${file.filename}`);
     const pairedTe = file.role === 'diffusion' ? pickBestTextEncoder(file, textEncoders) : null;
+    const pairedVp = file.role === 'diffusion' ? pickBestVisionProjector(file, visionProjectors) : null;
     const pairedVae = file.role === 'diffusion' ? pickBestVae(file, vaes) : null;
 
     return {
@@ -440,6 +480,8 @@ function scanLocalImageModels({ imageModelsDir, llmModelsDir } = {}) {
       sizeBytes: file.sizeBytes,
       textEncoderPath: pairedTe ? pairedTe.path : undefined,
       textEncoderSource: pairedTe ? pairedTe.source : undefined,
+      visionProjectorPath: pairedVp ? pairedVp.path : undefined,
+      visionProjectorSource: pairedVp ? pairedVp.source : undefined,
       vaePath: pairedVae ? pairedVae.path : undefined,
       isTurbo,
       defaultSigmas: isQwen21 && isTurbo ? 'qwen-image-2.1-turbo' : undefined,
@@ -458,6 +500,7 @@ function scanLocalImageModels({ imageModelsDir, llmModelsDir } = {}) {
     modelsDirExists: isDirectory(targetDir),
     models,
     textEncoders,
+    visionProjectors,
     vaes,
     defaultModelsDir: getDefaultImageModelsDir(),
   };
@@ -484,6 +527,7 @@ function buildSdServerArgs({
   modelPath,
   kind = 'diffusion',
   textEncoderPath = '',
+  visionProjectorPath = '',
   vaePath = '',
   diffusionFlashAttn = true,
   offloadTextEncoderToCpu = false,
@@ -510,6 +554,9 @@ function buildSdServerArgs({
     if (textEncoderPath) {
       args.push('--llm', textEncoderPath);
     }
+    if (visionProjectorPath) {
+      args.push('--llm_vision', visionProjectorPath);
+    }
     if (vaePath) {
       args.push('--vae', vaePath);
     }
@@ -535,6 +582,7 @@ function shouldReloadImageServer(state, next) {
   if (state.modelPath !== next.modelPath) return true;
   if ((state.kind || 'diffusion') !== (next.kind || 'diffusion')) return true;
   if ((state.textEncoderPath || '') !== (next.textEncoderPath || '')) return true;
+  if ((state.visionProjectorPath || '') !== (next.visionProjectorPath || '')) return true;
   if ((state.vaePath || '') !== (next.vaePath || '')) return true;
   if (Boolean(state.diffusionFlashAttn) !== Boolean(next.diffusionFlashAttn)) return true;
   if (Boolean(state.offloadTextEncoderToCpu) !== Boolean(next.offloadTextEncoderToCpu)) return true;
@@ -554,6 +602,7 @@ let runnerState = {
   modelPath: '',
   kind: 'diffusion',
   textEncoderPath: '',
+  visionProjectorPath: '',
   vaePath: '',
   diffusionFlashAttn: true,
   offloadTextEncoderToCpu: false,
@@ -644,6 +693,7 @@ async function stopImageServer() {
   runnerState.modelName = '';
   runnerState.modelPath = '';
   runnerState.textEncoderPath = '';
+  runnerState.visionProjectorPath = '';
   runnerState.vaePath = '';
   if (child) {
     await waitForProcessExit(child);
@@ -659,6 +709,7 @@ async function ensureImageServerLoadedInternal(params = {}) {
     modelPath,
     kind = 'diffusion',
     textEncoderPath = '',
+    visionProjectorPath = '',
     vaePath = '',
     diffusionFlashAttn = true,
     offloadTextEncoderToCpu = false,
@@ -681,11 +732,16 @@ async function ensureImageServerLoadedInternal(params = {}) {
     return { ok: false, error: 'Selected image model file does not exist on disk.' };
   }
   const cleanTe = textEncoderPath && isRegularFile(textEncoderPath) ? path.resolve(textEncoderPath) : '';
+  const cleanVp =
+    visionProjectorPath && isRegularFile(visionProjectorPath) ? path.resolve(visionProjectorPath) : '';
   const cleanVae = vaePath && isRegularFile(vaePath) ? path.resolve(vaePath) : '';
   const cleanModel = path.resolve(modelPath);
 
   if (textEncoderPath && !cleanTe) {
     return { ok: false, error: `Text encoder file not found: ${textEncoderPath}` };
+  }
+  if (visionProjectorPath && !cleanVp) {
+    return { ok: false, error: `Vision projector file not found: ${visionProjectorPath}` };
   }
   if (vaePath && !cleanVae) {
     return { ok: false, error: `VAE file not found: ${vaePath}` };
@@ -701,6 +757,7 @@ async function ensureImageServerLoadedInternal(params = {}) {
     modelPath: cleanModel,
     kind: kind === 'checkpoint' ? 'checkpoint' : 'diffusion',
     textEncoderPath: cleanTe,
+    visionProjectorPath: cleanVp,
     vaePath: cleanVae,
     diffusionFlashAttn: diffusionFlashAttn !== false,
     offloadTextEncoderToCpu: Boolean(offloadTextEncoderToCpu),
@@ -738,6 +795,7 @@ async function ensureImageServerLoadedInternal(params = {}) {
   runnerState.modelPath = cleanModel;
   runnerState.kind = nextConfig.kind;
   runnerState.textEncoderPath = cleanTe;
+  runnerState.visionProjectorPath = cleanVp;
   runnerState.vaePath = cleanVae;
   runnerState.diffusionFlashAttn = nextConfig.diffusionFlashAttn;
   runnerState.offloadTextEncoderToCpu = nextConfig.offloadTextEncoderToCpu;
@@ -903,6 +961,122 @@ function writeLibraryIndex(accountId, items, overrideRoot) {
   fs.renameSync(tmpPath, indexPath);
 }
 
+function postMultipartLoopback(
+  port,
+  urlPath,
+  fields,
+  fileField,
+  timeoutMs = DEFAULT_GENERATE_TIMEOUT_MS,
+  signal,
+) {
+  return new Promise((resolve, reject) => {
+    const boundary = `----LowConBoundary${crypto.randomBytes(12).toString('hex')}`;
+    const parts = [];
+    for (const [key, value] of Object.entries(fields || {})) {
+      if (value === undefined || value === null || value === '') continue;
+      parts.push(
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${String(value)}\r\n`,
+          'utf8',
+        ),
+      );
+    }
+    if (fileField && fileField.buffer) {
+      parts.push(
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="${fileField.name}"; filename="${fileField.filename}"\r\nContent-Type: ${fileField.mimeType}\r\n\r\n`,
+          'utf8',
+        ),
+      );
+      parts.push(fileField.buffer);
+      parts.push(Buffer.from('\r\n', 'utf8'));
+    }
+    parts.push(Buffer.from(`--${boundary}--\r\n`, 'utf8'));
+    const body = Buffer.concat(parts);
+
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: urlPath,
+        method: 'POST',
+        headers: {
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'Content-Length': body.length,
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          resolve({ status: res.statusCode || 0, text: Buffer.concat(chunks).toString('utf8') });
+        });
+      },
+    );
+
+    const onAbort = () => {
+      req.destroy(new Error('Image generation cancelled.'));
+    };
+    if (signal) {
+      if (signal.aborted) {
+        req.destroy(new Error('Image generation cancelled.'));
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    req.on('close', () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    });
+    req.on('timeout', () => {
+      req.destroy(new Error(`Image generation timed out after ${Math.round(timeoutMs / 1000)}s.`));
+    });
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+}
+
+const MAX_SOURCE_IMAGE_BYTES = 12 * 1024 * 1024;
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+
+function parseSourceImageDataUrl(dataUrl) {
+  if (typeof dataUrl !== 'string') return null;
+  const trimmed = dataUrl.trim();
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+  if (!match) return null;
+  const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  if (!ALLOWED_IMAGE_MIMES.has(mimeType)) return null;
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (buffer.length < 32 || buffer.length > MAX_SOURCE_IMAGE_BYTES) return null;
+  const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
+  return { buffer, mimeType, filename: `source.${ext}`, base64: buffer.toString('base64') };
+}
+
+function resolveEffectiveSeed(seed) {
+  const num = Number(seed);
+  if (Number.isFinite(num) && Math.round(num) >= 0) {
+    return Math.round(num);
+  }
+  return crypto.randomInt(1, 2147483647);
+}
+
+function extractSeedFromSdInfo(infoRaw, fallbackSeed) {
+  if (typeof infoRaw === 'string' && infoRaw.trim()) {
+    try {
+      const parsed = JSON.parse(infoRaw);
+      if (parsed && Number.isFinite(Number(parsed.seed)) && Math.round(Number(parsed.seed)) >= 0) {
+        return Math.round(Number(parsed.seed));
+      }
+    } catch {
+      // ignore non-JSON info
+    }
+  } else if (infoRaw && typeof infoRaw === 'object' && Number.isFinite(Number(infoRaw.seed)) && Math.round(Number(infoRaw.seed)) >= 0) {
+    return Math.round(Number(infoRaw.seed));
+  }
+  return fallbackSeed;
+}
+
 function saveGeneratedImagePng({
   accountId = 'default',
   pngBuffer,
@@ -919,6 +1093,8 @@ function saveGeneratedImagePng({
   sessionId,
   messageId,
   generationMs,
+  isEdit,
+  sourceImageId,
   overrideRoot,
 }) {
   const id = `img_${crypto.randomBytes(8).toString('hex')}`;
@@ -950,6 +1126,8 @@ function saveGeneratedImagePng({
     ...(sessionId ? { sessionId: String(sessionId) } : {}),
     ...(messageId ? { messageId: String(messageId) } : {}),
     ...(Number.isFinite(generationMs) ? { generationMs: Math.round(generationMs) } : {}),
+    ...(isEdit ? { isEdit: true } : {}),
+    ...(sourceImageId ? { sourceImageId: String(sourceImageId) } : {}),
   };
 
   const existing = readLibraryIndex(cleanAccount, overrideRoot);
@@ -1033,7 +1211,7 @@ function buildTxt2ImgPayload({
   const safeH = Math.min(2048, Math.max(256, Math.round((Number(height) || 1024) / 64) * 64));
   const safeSteps = Math.min(100, Math.max(1, Math.round(Number(steps) || 20)));
   const safeCfg = Math.min(30, Math.max(0, Number.isFinite(Number(cfgScale)) ? Number(cfgScale) : 4.0));
-  const safeSeed = Number.isFinite(Number(seed)) ? Math.round(Number(seed)) : -1;
+  const safeSeed = resolveEffectiveSeed(seed);
   const cleanSigmas = sigmas && SAFE_SIGMAS_RE.test(String(sigmas).trim()) ? String(sigmas).trim() : '';
 
   const payload = {
@@ -1064,6 +1242,9 @@ async function generateImage(params = {}) {
     cfgScale = 4.0,
     seed = -1,
     sigmas = '',
+    sourceImageDataUrl = '',
+    sourceImageId = '',
+    strength = 0.75,
     sessionId,
     messageId,
     overrideRoot,
@@ -1078,6 +1259,29 @@ async function generateImage(params = {}) {
     return { ok: false, error: err.message };
   }
 
+  // Optional source image for local image editing (strictly validated data URL or account-scoped Library ID)
+  let sourceImage = null;
+  let resolvedSourceImageId = '';
+  if (sourceImageDataUrl) {
+    sourceImage = parseSourceImageDataUrl(sourceImageDataUrl);
+    if (!sourceImage) {
+      return { ok: false, error: 'Invalid source image data URL (expected PNG, JPEG, or WebP under 12 MB).' };
+    }
+  } else if (sourceImageId) {
+    const srcPath = getGeneratedImagePath(accountId, sourceImageId, overrideRoot);
+    if (!srcPath) {
+      return { ok: false, error: `Source image not found in Library: ${sourceImageId}` };
+    }
+    const buf = fs.readFileSync(srcPath);
+    if (buf.length > MAX_SOURCE_IMAGE_BYTES) {
+      return { ok: false, error: 'Source image exceeds 12 MB limit.' };
+    }
+    sourceImage = { buffer: buf, mimeType: 'image/png', filename: `${sourceImageId}.png`, base64: buf.toString('base64') };
+    resolvedSourceImageId = String(sourceImageId);
+  }
+  const safeStrength = Math.min(1, Math.max(0.05, Number.isFinite(Number(strength)) ? Number(strength) : 0.75));
+  const isEdit = Boolean(sourceImage);
+
   const loadRes = await ensureImageServerLoaded(loadParams);
   if (!loadRes.ok) {
     return { ok: false, error: loadRes.error };
@@ -1085,33 +1289,80 @@ async function generateImage(params = {}) {
 
   let resp;
   try {
-    resp = await postJsonLoopback(
-      loadRes.port,
-      '/sdapi/v1/txt2img',
-      built.payload,
-      DEFAULT_GENERATE_TIMEOUT_MS,
-      signal,
-    );
-    if (resp.status === 404) {
-      const extraArgs = JSON.stringify({
-        steps: built.steps,
-        cfg_scale: built.cfgScale,
-        seed: built.seed,
-        ...(built.sigmas ? { sigmas: built.sigmas } : {}),
-        ...(negativePrompt ? { negative_prompt: String(negativePrompt) } : {}),
-      });
+    if (sourceImage) {
+      // Only use /v1/images/edits (ref_images vision slots) when a vision projector (--llm_vision)
+      // is loaded; otherwise use /sdapi/v1/img2img directly, which works via VAE latents on every model
+      // (including Qwen-Image-2.1 Omni without mmproj) and avoids "missing reference image slots".
+      if (loadParams.visionProjectorPath) {
+        const extraArgs = JSON.stringify({
+          steps: built.steps,
+          cfg_scale: built.cfgScale,
+          seed: built.seed,
+          strength: safeStrength,
+          ...(built.sigmas ? { sigmas: built.sigmas } : {}),
+          ...(negativePrompt ? { negative_prompt: String(negativePrompt) } : {}),
+        });
+        resp = await postMultipartLoopback(
+          loadRes.port,
+          '/v1/images/edits',
+          {
+            prompt: `${built.payload.prompt} <sd_cpp_extra_args>${extraArgs}</sd_cpp_extra_args>`,
+            n: '1',
+            size: `${built.width}x${built.height}`,
+            response_format: 'b64_json',
+          },
+          {
+            name: 'image',
+            filename: sourceImage.filename,
+            mimeType: sourceImage.mimeType,
+            buffer: sourceImage.buffer,
+          },
+          DEFAULT_GENERATE_TIMEOUT_MS,
+          signal,
+        );
+      }
+      if (!resp || resp.status === 404 || resp.status === 405 || resp.status >= 500) {
+        resp = await postJsonLoopback(
+          loadRes.port,
+          '/sdapi/v1/img2img',
+          {
+            ...built.payload,
+            init_images: [sourceImage.base64],
+            denoising_strength: safeStrength,
+          },
+          DEFAULT_GENERATE_TIMEOUT_MS,
+          signal,
+        );
+      }
+    } else {
       resp = await postJsonLoopback(
         loadRes.port,
-        '/v1/images/generations',
-        {
-          prompt: `${built.payload.prompt} <sd_cpp_extra_args>${extraArgs}</sd_cpp_extra_args>`,
-          n: 1,
-          size: `${built.width}x${built.height}`,
-          response_format: 'b64_json',
-        },
+        '/sdapi/v1/txt2img',
+        built.payload,
         DEFAULT_GENERATE_TIMEOUT_MS,
         signal,
       );
+      if (resp.status === 404) {
+        const extraArgs = JSON.stringify({
+          steps: built.steps,
+          cfg_scale: built.cfgScale,
+          seed: built.seed,
+          ...(built.sigmas ? { sigmas: built.sigmas } : {}),
+          ...(negativePrompt ? { negative_prompt: String(negativePrompt) } : {}),
+        });
+        resp = await postJsonLoopback(
+          loadRes.port,
+          '/v1/images/generations',
+          {
+            prompt: `${built.payload.prompt} <sd_cpp_extra_args>${extraArgs}</sd_cpp_extra_args>`,
+            n: 1,
+            size: `${built.width}x${built.height}`,
+            response_format: 'b64_json',
+          },
+          DEFAULT_GENERATE_TIMEOUT_MS,
+          signal,
+        );
+      }
     }
   } catch (err) {
     return { ok: false, error: err.message || 'Image generation request failed.' };
@@ -1144,6 +1395,7 @@ async function generateImage(params = {}) {
     return { ok: false, error: 'Generated image payload was empty or truncated.' };
   }
 
+  const finalSeed = extractSeedFromSdInfo(json.info, built.seed);
   const generationMs = Date.now() - startedAt;
   const saved = saveGeneratedImagePng({
     accountId,
@@ -1154,13 +1406,15 @@ async function generateImage(params = {}) {
     height: built.height,
     steps: built.steps,
     cfgScale: built.cfgScale,
-    seed: built.seed,
+    seed: finalSeed,
     sigmas: built.sigmas,
     modelId: loadRes.modelId,
     modelName: loadRes.modelName,
     sessionId,
     messageId,
     generationMs,
+    isEdit,
+    sourceImageId: resolvedSourceImageId || undefined,
     overrideRoot,
   });
 
@@ -1674,6 +1928,7 @@ function getImageRunnerStatus(customPath) {
     modelPath: runnerState.modelPath,
     kind: runnerState.kind,
     textEncoderPath: runnerState.textEncoderPath || undefined,
+    visionProjectorPath: runnerState.visionProjectorPath || undefined,
     vaePath: runnerState.vaePath || undefined,
     backendVariant: runnerState.backendVariant || runtime.backendVariant || '',
     lastError: runnerState.lastError || undefined,
@@ -1709,6 +1964,7 @@ module.exports = {
   inspectHfImageRepo,
   installSdServerRuntime,
   listGeneratedImages,
+  parseSourceImageDataUrl,
   saveGeneratedImagePng,
   saveGeneratedImageToProject,
   scanLocalImageModels,

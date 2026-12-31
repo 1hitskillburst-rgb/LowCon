@@ -10,6 +10,7 @@ import {
   FolderOutput,
   Image as ImageIcon,
   Lock,
+  Pencil,
   RefreshCw,
   RotateCw,
   Search,
@@ -30,6 +31,7 @@ import {
 } from '../../core/workspaceFiles';
 import type { GeneratedImageArtifact, WorkspaceFile } from '../../core/types';
 import { LeftSidebarToggleButton } from '../layout/SidebarToggleIcons';
+import { FileTypeIcon } from '../chat/FileTypeIcon';
 
 export type LibrarySubTab = 'images' | 'files';
 export type ImageSortField = 'newest' | 'oldest' | 'size' | 'model';
@@ -43,6 +45,7 @@ interface LibraryViewProps {
   onRefreshImages?: () => void;
   onDeleteImage: (imageId: string) => void | Promise<void>;
   onRegenerateImage?: (image: GeneratedImageArtifact, newSeed?: boolean) => void | Promise<void>;
+  onEditImageInChat?: (image: GeneratedImageArtifact) => void;
   onSaveImageToProject?: (image: GeneratedImageArtifact) => Promise<{ ok: boolean; relativePath?: string; error?: string }>;
   onOpenImageModelSettings?: () => void;
   onUploadWorkspaceFiles?: (items: Array<{ filename: string; content: string }>) => void;
@@ -105,6 +108,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onRefreshImages,
   onDeleteImage,
   onRegenerateImage,
+  onEditImageInChat,
   onSaveImageToProject,
   onOpenImageModelSettings,
   onUploadWorkspaceFiles,
@@ -533,8 +537,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         className="flex items-center justify-between gap-4 py-3 transition-colors hover:bg-[var(--lc-hover)]/25"
                       >
                         <div className="flex min-w-0 flex-1 items-center gap-3">
-                          <span className="w-[46px] shrink-0 font-mono text-[11px] font-semibold text-[var(--lc-mute)]">
-                            {ext.slice(0, 6)}
+                          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] bg-[var(--lc-panel)]/70">
+                            <FileTypeIcon
+                              filename={file.filename}
+                              extension={ext.toLowerCase()}
+                              language={file.language}
+                              size={18}
+                            />
                           </span>
                           <div className="min-w-0 flex-1">
                             <button
@@ -546,7 +555,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                               {file.filename}
                             </button>
                             <div className="mt-0.5 text-[11.5px] text-[var(--lc-mute)] tabular-nums">
-                              {formatWorkspaceFileSize(file.sizeBytes)} · {formatRelativeTime(file.updatedAt)}
+                              {ext} · {formatWorkspaceFileSize(file.sizeBytes)} · {formatRelativeTime(file.updatedAt)}
                               {file.lockedByUser ? ' · Locked' : ''}
                             </div>
                           </div>
@@ -681,6 +690,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {selectedImage.modelName && (
                   <div className="text-[11.5px] text-[var(--lc-mute)]">
                     Model: <span className="font-medium text-[var(--lc-ink2)]">{selectedImage.modelName}</span>
+                    {selectedImage.isEdit ? ' · Edited' : ''}
                   </div>
                 )}
 
@@ -718,6 +728,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <Download className="h-3.5 w-3.5" />
                   <span>PNG</span>
                 </button>
+                {onEditImageInChat && (
+                  <button
+                    type="button"
+                    data-testid="library-edit-image-btn"
+                    onClick={() => {
+                      const img = selectedImage;
+                      setSelectedImage(null);
+                      onEditImageInChat(img);
+                    }}
+                    className={SECONDARY_BTN_CLASS}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Edit in chat</span>
+                  </button>
+                )}
                 {onRegenerateImage && (
                   <button
                     type="button"
