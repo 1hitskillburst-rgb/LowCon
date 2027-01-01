@@ -683,7 +683,9 @@ test('Agent tab renders Agent nav under Chat, dedicated directory explorer sideb
   const agentIdx = navHtml.indexOf('>Agent<');
   const modelsIdx = navHtml.indexOf('>Servers<');
   assert.ok(chatIdx !== -1 && agentIdx > chatIdx && modelsIdx > agentIdx);
-  assert.ok(navHtml.includes('AGENT SESSIONS'));
+  assert.ok(navHtml.includes('data-testid="sidebar-projects-heading"'));
+  assert.ok(navHtml.includes('Projects'));
+  assert.ok(navHtml.includes('data-testid="projects-options-button"'));
   assert.ok(navHtml.includes('Refactor parser'));
 
   // ChatView in agent mode shows Workspace / Agent + opened directory pill + Agent empty state

@@ -1,12 +1,29 @@
-import React, { useMemo, useState } from 'react';
-import { Edit3, Pin, PinOff, Plus, Search, Settings, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Edit3,
+  Folder,
+  FolderPlus,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Settings,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  buildProjectSessionGroups,
+  DEFAULT_PROJECT_VISIBLE_SESSIONS,
+  formatCompactRelativeAge,
+} from '../../core/agentProjects';
 import {
   LEFT_SIDEBAR_DEFAULT,
   LEFT_SIDEBAR_MAX,
   LEFT_SIDEBAR_MIN,
 } from '../../core/sidebarLayout';
 import { formatCompactTokens } from '../../core/tokenUsage';
-import type { NavigationTab, Session } from '../../core/types';
+import type { AgentProject, NavigationTab, Session } from '../../core/types';
 import type { WorkspaceOverlayKind } from '../../core/workspaceOverlay';
 import { LowConBrandLockup } from './LowConBrand';
 import { SidebarResizeHandle } from './SidebarToggleIcons';
@@ -24,6 +41,11 @@ interface SidebarNavProps {
   onRenameSession?: (sessionId: string, nextTitle: string) => void;
   onTogglePinSession?: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
+  agentProjects?: AgentProject[];
+  activeAgentProjectId?: string;
+  onOpenCreateProject?: () => void;
+  onNewSessionInProject?: (projectId: string) => void;
+  onDeleteAgentProject?: (projectId: string) => void;
   username?: string;
   avatarDataUrl?: string;
   avatarColor?: string;
@@ -46,6 +68,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onRenameSession,
   onTogglePinSession,
   onDeleteSession,
+  agentProjects = [],
+  activeAgentProjectId,
+  onOpenCreateProject,
+  onNewSessionInProject,
+  onDeleteAgentProject,
   username,
   avatarDataUrl,
   avatarColor,
@@ -58,6 +85,48 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
   const [sessionSearch, setSessionSearch] = useState('');
+  const [showProjectsMenu, setShowProjectsMenu] = useState(false);
+  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(() => new Set());
+  const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(() => new Set());
+  const projectsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showProjectsMenu) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (projectsMenuRef.current && !projectsMenuRef.current.contains(event.target as Node)) {
+        setShowProjectsMenu(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowProjectsMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showProjectsMenu]);
+
+  const toggleProjectCollapsed = (groupId: string) => {
+    setCollapsedProjectIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  };
+
+  const toggleProjectExpanded = (groupId: string) => {
+    setExpandedProjectIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  };
 
   const commitSessionRename = () => {
     if (!editingSessionId) return;
@@ -85,6 +154,148 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       (a, b) => Number(b.isPinned === true) - Number(a.isPinned === true),
     );
   }, [tabSessions, sessionSearch]);
+
+  const projectGroups = useMemo(
+    () =>
+      isAgentView
+        ? buildProjectSessionGroups({
+            projects: agentProjects,
+            agentSessions,
+            searchQuery: sessionSearch,
+          })
+        : [],
+    [isAgentView, agentProjects, agentSessions, sessionSearch],
+  );
+
+  const renderSessionRow = (session: Session, options?: { inProject?: boolean; showAge?: boolean }) => {
+    const sessionKind = session.kind ?? 'chat';
+    const isActive =
+      session.id === activeSessionId &&
+      ((sessionKind === 'agent' && currentTab === 'agent') ||
+        (sessionKind === 'chat' && currentTab === 'chat'));
+    const isGeneratingHere = generatingSessionId === session.id;
+    const isPinned = session.isPinned === true;
+    const relativeAge = options?.showAge
+      ? formatCompactRelativeAge(session.updatedAt || session.createdAt)
+      : '';
+    return (
+      <div
+        key={session.id}
+        data-testid={`sidebar-session-row-${session.id}`}
+        className={`group relative flex items-center rounded-[9px] transition-colors ${
+          isActive ? 'bg-[var(--lc-surface)] shadow-2xs' : 'hover:bg-[var(--lc-hover)]'
+        }`}
+      >
+        {isActive && (
+          <span
+            aria-hidden="true"
+            className="absolute top-1.5 bottom-1.5 left-1 w-[3px] rounded-full bg-[var(--lc-accent)]"
+          />
+        )}
+        {editingSessionId === session.id ? (
+          <input
+            type="text"
+            autoFocus
+            data-testid={`rename-session-input-${session.id}`}
+            aria-label="Edit session title"
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={commitSessionRename}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitSessionRename();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setEditingSessionId(null);
+                setTitleDraft('');
+              }
+            }}
+            className="mx-1.5 my-1 h-6 min-w-0 flex-1 rounded-[4px] border border-[var(--lc-accent)] bg-[var(--lc-surface)] px-2 text-[12.5px] text-[var(--lc-surf-ink)] focus:outline-none"
+          />
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => onSelectSession(session.id)}
+              onDoubleClick={() => {
+                if (!onRenameSession) return;
+                setEditingSessionId(session.id);
+                setTitleDraft(session.title);
+              }}
+              className={`flex h-8 min-w-0 flex-1 items-center gap-1.5 pr-1.5 text-left text-[13px] ${
+                options?.inProject ? 'pl-6' : 'pl-2.5'
+              } ${
+                isActive ? 'font-medium text-[var(--lc-surf-ink)]' : 'text-[var(--lc-side-ink2)]'
+              }`}
+              title={session.title}
+            >
+              {isPinned && (
+                <Pin
+                  aria-label="Pinned session"
+                  className="h-3 w-3 shrink-0 text-[var(--lc-accent)]"
+                />
+              )}
+              <span className="min-w-0 flex-1 truncate">{session.title}</span>
+              {isGeneratingHere && (
+                <span
+                  aria-label="Generating response"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lc-accent)]"
+                />
+              )}
+              {relativeAge && !isGeneratingHere && (
+                <span className="shrink-0 pl-1 text-[11px] font-normal text-[var(--lc-side-mute)] tabular-nums group-hover:hidden">
+                  {relativeAge}
+                </span>
+              )}
+            </button>
+            {onTogglePinSession && (
+              <button
+                type="button"
+                data-testid={`pin-session-${session.id}`}
+                onClick={() => onTogglePinSession(session.id)}
+                aria-label={
+                  isPinned
+                    ? `Unpin session ${session.title}`
+                    : `Pin session ${session.title}`
+                }
+                title={isPinned ? 'Unpin session' : 'Pin session'}
+                className="mr-0.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-accent)] group-hover:flex focus:flex"
+              >
+                {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+              </button>
+            )}
+            {onRenameSession && (
+              <button
+                type="button"
+                data-testid={`rename-session-${session.id}`}
+                onClick={() => {
+                  setEditingSessionId(session.id);
+                  setTitleDraft(session.title);
+                }}
+                aria-label={`Rename session ${session.title}`}
+                title="Rename session"
+                className="mr-0.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)] group-hover:flex focus:flex"
+              >
+                <Edit3 className="h-3 w-3" />
+              </button>
+            )}
+            {tabSessions.length > 1 && (
+              <button
+                type="button"
+                onClick={() => onDeleteSession(session.id)}
+                aria-label={`Delete session ${session.title}`}
+                title="Delete session"
+                className="mr-1 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)] group-hover:flex focus:flex"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    );
+  };
 
   const navItems: Array<{ id: NavigationTab; label: string; count?: number }> = [
     { id: 'chat', label: 'Chat', count: chatSessions.length },
@@ -152,12 +363,61 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         })}
       </nav>
 
-      {/* Recent Sessions Section */}
-      <div className="mt-5 flex items-center justify-between">
-        <span className="text-[11px] font-bold tracking-wider text-[var(--lc-side-mute)]">
-          {isAgentView ? 'AGENT SESSIONS' : 'RECENT SESSIONS'}
-        </span>
-      </div>
+      {/* Recent Sessions / Agent Projects Section */}
+      {isAgentView ? (
+        <div className="relative mt-5 flex items-center justify-between" ref={projectsMenuRef}>
+          <span
+            data-testid="sidebar-projects-heading"
+            className="text-[12px] font-semibold text-[var(--lc-side-ink2)]"
+          >
+            Projects
+          </span>
+          <button
+            type="button"
+            data-testid="projects-options-button"
+            aria-label="Project options"
+            aria-haspopup="menu"
+            aria-expanded={showProjectsMenu}
+            onClick={() => setShowProjectsMenu((prev) => !prev)}
+            title="Project options"
+            className={`inline-flex h-6 w-6 items-center justify-center rounded-[6px] transition-colors ${
+              showProjectsMenu
+                ? 'bg-[var(--lc-hover)] text-[var(--lc-side-ink)]'
+                : 'text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)]'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+          </button>
+
+          {showProjectsMenu && (
+            <div
+              role="menu"
+              data-testid="projects-options-menu"
+              className="absolute top-[calc(100%+4px)] right-0 z-30 min-w-[172px] rounded-[10px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1 shadow-xl"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="projects-create-new-option"
+                onClick={() => {
+                  setShowProjectsMenu(false);
+                  onOpenCreateProject?.();
+                }}
+                className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)]"
+              >
+                <FolderPlus className="h-3.5 w-3.5 shrink-0 text-[var(--lc-surf-ink2)]" />
+                <span>Create New Project</span>
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="mt-5 flex items-center justify-between">
+          <span className="text-[11px] font-bold tracking-wider text-[var(--lc-side-mute)]">
+            RECENT SESSIONS
+          </span>
+        </div>
+      )}
 
       <div className="mt-2 flex h-[30px] shrink-0 items-center gap-1.5 rounded-[8px] border border-[var(--lc-line)]/75 bg-[var(--lc-surface)]/45 px-2 focus-within:border-[var(--lc-accent)]/60">
         <Search className="h-3.5 w-3.5 shrink-0 text-[var(--lc-side-mute)]" />
@@ -184,130 +444,130 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       </div>
 
       <div className="mt-1.5 -mr-[10px] flex-1 space-y-1 overflow-y-auto [scrollbar-gutter:stable]">
-        {visibleSessions.length === 0 && (
+        {isAgentView ? (
+          projectGroups.length === 0 ? (
+            <div className="px-2.5 py-4 text-center text-[12px] text-[var(--lc-side-mute)]">
+              No matching sessions.
+            </div>
+          ) : (
+            <div className="space-y-2.5 pb-1">
+              {projectGroups.map((group) => {
+                const showHeader = !group.isUnassigned || agentProjects.length > 0;
+                const isCollapsed = showHeader && collapsedProjectIds.has(group.id);
+                const isExpanded =
+                  Boolean(sessionSearch.trim()) || expandedProjectIds.has(group.id);
+                const hasMore =
+                  group.sessions.length > DEFAULT_PROJECT_VISIBLE_SESSIONS;
+                const displaySessions = isExpanded
+                  ? group.sessions
+                  : group.sessions.slice(0, DEFAULT_PROJECT_VISIBLE_SESSIONS);
+                const remainingCount =
+                  group.sessions.length - DEFAULT_PROJECT_VISIBLE_SESSIONS;
+                const isActiveGroup =
+                  !group.isUnassigned && activeAgentProjectId === group.id;
+
+                return (
+                  <div
+                    key={group.id}
+                    data-testid={
+                      group.isUnassigned
+                        ? 'sidebar-project-group-unassigned'
+                        : `sidebar-project-group-${group.id}`
+                    }
+                    className="space-y-0.5"
+                  >
+                    {showHeader && (
+                      <div className="group flex h-7 items-center gap-1 rounded-[7px] px-1.5 transition-colors hover:bg-[var(--lc-hover)]/70">
+                        <button
+                          type="button"
+                          onClick={() => toggleProjectCollapsed(group.id)}
+                          title={group.rootDir || group.name}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          <Folder
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              isActiveGroup
+                                ? 'text-[var(--lc-accent)]'
+                                : 'text-[var(--lc-side-mute)]'
+                            }`}
+                          />
+                          <span
+                            className={`min-w-0 flex-1 truncate text-[12.5px] font-medium ${
+                              isActiveGroup
+                                ? 'text-[var(--lc-side-ink)]'
+                                : 'text-[var(--lc-side-ink2)]'
+                            }`}
+                          >
+                            {group.name}
+                          </span>
+                        </button>
+                        {!group.isUnassigned && onNewSessionInProject && (
+                          <button
+                            type="button"
+                            data-testid={`project-new-task-${group.id}`}
+                            aria-label={`New task in ${group.name}`}
+                            title={`New task in ${group.name}`}
+                            onClick={() => onNewSessionInProject(group.id)}
+                            className="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)] group-hover:flex focus:flex"
+                          >
+                            <Plus className="h-3 w-3" />
+                          </button>
+                        )}
+                        {!group.isUnassigned && onDeleteAgentProject && (
+                          <button
+                            type="button"
+                            data-testid={`project-remove-${group.id}`}
+                            aria-label={`Remove project ${group.name}`}
+                            title={`Remove project ${group.name}`}
+                            onClick={() => onDeleteAgentProject(group.id)}
+                            className="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)] group-hover:flex focus:flex"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {!isCollapsed && (
+                      <div className="space-y-0.5">
+                        {displaySessions.length === 0 ? (
+                          <div className="py-1 pl-6 text-[11.5px] text-[var(--lc-side-mute)]">
+                            No tasks yet
+                          </div>
+                        ) : (
+                          displaySessions.map((session) =>
+                            renderSessionRow(session, {
+                              inProject: showHeader,
+                              showAge: true,
+                            }),
+                          )
+                        )}
+                        {hasMore && !sessionSearch.trim() && (
+                          <button
+                            type="button"
+                            data-testid={`project-show-more-${group.id}`}
+                            onClick={() => toggleProjectExpanded(group.id)}
+                            className={`flex h-7 w-full items-center rounded-[7px] pr-2 text-left text-[12px] text-[var(--lc-side-mute)] transition-colors hover:bg-[var(--lc-hover)]/60 hover:text-[var(--lc-side-ink2)] ${
+                              showHeader ? 'pl-6' : 'pl-2.5'
+                            }`}
+                          >
+                            {isExpanded ? 'Show Less' : `Show ${remainingCount} More`}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : visibleSessions.length === 0 ? (
           <div className="px-2.5 py-4 text-center text-[12px] text-[var(--lc-side-mute)]">
             No matching sessions.
           </div>
+        ) : (
+          visibleSessions.map((session) => renderSessionRow(session))
         )}
-        {visibleSessions.map((session) => {
-          const sessionKind = session.kind ?? 'chat';
-          const isActive =
-            session.id === activeSessionId &&
-            ((sessionKind === 'agent' && currentTab === 'agent') ||
-              (sessionKind === 'chat' && currentTab === 'chat'));
-          const isGeneratingHere = generatingSessionId === session.id;
-          const isPinned = session.isPinned === true;
-          return (
-            <div
-              key={session.id}
-              data-testid={`sidebar-session-row-${session.id}`}
-              className={`group relative flex items-center rounded-[9px] transition-colors ${
-                isActive ? 'bg-[var(--lc-surface)] shadow-2xs' : 'hover:bg-[var(--lc-hover)]'
-              }`}
-            >
-              {isActive && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1.5 bottom-1.5 left-1 w-[3px] rounded-full bg-[var(--lc-accent)]"
-                />
-              )}
-              {editingSessionId === session.id ? (
-                <input
-                  type="text"
-                  autoFocus
-                  data-testid={`rename-session-input-${session.id}`}
-                  aria-label="Edit session title"
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  onBlur={commitSessionRename}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      commitSessionRename();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setEditingSessionId(null);
-                      setTitleDraft('');
-                    }
-                  }}
-                  className="mx-1.5 my-1 h-6 min-w-0 flex-1 rounded-[4px] border border-[var(--lc-accent)] bg-[var(--lc-surface)] px-2 text-[12.5px] text-[var(--lc-surf-ink)] focus:outline-none"
-                />
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onSelectSession(session.id)}
-                    onDoubleClick={() => {
-                      if (!onRenameSession) return;
-                      setEditingSessionId(session.id);
-                      setTitleDraft(session.title);
-                    }}
-                    className={`flex h-8 min-w-0 flex-1 items-center gap-1.5 pr-1.5 pl-2.5 text-left text-[13px] ${
-                      isActive ? 'font-medium text-[var(--lc-surf-ink)]' : 'text-[var(--lc-side-ink2)]'
-                    }`}
-                    title={session.title}
-                  >
-                    {isPinned && (
-                      <Pin
-                        aria-label="Pinned session"
-                        className="h-3 w-3 shrink-0 text-[var(--lc-accent)]"
-                      />
-                    )}
-                    <span className="min-w-0 flex-1 truncate">{session.title}</span>
-                    {isGeneratingHere && (
-                      <span
-                        aria-label="Generating response"
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lc-accent)]"
-                      />
-                    )}
-                  </button>
-                  {onTogglePinSession && (
-                    <button
-                      type="button"
-                      data-testid={`pin-session-${session.id}`}
-                      onClick={() => onTogglePinSession(session.id)}
-                      aria-label={
-                        isPinned
-                          ? `Unpin session ${session.title}`
-                          : `Pin session ${session.title}`
-                      }
-                      title={isPinned ? 'Unpin session' : 'Pin session'}
-                      className="mr-0.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-accent)] group-hover:flex focus:flex"
-                    >
-                      {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-                    </button>
-                  )}
-                  {onRenameSession && (
-                    <button
-                      type="button"
-                      data-testid={`rename-session-${session.id}`}
-                      onClick={() => {
-                        setEditingSessionId(session.id);
-                        setTitleDraft(session.title);
-                      }}
-                      aria-label={`Rename session ${session.title}`}
-                      title="Rename session"
-                      className="mr-0.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-side-ink)] group-hover:flex focus:flex"
-                    >
-                      <Edit3 className="h-3 w-3" />
-                    </button>
-                  )}
-                  {tabSessions.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => onDeleteSession(session.id)}
-                      aria-label={`Delete session ${session.title}`}
-                      title="Delete session"
-                      className="mr-1 hidden h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--lc-side-mute)] hover:bg-[var(--lc-hover)] hover:text-[var(--lc-danger)] group-hover:flex focus:flex"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          );
-        })}
       </div>
 
       {/* Bottom Profile & Settings Entry */}

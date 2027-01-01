@@ -336,9 +336,18 @@ export interface ChatMessage {
   tokenCount?: number;
 }
 
+export interface AgentProject {
+  id: string;
+  name: string;
+  rootDir: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
 export interface Session {
   id: string;
   kind?: SessionKind;
+  projectId?: string;
   title: string;
   subtitle: string;
   createdAt: number;
@@ -721,6 +730,7 @@ export interface PersistedWorkspace {
   sessions: Session[];
   activeSessionId: string;
   activeAgentSessionId?: string;
+  agentProjects?: AgentProject[];
   models: ModelProfile[];
   activeModelId: string;
   memoryNotes: MemoryNote[];

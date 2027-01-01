@@ -1,3 +1,7 @@
+import {
+  getProjectNameFromPath,
+  normalizeProjectPathKey,
+} from './agentProjects';
 import { deleteIdbItem, getIdbItem, setIdbItem } from './idbStorage';
 import { isValidImageDataUrl } from './imageAttachments';
 import { sanitizeLocalGgufSettings } from './localGgufConfig';
@@ -27,6 +31,7 @@ import {
 } from './theme';
 import { createEmptyTokenUsage, sanitizeTokenUsageHistory } from './tokenUsage';
 import type {
+  AgentProject,
   AppSettings,
   BackendType,
   ChatMessageAlignment,
@@ -768,6 +773,7 @@ export function createDefaultWorkspace(): PersistedWorkspace {
     version: 1,
     sessions: [initialSession],
     activeSessionId: initialSessionId,
+    agentProjects: [],
     models,
     activeModelId: models[0].id,
     memoryNotes: createDefaultMemoryNotes(initialSessionId),
@@ -806,6 +812,7 @@ export function createEmptyAccountWorkspace(accountId = TEST_ACCOUNT_ID): Persis
     version: 1,
     sessions: [initialSession],
     activeSessionId: initialSessionId,
+    agentProjects: [],
     models,
     activeModelId: models[0].id,
     memoryNotes: [],
@@ -838,6 +845,50 @@ export function isVaultSealed(accountId = getActiveAccountId()): boolean {
   }
 }
 
+export function sanitizeAgentProjects(raw: unknown): AgentProject[] {
+  if (!Array.isArray(raw)) return [];
+  const byRootKey = new Map<string, AgentProject>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<AgentProject>;
+    const id = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+    const rootDir = typeof candidate.rootDir === 'string' ? candidate.rootDir.trim() : '';
+    if (!id || !rootDir) continue;
+    const key = normalizeProjectPathKey(rootDir);
+    if (!key) continue;
+    const createdAt =
+      typeof candidate.createdAt === 'number' && Number.isFinite(candidate.createdAt)
+        ? candidate.createdAt
+        : Date.now();
+    const updatedAt =
+      typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt)
+        ? candidate.updatedAt
+        : undefined;
+    const name =
+      typeof candidate.name === 'string' && candidate.name.trim()
+        ? candidate.name.trim()
+        : getProjectNameFromPath(rootDir);
+    const next: AgentProject = {
+      id,
+      name,
+      rootDir,
+      createdAt,
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+    };
+    const existing = byRootKey.get(key);
+    if (!existing) {
+      byRootKey.set(key, next);
+    } else {
+      const exTs = existing.updatedAt ?? existing.createdAt;
+      const nextTs = next.updatedAt ?? next.createdAt;
+      if (nextTs >= exTs) {
+        byRootKey.set(key, next);
+      }
+    }
+  }
+  return [...byRootKey.values()];
+}
+
 export function normalizeUnsealedWorkspaceObject(
   parsed: Partial<PersistedWorkspace>,
   logger: DiagnosticLogger,
@@ -846,12 +897,27 @@ export function normalizeUnsealedWorkspaceObject(
     throw new Error('Stored workspace is missing sessions array.');
   }
 
-  const normalizedSessions: Session[] = parsed.sessions.map((s) => ({
-    ...s,
-    ...(s.isPinned === true ? { isPinned: true } : {}),
-    ...(s.isPinned !== true && 'isPinned' in s ? { isPinned: false } : {}),
-    messages: Array.isArray(s.messages) ? s.messages : [],
-  }));
+  const agentProjects = sanitizeAgentProjects(parsed.agentProjects);
+  const validProjectIds = new Set(agentProjects.map((p) => p.id));
+
+  const normalizedSessions: Session[] = parsed.sessions.map((s) => {
+    const projectId =
+      typeof s.projectId === 'string' && validProjectIds.has(s.projectId)
+        ? s.projectId
+        : undefined;
+    const rest = { ...s };
+    if (projectId) {
+      rest.projectId = projectId;
+    } else {
+      delete rest.projectId;
+    }
+    return {
+      ...rest,
+      ...(s.isPinned === true ? { isPinned: true } : {}),
+      ...(s.isPinned !== true && 'isPinned' in s ? { isPinned: false } : {}),
+      messages: Array.isArray(s.messages) ? s.messages : [],
+    };
+  });
 
   const defaults = createDefaultWorkspace();
   const rawModels =
@@ -899,6 +965,7 @@ export function normalizeUnsealedWorkspaceObject(
       pruned.sessions.some((s) => s.id === parsed.activeAgentSessionId)
         ? parsed.activeAgentSessionId
         : undefined,
+    agentProjects,
     models,
     activeModelId,
     memoryNotes: Array.isArray(parsed.memoryNotes) ? parsed.memoryNotes : defaults.memoryNotes,
@@ -1192,9 +1259,46 @@ export function mergeWorkspacesForSync(
     dedupedNotes.push(note);
   }
 
+  // Merge Agent Projects by normalized rootDir, keeping a map to remap duplicate IDs
+  const projectByRootKey = new Map<string, AgentProject>();
+  const projectIdRemap = new Map<string, string>();
+  for (const rawProject of [
+    ...sanitizeAgentProjects(older.agentProjects),
+    ...sanitizeAgentProjects(newer.agentProjects),
+  ]) {
+    const key = normalizeProjectPathKey(rawProject.rootDir);
+    const existing = projectByRootKey.get(key);
+    if (!existing) {
+      projectByRootKey.set(key, rawProject);
+    } else {
+      const exTs = existing.updatedAt ?? existing.createdAt;
+      const nextTs = rawProject.updatedAt ?? rawProject.createdAt;
+      const winner = nextTs >= exTs ? rawProject : existing;
+      const loser = winner === rawProject ? existing : rawProject;
+      projectByRootKey.set(key, winner);
+      if (loser.id !== winner.id) {
+        projectIdRemap.set(loser.id, winner.id);
+      }
+    }
+  }
+  const mergedProjects = [...projectByRootKey.values()];
+  const mergedProjectIds = new Set(mergedProjects.map((p) => p.id));
+
   // Merge Sessions (by id, keeping richer / more recent version)
   const sessionMap = new Map<string, Session>();
-  for (const s of [...(older.sessions ?? []), ...(newer.sessions ?? [])]) {
+  for (const rawSession of [...(older.sessions ?? []), ...(newer.sessions ?? [])]) {
+    const mappedProjectId = rawSession.projectId
+      ? (projectIdRemap.get(rawSession.projectId) ?? rawSession.projectId)
+      : undefined;
+    const validProjectId =
+      mappedProjectId && mergedProjectIds.has(mappedProjectId) ? mappedProjectId : undefined;
+    const s: Session = validProjectId
+      ? { ...rawSession, projectId: validProjectId }
+      : (() => {
+          const copy = { ...rawSession };
+          delete copy.projectId;
+          return copy;
+        })();
     const existing = sessionMap.get(s.id);
     if (!existing) {
       sessionMap.set(s.id, s);
@@ -1314,6 +1418,7 @@ export function mergeWorkspacesForSync(
     sessions: finalSessions,
     activeSessionId,
     activeAgentSessionId,
+    agentProjects: mergedProjects,
     models: mergedModels.length > 0 ? mergedModels : newer.models,
     activeModelId: mergedModels.some((m) => m.id === newer.activeModelId)
       ? newer.activeModelId
@@ -2153,9 +2258,13 @@ export function resolveOrCreateEmptySession(
   kind: SessionKind,
   makeId: () => string = createUuid,
   now = Date.now(),
+  projectId?: string,
 ): { sessions: Session[]; targetSessionId: string; created: boolean } {
   const existingEmpty = sessions.find(
-    (s) => (s.kind ?? 'chat') === kind && isSessionEmpty(s),
+    (s) =>
+      (s.kind ?? 'chat') === kind &&
+      isSessionEmpty(s) &&
+      (kind !== 'agent' || (s.projectId ?? undefined) === (projectId ?? undefined)),
   );
   if (existingEmpty) {
     return { sessions, targetSessionId: existingEmpty.id, created: false };
@@ -2164,6 +2273,7 @@ export function resolveOrCreateEmptySession(
   const newSession: Session = {
     id,
     kind,
+    ...(kind === 'agent' && projectId ? { projectId } : {}),
     title: kind === 'agent' ? 'New agent task' : 'New local session',
     subtitle:
       kind === 'agent'
