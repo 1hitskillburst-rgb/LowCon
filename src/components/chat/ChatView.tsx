@@ -1787,7 +1787,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const track = effortTrackRef.current;
     if (!track) return;
     const rect = track.getBoundingClientRect();
-    const pad = 17;
+    const pad = 13;
     const usable = Math.max(1, rect.width - pad * 2);
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
     const idx = Math.round(ratio * (EFFORT_OPTIONS.length - 1));
@@ -3154,23 +3154,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {modelMenuView === 'slider' ? (
                       <div
                         data-testid="effort-slider-card"
-                        className="w-[264px] rounded-[16px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-3.5 text-[var(--lc-surf-ink)] shadow-xl"
+                        className="w-[216px] rounded-[14px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-2.5 text-[var(--lc-surf-ink)] shadow-xl"
                       >
-                        <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start justify-between gap-1.5">
                           <button
                             type="button"
                             onClick={() => onChangeEffortLevel('low')}
                             title="Low / fast effort"
                             aria-label="Set effort to Low"
-                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                            aria-pressed={effortLevel === 'low'}
+                            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--lc-surf-hover)] ${
+                              effortLevel === 'low'
+                                ? 'text-white'
+                                : 'text-[var(--lc-surf-mute)] hover:text-[var(--lc-surf-ink)]'
+                            }`}
                           >
-                            <Zap className="h-4 w-4" />
+                            <Zap
+                              className={`h-3.5 w-3.5 ${
+                                effortLevel === 'low' ? 'fill-white text-white' : ''
+                              }`}
+                            />
                           </button>
 
                           <div className="flex min-w-0 flex-1 flex-col items-center text-center">
                             <span
                               data-testid="effort-slider-label"
-                              className="text-[14.5px] font-semibold leading-tight text-[var(--lc-accent)]"
+                              className="text-[13px] font-semibold leading-tight text-[var(--lc-accent)]"
                             >
                               {activeEffortLabel}
                             </span>
@@ -3179,10 +3188,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               data-testid="effort-slider-model-switch"
                               onClick={() => setModelMenuView('models')}
                               title="Switch model"
-                              className="mt-0.5 inline-flex max-w-[172px] items-center justify-center gap-0.5 rounded-[6px] px-1.5 py-0.5 text-[12.5px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                              className="mt-0.5 inline-flex max-w-[144px] items-center justify-center gap-0.5 rounded-[5px] px-1 py-[1px] text-[11.5px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
                             >
                               <span className="truncate">{activeModelDisplayName}</span>
-                              <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                              <ChevronRight className="h-3 w-3 shrink-0 opacity-75" />
                             </button>
                           </div>
 
@@ -3192,7 +3201,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             onClick={() => onChangeEffortLevel('medium')}
                             title="Reset effort to Medium"
                             aria-label="Reset effort to Medium"
-                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
                           </button>
@@ -3226,12 +3235,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             setIsDraggingEffort(false);
                           }}
                           onPointerCancel={() => setIsDraggingEffort(false)}
-                          className="relative mt-3 h-[34px] w-full cursor-pointer touch-none select-none rounded-full bg-[var(--lc-surf-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)]/60"
+                          className="relative mt-2 h-[26px] w-full cursor-pointer touch-none select-none rounded-full bg-[var(--lc-surf-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)]/60"
                         >
                           <div
                             aria-hidden="true"
                             style={{
-                              width: `calc(34px + (100% - 34px) * ${activeEffortRatio})`,
+                              width: `calc(26px + (100% - 26px) * ${activeEffortRatio})`,
                             }}
                             className={`pointer-events-none absolute inset-y-0 left-0 rounded-full bg-[var(--lc-accent)] ${
                               isDraggingEffort ? '' : 'transition-[width] duration-150 ease-out'
@@ -3251,9 +3260,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 data-testid={`effort-slider-dot-${opt.id}`}
                                 aria-hidden="true"
                                 style={{
-                                  left: `calc(17px + (100% - 34px) * ${stopRatio})`,
+                                  left: `calc(13px + (100% - 26px) * ${stopRatio})`,
                                 }}
-                                className={`pointer-events-none absolute top-1/2 z-10 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${
+                                className={`pointer-events-none absolute top-1/2 z-10 h-[3px] w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${
                                   isCurrent
                                     ? 'opacity-0'
                                     : isPast
@@ -3267,9 +3276,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           <div
                             aria-hidden="true"
                             style={{
-                              left: `calc(17px + (100% - 34px) * ${activeEffortRatio})`,
+                              left: `calc(13px + (100% - 26px) * ${activeEffortRatio})`,
                             }}
-                            className={`pointer-events-none absolute top-1/2 z-20 h-[28px] w-[28px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-sm ring-1 ring-black/10 ${
+                            className={`pointer-events-none absolute top-1/2 z-20 h-[20px] w-[20px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-sm ring-1 ring-black/10 ${
                               isDraggingEffort ? '' : 'transition-[left] duration-150 ease-out'
                             }`}
                           />
