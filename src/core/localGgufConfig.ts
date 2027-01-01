@@ -596,6 +596,17 @@ export function estimateGgufVramUsage(params: {
         globalLayers * g.headCountKv * (g.keyLength * bK + g.valueLength * bV);
       kvCacheBytes = Math.round(safeCtx * perTokenBytes * offloadFraction);
     } else if (
+      /dory[-_\s]*2/i.test(`${params.architecture || ''} ${params.modelName || ''}`) &&
+      g.blockCount >= 32
+    ) {
+      // Legacy cached Dory 2.0 (hybrid Mamba/SSM + looped attention) profile scanned before
+      // `layer_pattern` support: only 6 of 52 blocks are `*` attention (3 static + 3 recurrent).
+      // Use conservative 4-loop per_loop ceiling (3 + 3*4 = 15 effective KV layers vs 52).
+      const globalLayers = Math.min(g.blockCount, 15);
+      const perTokenBytes =
+        globalLayers * g.headCountKv * (g.keyLength * bK + g.valueLength * bV);
+      kvCacheBytes = Math.round(safeCtx * perTokenBytes * offloadFraction);
+    } else if (
       /gemma[-_\s]*4/i.test(`${params.architecture || ''} ${params.modelName || ''}`) &&
       g.blockCount >= 32 &&
       g.headCountKv >= 8 &&

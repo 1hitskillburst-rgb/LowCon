@@ -1372,6 +1372,36 @@ test('Auto Context mode picks best-fit context per model and hardware VRAM, resp
   assert.equal(resolveAutoContextLimit({ model: lowcon4BExact, vramTotalBytes: vram12Gb }).contextLimit, 65536);
   assert.equal(resolveAutoContextLimit({ model: lowcon4BLegacy, vramTotalBytes: vram12Gb }).contextLimit, 65536);
 
+  // 1d. Dory 2.0 4B (hybrid Mamba/SSM + looped attention, 6 of 52 blocks are `*`)
+  // must NOT overestimate KV across all 52 layers — 64K easily fits on a 12 GB GPU.
+  const doryExact = {
+    id: 'lowcon_gguf_dory2.0-4b.gguf',
+    name: 'Dory2.0 4B',
+    architecture: 'dory2',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 262144,
+    fileSizeBytes: 4640014912,
+    kvGeometry: {
+      blockCount: 52,
+      headCountKv: 8,
+      keyLength: 128,
+      valueLength: 128,
+      globalLayerCount: 15,
+      globalHeadCountKv: 8,
+    },
+  };
+  const doryLegacy = {
+    id: 'lowcon_gguf_dory2.0-4b.gguf',
+    name: 'Dory2.0 4B',
+    architecture: 'dory2',
+    backendType: 'lowcon_local' as const,
+    contextLimit: 262144,
+    fileSizeBytes: 4640014912,
+    kvGeometry: { blockCount: 52, headCountKv: 8, keyLength: 128, valueLength: 128 },
+  };
+  assert.equal(resolveAutoContextLimit({ model: doryExact, vramTotalBytes: vram12Gb }).contextLimit, 65536);
+  assert.equal(resolveAutoContextLimit({ model: doryLegacy, vramTotalBytes: vram12Gb }).contextLimit, 65536);
+
   // 2. Respects explicit per-model load override
   const pinnedRes = resolveAutoContextLimit({
     model: mid9B,

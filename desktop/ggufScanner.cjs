@@ -584,6 +584,25 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
       globalLayerCount,
       globalHeadCountKv: headCountKv,
     };
+  } else if (blockCount > 0 && typeof getArchVal('layer_pattern') === 'string') {
+    // Hybrid Mamba/SSM + attention patterns (e.g. Dory 2.0): only `*` layers hold a growing KV cache.
+    const pattern = getArchVal('layer_pattern');
+    const inputCount = Math.floor(getArchNum('input_layer_count'));
+    const recCount = Math.floor(getArchNum('recurrent_layer_count'));
+    const numLoops = Math.max(1, Math.floor(getArchNum('num_loops')) || 1);
+    const perLoopKv = getArchVal('recurrent_kv_cache_mode') === 'per_loop';
+    let effectiveGlobalLayers = 0;
+    for (let i = 0; i < Math.min(blockCount, pattern.length); i += 1) {
+      if (pattern[i] !== '*') continue;
+      const inRecurrentBand = recCount > 0 && i >= inputCount && i < inputCount + recCount;
+      effectiveGlobalLayers += perLoopKv && inRecurrentBand ? numLoops : 1;
+    }
+    if (effectiveGlobalLayers > 0) {
+      hybridKvFields = {
+        globalLayerCount: effectiveGlobalLayers,
+        globalHeadCountKv: headCountKv,
+      };
+    }
   } else if (blockCount > 0 && headCountKvArr && headCountKvArr.length > 0) {
     const sumKv = headCountKvArr.slice(0, blockCount).reduce((acc, n) => acc + n, 0);
     const avgKv = Math.round((sumKv / Math.min(blockCount, headCountKvArr.length)) * 100) / 100;
