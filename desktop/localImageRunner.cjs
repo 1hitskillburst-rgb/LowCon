@@ -1293,6 +1293,8 @@ async function generateImage(params = {}) {
   }
 
   let resp;
+  let editMethod;
+  let editFallbackWarning = '';
   try {
     if (sourceImage) {
       // Only use /v1/images/edits (ref_images vision slots) when a vision projector (--llm_vision)
@@ -1325,8 +1327,16 @@ async function generateImage(params = {}) {
           DEFAULT_GENERATE_TIMEOUT_MS,
           signal,
         );
+        if (resp && resp.status >= 200 && resp.status < 300) {
+          editMethod = 'edits';
+        }
       }
       if (!resp || resp.status === 404 || resp.status === 405 || resp.status >= 500) {
+        editMethod = 'img2img';
+        editFallbackWarning = !loadParams.visionProjectorPath
+          ? 'Vision projector (mmproj) is not loaded — fell back to img2img, which often alters faces and ignores outfit edits. Click Scan in Servers › Image Models to pair mmproj.'
+          : `/v1/images/edits returned HTTP ${resp.status} — fell back to img2img, which may alter faces or ignore edit instructions.`;
+        appendLog(`[lowcon] ${editFallbackWarning}`);
         resp = await postJsonLoopback(
           loadRes.port,
           '/sdapi/v1/img2img',
@@ -1427,6 +1437,8 @@ async function generateImage(params = {}) {
     ok: true,
     reloaded: loadRes.reloaded,
     image: saved,
+    ...(editMethod ? { editMethod } : {}),
+    ...(editFallbackWarning ? { editFallbackWarning } : {}),
   };
 }
 

@@ -553,8 +553,19 @@ test('hasExplicitImageEditIntent and computeAspectMatchedDimensions handle uploa
   assert.equal(hasExplicitImageEditIntent('Turn the sky into northern lights in this photo'), true);
   assert.equal(hasExplicitImageEditIntent('Remove the tree from the background'), true);
   assert.equal(hasExplicitImageEditIntent('Make this picture snowy at night'), true);
+  assert.equal(hasExplicitImageEditIntent('Dress him in a red hoodie'), true);
+  assert.equal(hasExplicitImageEditIntent('Change his sweater to a black suit and burgundy tie'), true);
+  assert.equal(hasExplicitImageEditIntent('Switch his clothes to a uniform'), true);
+  assert.equal(hasExplicitImageEditIntent('Give her a leather jacket'), true);
+  assert.equal(hasExplicitImageEditIntent('Put on a tuxedo'), true);
+  assert.equal(hasExplicitImageEditIntent('Try a green dress instead'), true);
+  assert.equal(hasExplicitImageEditIntent('New outfit: dark blue blazer'), true);
+  assert.equal(hasExplicitImageEditIntent('In a red hoodie instead'), true);
   assert.equal(hasExplicitImageEditIntent('Describe this image in detail'), false);
   assert.equal(hasExplicitImageEditIntent('Explain this screenshot'), false);
+  assert.equal(hasExplicitImageEditIntent('What outfit is he wearing?'), false);
+  assert.equal(hasExplicitImageEditIntent('Generate a new image of a man in a suit'), false);
+  assert.equal(hasExplicitImageEditIntent('Make a new image of a woman in a red dress'), false);
 
   const wide = computeAspectMatchedDimensions(1920, 1080);
   assert.ok(wide && wide.width > wide.height);

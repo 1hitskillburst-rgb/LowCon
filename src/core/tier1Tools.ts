@@ -628,7 +628,7 @@ const TIER1_POLICY_BULLETS: Record<string, string> = {
   [COMPARE_FILES_TOOL_NAME]: `- \`${COMPARE_FILES_TOOL_NAME}\`: Compute a deterministic unified diff and exact line change counts between two files or text snippets.`,
   [WEB_SEARCH_TOOL_NAME]: `- \`${WEB_SEARCH_TOOL_NAME}\`: Search the live web for current facts, documentation, or references. Avoid guessing a year in queries unless the user specified one. Cite source URLs clearly in your answer; note if a fallback provider (e.g. Wikipedia) was used.`,
   [FETCH_WEBPAGE_TOOL_NAME]: `- \`${FETCH_WEBPAGE_TOOL_NAME}\`: Read clean extracted text from one public URL returned by \`${WEB_SEARCH_TOOL_NAME}\` when snippets aren't enough.`,
-  [GENERATE_IMAGE_TOOL_NAME]: `- \`${GENERATE_IMAGE_TOOL_NAME}\`: Generate a new local PNG or edit an image. If the user attached an image and asks to edit/change/add/remove/restyle it, ALWAYS pass \`source_image: "latest_attached"\` (or \`"latest_generated"\` / an \`img_...\` ID for generated images).`,
+  [GENERATE_IMAGE_TOOL_NAME]: `- \`${GENERATE_IMAGE_TOOL_NAME}\`: Generate a new local PNG or edit an image. If the user attached an image and asks to edit/change/dress/add/remove/restyle it (including outfit swaps), ALWAYS pass \`source_image: "latest_attached"\` (or \`"latest_generated"\` / an \`img_...\` ID for follow-up edits) and tell the image model to keep the subject's face, hair, expression, pose, and background unchanged unless requested.`,
 };
 
 /**

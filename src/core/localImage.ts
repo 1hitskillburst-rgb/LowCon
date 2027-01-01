@@ -51,13 +51,14 @@ export const GENERATE_IMAGE_TOOL_DEFINITION: ToolDefinition = {
   function: {
     name: GENERATE_IMAGE_TOOL_NAME,
     description:
-      'Generate a new local image OR edit an existing image using the configured on-device image model (stable-diffusion.cpp). Saves the PNG to Library > Images automatically and displays it inline in chat. IMPORTANT: Whenever the user attaches an image and asks to edit, modify, change, add to, remove from, or restyle it, ALWAYS set source_image to "latest_attached". For editing the most recent generated image, set source_image to "latest_generated" or its img_... ID.',
+      'Generate a new local image OR edit an existing image using the configured on-device image model (stable-diffusion.cpp). Saves the PNG to Library > Images automatically and displays it inline in chat. IMPORTANT: Whenever the user attaches an image and asks to edit, modify, change (including outfits/clothing/hair/background), add to, remove from, or restyle it, ALWAYS set source_image to "latest_attached" and write an edit instruction that preserves the subject\'s face, hair, expression, pose, and background unless asked to change them. For editing the most recent generated image, set source_image to "latest_generated" or its img_... ID.',
     parameters: {
       type: 'object',
       properties: {
         prompt: {
           type: 'string',
-          description: 'Detailed visual description of the image to generate, or the edit instruction when source_image is set.',
+          description:
+            'Detailed visual description for a new image, OR a targeted edit instruction when source_image is set (e.g. "Change his outfit to a black suit. Keep his face, hair, expression, pose, and background exactly the same.").',
         },
         source_image: {
           type: 'string',
@@ -171,18 +172,27 @@ export function parseGenerateImageArgs(
 }
 
 const IMAGE_EDIT_INTENT_RE =
-  /\b(?:edit|modify|adjust|alter|change|replace|swap|remove|erase|delete|add|put|place|wear|recolor|relight|restyle|retouch|transform|convert|turn|make)\b[\s\S]{0,60}\b(?:this|the|that|my|it|him|her|them|image|photo|picture|pic|screenshot|background|sky|hair|outfit|shirt|jacket|glasses|hat|lighting|color|colours?|style)\b/i;
+  /\b(?:edit|modify|adjust|alter|change|replace|swap|remove|erase|delete|add|put|place|wear|recolor|relight|restyle|retouch|transform|convert|turn|make|dress|redress|re-?dress|give|switch|clothe|style|try|update)\b[\s\S]{0,60}\b(?:this|the|that|my|his|her|their|our|your|it|him|her|them|image|photo|picture|pic|screenshot|background|sky|hair|outfit|clothes|clothing|attire|apparel|wardrobe|shirt|t-?shirt|tee|sweater|hoodie|jacket|coat|blazer|vest|suit|tuxedo|dress|skirt|pants|jeans|shorts|blouse|uniform|costume|armor|tie|necktie|scarf|gloves|belt|shoes|boots|sneakers|glasses|sunglasses|hat|cap|beanie|lighting|color|colours?|style)\b/i;
+
+const OUTFIT_EDIT_SHORTHAND_RE =
+  /\b(?:new|different)\s+(?:outfit|clothes|clothing|attire|wardrobe)\b|\b(?:in|into)\s+(?:a|an|the|his|her|their)\s+(?:[\w-]+\s+){0,2}(?:suit|tuxedo|hoodie|sweater|jacket|coat|blazer|dress|uniform|costume|armor|outfit|shirt|t-?shirt|tee|clothes)\s+(?:instead|now)\b/i;
 
 const IMAGE_EDIT_NEGATIVE_RE =
-  /^\s*(?:describe|explain|what(?:'s| is)|read|transcribe|summarize|ocr|count|identify|analyze|analyse)\b/i;
+  /^\s*(?:describe|explain|what(?:'s| is|\b)|read|transcribe|summarize|ocr|count|identify|analyze|analyse)\b/i;
+
+const NEW_IMAGE_EXCLUSION_RE =
+  /\b(?:brand\s+new|completely\s+new|from\s+scratch|unrelated)\s+(?:image|photo|picture|pic)\b|\b(?:generate|create|draw|make)\s+a\s+new\s+(?:image|photo|picture|pic)\b/i;
 
 export function hasExplicitImageEditIntent(userText: string): boolean {
   const clean = String(userText || '').trim();
   if (!clean) return false;
-  if (IMAGE_EDIT_NEGATIVE_RE.test(clean) && !/\b(?:edit|modify|remove|add|replace|change|turn)\b/i.test(clean)) {
+  if (IMAGE_EDIT_NEGATIVE_RE.test(clean) && !/\b(?:edit|modify|remove|add|replace|change|turn|dress|swap|switch)\b/i.test(clean)) {
     return false;
   }
-  return IMAGE_EDIT_INTENT_RE.test(clean);
+  if (NEW_IMAGE_EXCLUSION_RE.test(clean)) {
+    return false;
+  }
+  return IMAGE_EDIT_INTENT_RE.test(clean) || OUTFIT_EDIT_SHORTHAND_RE.test(clean);
 }
 
 /** Computes 64px-aligned edit dimensions matching the source aspect ratio near targetAreaPx. */
@@ -537,7 +547,14 @@ export async function generateLocalImageApi(params: {
   vaeTiling?: boolean;
   threads?: number;
   signal?: AbortSignal;
-}): Promise<{ ok: boolean; reloaded?: boolean; image?: GeneratedImageArtifact; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  reloaded?: boolean;
+  image?: GeneratedImageArtifact;
+  editMethod?: 'edits' | 'img2img';
+  editFallbackWarning?: string;
+  error?: string;
+}> {
   const { signal, ...body } = params;
   return fetchJson('/api/local-image/generate', {
     method: 'POST',
