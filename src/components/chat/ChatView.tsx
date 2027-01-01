@@ -3139,7 +3139,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <span className="shrink-0 text-[var(--lc-surf-mute)]">{activeEffortLabel}</span>
                   <ChevronDown
                     className={`h-3 w-3 shrink-0 text-[var(--lc-surf-mute)] transition-transform duration-150 ${
-                      showModelEffortMenu ? 'rotate-180' : ''
+                      showModelEffortMenu && !isEmptySession ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
@@ -3777,7 +3777,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <div className={`mx-auto w-full ${widthLayout.innerMax}`}>
             <div
               data-testid="agent-compact-underbar"
-              className="relative z-10 mx-auto -mt-2.5 flex w-[calc(100%-24px)] flex-wrap items-center gap-1 rounded-b-[14px] border border-t-0 border-[var(--lc-surf-line)]/75 bg-[var(--lc-surface)]/55 px-3 pt-3.5 pb-1.5 shadow-sm backdrop-blur-xs"
+              className={`relative mx-auto -mt-2.5 flex w-[calc(100%-24px)] flex-wrap items-center gap-1 rounded-b-[14px] border border-t-0 border-[var(--lc-surf-line)]/75 bg-[var(--lc-surface)]/55 px-3 pt-3.5 pb-1.5 shadow-sm backdrop-blur-xs ${
+                showPermissionMenu ? 'z-30' : 'z-10'
+              }`}
             >
               <button
                 type="button"
@@ -3838,7 +3840,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <span>{activePermissionMeta.label}</span>
                   <ChevronDown
                     className={`h-3 w-3 opacity-70 transition-transform duration-150 ${
-                      showPermissionMenu ? 'rotate-180' : ''
+                      showPermissionMenu && !isEmptySession ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
@@ -3847,7 +3849,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <div
                     data-testid="local-permissions-menu"
                     className={`absolute left-0 z-50 w-[300px] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl ${
-                      isEmptySession ? 'top-full mt-1.5' : 'bottom-full mb-2'
+                      isEmptySession ? 'top-full mt-1.5' : 'bottom-[calc(100%+10px)]'
                     }`}
                   >
                     <div className="px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--lc-surf-mute)]">

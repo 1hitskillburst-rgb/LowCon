@@ -323,14 +323,9 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
       </button>
 
       {/* Active Session Task Goal (Compact) */}
-      <div className="mt-1.5 border-t border-[var(--lc-panel-line)] pt-1.5">
+      <div className="mt-2.5 border-t border-[var(--lc-panel-line)] pt-2.5 pb-4">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <h3 className="shrink-0 text-[11.5px] font-bold text-[var(--lc-panel-ink)]">Active task goal</h3>
-            {!isEditingGoal && !taskGoal?.trim() && (
-              <span className="truncate text-[11px] italic text-[var(--lc-panel-mute)]">None</span>
-            )}
-          </div>
+          <h3 className="shrink-0 text-[11.5px] font-bold text-[var(--lc-panel-ink)]">Active task goal</h3>
           {!isEditingGoal && (
             <div className="flex shrink-0 items-center gap-2">
               {taskGoal?.trim() && (
@@ -363,7 +358,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
               onUpdateTaskGoal(goalDraft);
               setIsEditingGoal(false);
             }}
-            className="mt-1 space-y-1"
+            className="mt-1.5 space-y-1.5"
           >
             <label htmlFor="session-task-goal-input" className="sr-only">
               Active session task goal
@@ -398,11 +393,15 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
         ) : taskGoal?.trim() ? (
           <p
             data-testid="active-task-goal-display"
-            className="mt-1 line-clamp-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1 text-[11px] leading-snug text-[var(--lc-surf-ink)]"
+            className="mt-1.5 line-clamp-2 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1.5 text-[11px] leading-snug text-[var(--lc-surf-ink)]"
           >
             {taskGoal}
           </p>
-        ) : null}
+        ) : (
+          <p className="mt-1.5 text-[11.5px] italic text-[var(--lc-panel-mute)]">
+            No task goal set.
+          </p>
+        )}
       </div>
     </>
   ) : (
