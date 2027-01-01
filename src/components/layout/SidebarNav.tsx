@@ -183,7 +183,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         )}
       </div>
 
-      <div className="mt-1.5 flex-1 space-y-1 overflow-y-auto pr-0.5">
+      <div className="mt-1.5 -mr-[10px] flex-1 space-y-1 overflow-y-auto [scrollbar-gutter:stable]">
         {visibleSessions.length === 0 && (
           <div className="px-2.5 py-4 text-center text-[12px] text-[var(--lc-side-mute)]">
             No matching sessions.

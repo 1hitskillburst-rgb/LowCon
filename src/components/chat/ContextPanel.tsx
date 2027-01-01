@@ -296,11 +296,16 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
       </button>
 
       {/* Active Session Task Goal (Compact) */}
-      <div className="mt-2.5 border-t border-[var(--lc-panel-line)] pt-2">
+      <div className="mt-2 border-t border-[var(--lc-panel-line)] pt-1.5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[12px] font-bold text-[var(--lc-panel-ink)]">Active task goal</h3>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h3 className="shrink-0 text-[11.5px] font-bold text-[var(--lc-panel-ink)]">Active task goal</h3>
+            {!isEditingGoal && !taskGoal?.trim() && (
+              <span className="truncate text-[11px] italic text-[var(--lc-panel-mute)]">None</span>
+            )}
+          </div>
           {!isEditingGoal && (
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               {taskGoal?.trim() && (
                 <button
                   type="button"
@@ -316,7 +321,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                   setGoalDraft(taskGoal ?? '');
                   setIsEditingGoal(true);
                 }}
-                className="text-[11.5px] font-semibold text-[var(--lc-accent)] hover:underline"
+                className="text-[11px] font-semibold text-[var(--lc-accent)] hover:underline"
               >
                 {taskGoal?.trim() ? 'Edit' : 'Set goal'}
               </button>
@@ -331,7 +336,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
               onUpdateTaskGoal(goalDraft);
               setIsEditingGoal(false);
             }}
-            className="mt-1.5 space-y-1.5"
+            className="mt-1 space-y-1"
           >
             <label htmlFor="session-task-goal-input" className="sr-only">
               Active session task goal
@@ -366,15 +371,11 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
         ) : taskGoal?.trim() ? (
           <p
             data-testid="active-task-goal-display"
-            className="mt-1 line-clamp-2 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1 text-[11.5px] leading-snug text-[var(--lc-surf-ink)]"
+            className="mt-1 line-clamp-1 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1 text-[11px] leading-snug text-[var(--lc-surf-ink)]"
           >
             {taskGoal}
           </p>
-        ) : (
-          <p className="mt-0.5 text-[11.5px] italic text-[var(--lc-panel-mute)]">
-            No task goal set for this session.
-          </p>
-        )}
+        ) : null}
       </div>
     </>
   ) : (
@@ -475,16 +476,21 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
       </button>
 
       {/* Active Session Task Goal */}
-      <div className="mt-6 border-t border-[var(--lc-panel-line)] pt-4">
+      <div className="mt-3.5 border-t border-[var(--lc-panel-line)] pt-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[14px] font-bold text-[var(--lc-panel-ink)]">Active task goal</h3>
+          <div className="flex min-w-0 items-center gap-2">
+            <h3 className="shrink-0 text-[12.5px] font-bold text-[var(--lc-panel-ink)]">Active task goal</h3>
+            {!isEditingGoal && !taskGoal?.trim() && (
+              <span className="truncate text-[11.5px] italic text-[var(--lc-panel-mute)]">None</span>
+            )}
+          </div>
           {!isEditingGoal && (
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               {taskGoal?.trim() && (
                 <button
                   type="button"
                   onClick={() => onUpdateTaskGoal('')}
-                  className="text-[11.5px] font-medium text-[var(--lc-panel-mute)] hover:text-[var(--lc-danger)]"
+                  className="text-[11px] font-medium text-[var(--lc-panel-mute)] hover:text-[var(--lc-danger)]"
                 >
                   Clear
                 </button>
@@ -495,7 +501,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                   setGoalDraft(taskGoal ?? '');
                   setIsEditingGoal(true);
                 }}
-                className="text-[12px] font-semibold text-[var(--lc-accent)] hover:underline"
+                className="text-[11.5px] font-semibold text-[var(--lc-accent)] hover:underline"
               >
                 {taskGoal?.trim() ? 'Edit' : 'Set goal'}
               </button>
@@ -510,7 +516,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
               onUpdateTaskGoal(goalDraft);
               setIsEditingGoal(false);
             }}
-            className="mt-2 space-y-2"
+            className="mt-1.5 space-y-1.5"
           >
             <label htmlFor="session-task-goal-input" className="sr-only">
               Active session task goal
@@ -521,7 +527,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
               value={goalDraft}
               onChange={(e) => setGoalDraft(e.target.value)}
               placeholder="e.g. Keep answers under 150 words and cite local files only"
-              className="w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[12.5px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none"
+              className="w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1.5 text-[12px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:border-[var(--lc-accent)] focus:outline-none"
             />
             <div className="flex justify-end gap-1.5">
               <button
@@ -530,13 +536,13 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
                   setGoalDraft(taskGoal ?? '');
                   setIsEditingGoal(false);
                 }}
-                className="rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
+                className="rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded-[5px] bg-[var(--lc-accent)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
+                className="rounded-[5px] bg-[var(--lc-accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
               >
                 Save goal
               </button>
@@ -545,19 +551,15 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
         ) : taskGoal?.trim() ? (
           <p
             data-testid="active-task-goal-display"
-            className="mt-1.5 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2.5 py-2 text-[12.5px] leading-snug text-[var(--lc-surf-ink)]"
+            className="mt-1 line-clamp-2 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1 text-[11.5px] leading-snug text-[var(--lc-surf-ink)]"
           >
             {taskGoal}
           </p>
-        ) : (
-          <p className="mt-1.5 text-[12.5px] italic text-[var(--lc-panel-mute)]">
-            No task goal set for this session.
-          </p>
-        )}
+        ) : null}
       </div>
 
       {/* Memory in this prompt */}
-      <div className="mt-6">
+      <div className="mt-3.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-[14px] font-bold text-[var(--lc-panel-ink)]">Memory in this prompt</h3>
           <span className="text-[12px] text-[var(--lc-panel-mute)]">
