@@ -804,6 +804,8 @@ export const App: React.FC = () => {
   const [activeAccountId, setActiveAccountId] = useState<string>(() => getActiveAccountId());
   const activeAccountIdRef = useRef<string>(activeAccountId);
   activeAccountIdRef.current = activeAccountId;
+  // Tracks which account `workspaceRef.current` actually belongs to, preventing cross-account writes during switches.
+  const workspaceAccountIdRef = useRef<string>(activeAccountId);
   const [accounts, setAccounts] = useState<WorkspaceAccountInfo[]>(() => [
     { id: DEFAULT_ACCOUNT_ID, label: 'Personal', isTest: false, createdAt: 0 },
     { id: TEST_ACCOUNT_ID, label: 'Test Account', isTest: true, createdAt: 0 },
@@ -843,8 +845,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (vaultLocked) return;
     let active = true;
-    void hydrateWorkspaceFromIdb(logger, activeAccountId).then((res) => {
-      if (!active || !res.hydrated || generatingSessionIdRef.current) return;
+    const targetAcct = activeAccountId;
+    void hydrateWorkspaceFromIdb(logger, targetAcct).then((res) => {
+      if (
+        !active ||
+        !res.hydrated ||
+        generatingSessionIdRef.current ||
+        activeAccountIdRef.current !== targetAcct
+      ) {
+        return;
+      }
+      workspaceAccountIdRef.current = targetAcct;
+      lastHydratedWorkspaceRef.current = res.workspace;
       setWorkspace(res.workspace);
       applyThemeToDocument(res.workspace.settings.theme, {
         fontFamily: res.workspace.settings.fontFamily,
@@ -1370,7 +1382,12 @@ export const App: React.FC = () => {
         clearTimeout(persistDebounceTimerRef.current);
         persistDebounceTimerRef.current = null;
       }
-      if (initialSyncCompletedRef.current && !vaultLockedRef.current && !isVaultModeActive()) {
+      if (
+        initialSyncCompletedRef.current &&
+        !vaultLockedRef.current &&
+        !isVaultModeActive() &&
+        workspaceAccountIdRef.current === activeAccountIdRef.current
+      ) {
         flushUnsealedWorkspaceOnExit(workspaceRef.current, activeAccountIdRef.current);
       }
       controllerRef.current?.cancelGeneration();
@@ -1525,6 +1542,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (vaultLocked || !initialSyncCompletedRef.current) return;
     if (workspace === lastHydratedWorkspaceRef.current) return;
+    if (workspaceAccountIdRef.current !== activeAccountIdRef.current) return;
     let cancelled = false;
     const isStreaming = generatingSessionId !== null;
     const elapsedSinceSave = Date.now() - lastPersistedAtRef.current;
@@ -1533,11 +1551,17 @@ export const App: React.FC = () => {
     if (persistDebounceTimerRef.current) {
       clearTimeout(persistDebounceTimerRef.current);
     }
+    const scheduledAcct = activeAccountIdRef.current;
     persistDebounceTimerRef.current = setTimeout(() => {
       persistDebounceTimerRef.current = null;
+      if (
+        workspaceAccountIdRef.current !== scheduledAcct ||
+        activeAccountIdRef.current !== scheduledAcct
+      ) {
+        return;
+      }
       lastPersistedAtRef.current = Date.now();
-      const targetAcct = activeAccountIdRef.current;
-      void persistActiveWorkspace(workspaceRef.current, logger, targetAcct).then((res) => {
+      void persistActiveWorkspace(workspaceRef.current, logger, scheduledAcct).then((res) => {
         if (!cancelled && !res.ok) {
           setBannerError(res.error);
         }
@@ -1571,6 +1595,7 @@ export const App: React.FC = () => {
               clearTimeout(persistDebounceTimerRef.current);
               persistDebounceTimerRef.current = null;
             }
+            initialSyncCompletedRef.current = false;
             clearActiveVaultKey();
             const nextId = persistSelectedAccountId(acctData.activeAccountId);
             activeAccountIdRef.current = nextId;
@@ -1582,6 +1607,8 @@ export const App: React.FC = () => {
 
             if (isVaultSealed(nextId)) {
               const starter = createWorkspaceStarterForAccount(nextId);
+              workspaceAccountIdRef.current = nextId;
+              workspaceRef.current = starter;
               lastHydratedWorkspaceRef.current = starter;
               setWorkspace(starter);
               setVaultModeActive(true);
@@ -1592,6 +1619,8 @@ export const App: React.FC = () => {
             }
 
             const loaded = loadUnsealedWorkspace(logger, nextId);
+            workspaceAccountIdRef.current = nextId;
+            workspaceRef.current = loaded.workspace;
             lastHydratedWorkspaceRef.current = loaded.workspace;
             setVaultModeActive(false);
             setVaultLocked(false);
@@ -1600,11 +1629,15 @@ export const App: React.FC = () => {
             if (!active || activeAccountIdRef.current !== nextId) return;
             if ('vaultSealedFromServer' in synced && synced.vaultSealedFromServer) {
               const starter = createWorkspaceStarterForAccount(nextId);
+              workspaceAccountIdRef.current = nextId;
+              workspaceRef.current = starter;
               lastHydratedWorkspaceRef.current = starter;
               setWorkspace(starter);
               setVaultLocked(true);
               setVaultModeActive(false);
             } else if ('changed' in synced && synced.changed) {
+              workspaceAccountIdRef.current = nextId;
+              workspaceRef.current = synced.workspace;
               lastHydratedWorkspaceRef.current = synced.workspace;
               setWorkspace(synced.workspace);
             }
@@ -11381,46 +11414,58 @@ function isStaleAutoGeneratedGgufName(
       controllerRef.current?.cancelGeneration();
       controllerRef.current?.unloadModel();
 
-      if (!vaultLockedRef.current) {
+      if (!vaultLockedRef.current && workspaceAccountIdRef.current === prevId) {
         await persistActiveWorkspace(workspaceRef.current, logger, prevId);
       }
+      initialSyncCompletedRef.current = false;
       reconciledAccountOnBootRef.current = true;
+      await selectWorkspaceAccountApi(nextAccountId);
       clearActiveVaultKey();
       const safeNextId = persistSelectedAccountId(nextAccountId);
       activeAccountIdRef.current = safeNextId;
-      setActiveAccountId(safeNextId);
       setPreviewFile(null);
       setLastTurnInspection(null);
       setActiveOverlay(null);
       setBannerError(null);
-      await selectWorkspaceAccountApi(safeNextId);
 
       if (isVaultSealed(safeNextId)) {
         const starter = createWorkspaceStarterForAccount(safeNextId);
+        workspaceAccountIdRef.current = safeNextId;
+        workspaceRef.current = starter;
         lastHydratedWorkspaceRef.current = starter;
+        setActiveAccountId(safeNextId);
         setWorkspace(starter);
         setVaultModeActive(true);
         setVaultLocked(true);
+        initialSyncCompletedRef.current = true;
         return;
       }
 
       const loaded = loadUnsealedWorkspace(logger, safeNextId);
+      workspaceAccountIdRef.current = safeNextId;
+      workspaceRef.current = loaded.workspace;
       lastHydratedWorkspaceRef.current = loaded.workspace;
       setVaultModeActive(false);
       setVaultLocked(false);
+      setActiveAccountId(safeNextId);
       setWorkspace(loaded.workspace);
       const synced = await syncWorkspaceWithServer(loaded.workspace, logger, safeNextId);
       if (activeAccountIdRef.current === safeNextId) {
         if ('vaultSealedFromServer' in synced && synced.vaultSealedFromServer) {
           const starter = createWorkspaceStarterForAccount(safeNextId);
+          workspaceAccountIdRef.current = safeNextId;
+          workspaceRef.current = starter;
           lastHydratedWorkspaceRef.current = starter;
           setWorkspace(starter);
           setVaultLocked(true);
           setVaultModeActive(false);
         } else if ('changed' in synced && synced.changed) {
+          workspaceAccountIdRef.current = safeNextId;
+          workspaceRef.current = synced.workspace;
           lastHydratedWorkspaceRef.current = synced.workspace;
           setWorkspace(synced.workspace);
         }
+        initialSyncCompletedRef.current = true;
       }
     },
     [logger, urlPinnedAccountId],
