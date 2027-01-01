@@ -1706,14 +1706,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
         workspaceMenuItem,
         {
           id: 'scope-local-folder',
-          label: 'Scope local folder',
+          label: mode === 'agent' ? 'Project directory' : 'Attach from folder',
           icon: <FolderPlus className="h-4 w-4" />,
           testId: 'composer-menu-scope-local-folder',
-          hint: isLocalFolderScoped ? scopedFolderBasename : undefined,
-          active: isLocalFolderScoped,
-          title: isLocalFolderScoped
-            ? `Scoped to ${projectRootDir} — click to change or unscope`
-            : 'Scope read, search, and diff tools to one local folder',
+          hint: mode === 'agent' && isLocalFolderScoped ? scopedFolderBasename : undefined,
+          active: mode === 'agent' && isLocalFolderScoped,
+          title:
+            mode === 'agent'
+              ? isLocalFolderScoped
+                ? `Project directory: ${projectRootDir} — click to change or clear`
+                : 'Choose the project directory for Agent mode'
+              : 'Browse a local folder and pick files to attach to this chat',
           onSelect: () => setShowScopeFolderModal(true),
         },
       ],
@@ -1747,6 +1750,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     return [inputsSection, toolsSection];
   }, [
+    mode,
     workspaceFiles,
     attachedFileNamesLower,
     isLocalFolderScoped,
@@ -3958,10 +3962,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       <ScopeFolderModal
         open={showScopeFolderModal}
+        mode={mode === 'agent' ? 'agent' : 'chat'}
         currentRootDir={projectRootDir}
         projectToolsEnabled={projectToolsEnabled}
         onClose={() => setShowScopeFolderModal(false)}
         onApply={(next) => onUpdateProjectTools?.(next)}
+        onAttachFilesFromFolder={(files) => {
+          files.forEach((f) => attachSingleFile(f));
+        }}
         onOpenFolderSidebar={onOpenFolderSidebar}
       />
 
