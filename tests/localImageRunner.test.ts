@@ -582,3 +582,38 @@ test('hasExplicitImageEditIntent and computeAspectMatchedDimensions handle uploa
 
   assert.equal(computeAspectMatchedDimensions(undefined, 1024), null);
 });
+
+test('scanLocalImageModels auto-pairs FLUX.3 Image Klein with Qwen3-VL-4B uncensored TE and 16-step CFG 1 defaults', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lowcon-flux3-scan-'));
+  try {
+    const qwenDir = path.join(tmpRoot, 'qwen-image-2.1-omni');
+    const fluxDir = path.join(tmpRoot, 'flux-3-image-klein');
+    fs.mkdirSync(qwenDir, { recursive: true });
+    fs.mkdirSync(fluxDir, { recursive: true });
+
+    fs.writeFileSync(path.join(qwenDir, 'Qwen3-VL-8B-Instruct-Q4_K_M.gguf'), 'te8');
+    fs.writeFileSync(path.join(qwenDir, 'qwen_image_2.1_vae_bf16.safetensors'), 'qvae');
+    fs.writeFileSync(path.join(fluxDir, 'FLUX-3-Image-Klein-Q8_0.gguf'), 'flux3');
+    fs.writeFileSync(path.join(fluxDir, 'FLUX-3-Image-Klein-Base-Q8_0.gguf'), 'flux3base');
+    fs.writeFileSync(path.join(fluxDir, 'Qwen3-VL-4B-Instruct-Q4_K.gguf'), 'te4stock');
+    fs.writeFileSync(path.join(fluxDir, 'Qwen3-VL-4B-Instruct-Uncensored-AD-Q6_K.gguf'), 'te4uncensored');
+    fs.writeFileSync(path.join(fluxDir, 'ae.safetensors'), 'fluxvae');
+
+    const res = localImageRunner.scanLocalImageModels({ imageModelsDir: tmpRoot });
+    assert.equal(res.ok, true);
+    const distilled = res.models.find((m) => m.filename === 'FLUX-3-Image-Klein-Q8_0.gguf');
+    assert.ok(distilled);
+    assert.equal(path.basename(distilled.textEncoderPath || ''), 'Qwen3-VL-4B-Instruct-Uncensored-AD-Q6_K.gguf');
+    assert.equal(path.basename(distilled.vaePath || ''), 'ae.safetensors');
+    assert.equal(distilled.visionProjectorPath, undefined);
+    assert.equal(distilled.defaultSteps, 16);
+    assert.equal(distilled.defaultCfgScale, 1.0);
+
+    const base = res.models.find((m) => m.filename === 'FLUX-3-Image-Klein-Base-Q8_0.gguf');
+    assert.ok(base);
+    assert.equal(base.defaultSteps, 50);
+    assert.equal(base.defaultCfgScale, 3.5);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

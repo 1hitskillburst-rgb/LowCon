@@ -270,6 +270,10 @@ function detectQwenImage21(nameOrPath) {
   return /qwen[-_.\s]?image[-_.\s]?2[._-]?1/i.test(String(nameOrPath || ''));
 }
 
+function detectFlux3Klein(nameOrPath) {
+  return /flux[-_.\s]?3(?:[-_.\s]?image)?[-_.\s]?klein/i.test(String(nameOrPath || ''));
+}
+
 function buildModelDisplayName(filename) {
   return filename
     .replace(/\.(gguf|safetensors)$/i, '')
@@ -353,6 +357,27 @@ function pickBestTextEncoder(modelFile, textEncoders) {
         const bQ4 = /q4_k_m|q4_0|q4/i.test(b.filename) ? 0 : 1;
         if (aQ4 !== bQ4) return aQ4 - bQ4;
         return a.sizeBytes - b.sizeBytes;
+      });
+      return pool[0];
+    }
+  }
+
+  if (detectFlux3Klein(modelKey)) {
+    const qwen4Matches = textEncoders.filter((te) =>
+      /qwen[-_]?3[-_]?vl.*4b/i.test(`${te.relativePath} ${te.filename}`),
+    );
+    const pool = qwen4Matches.length
+      ? qwen4Matches
+      : textEncoders.filter((te) => /qwen[-_]?3[-_]?vl/i.test(te.filename));
+    if (pool.length) {
+      pool.sort((a, b) => {
+        const aSame = path.dirname(a.path).toLowerCase() === modelDir ? 0 : 1;
+        const bSame = path.dirname(b.path).toLowerCase() === modelDir ? 0 : 1;
+        if (aSame !== bSame) return aSame - bSame;
+        const aUncensored = /uncensored/i.test(a.filename) ? 0 : 1;
+        const bUncensored = /uncensored/i.test(b.filename) ? 0 : 1;
+        if (aUncensored !== bUncensored) return aUncensored - bUncensored;
+        return b.sizeBytes - a.sizeBytes;
       });
       return pool[0];
     }
@@ -469,8 +494,11 @@ function scanLocalImageModels({ imageModelsDir, llmModelsDir } = {}) {
   }
 
   const models = diffusionFiles.map((file) => {
-    const isQwen21 = detectQwenImage21(`${file.relativePath} ${file.filename}`);
-    const isTurbo = detectIsTurboModel(`${file.relativePath} ${file.filename}`);
+    const modelKey = `${file.relativePath} ${file.filename}`;
+    const isQwen21 = detectQwenImage21(modelKey);
+    const isFlux3 = detectFlux3Klein(modelKey);
+    const isFlux3Base = isFlux3 && /\bbase\b/i.test(modelKey);
+    const isTurbo = detectIsTurboModel(modelKey);
     const pairedTe = file.role === 'diffusion' ? pickBestTextEncoder(file, textEncoders) : null;
     const pairedVp = file.role === 'diffusion' ? pickBestVisionProjector(file, visionProjectors) : null;
     const pairedVae = file.role === 'diffusion' ? pickBestVae(file, vaes) : null;
@@ -490,8 +518,8 @@ function scanLocalImageModels({ imageModelsDir, llmModelsDir } = {}) {
       vaePath: pairedVae ? pairedVae.path : undefined,
       isTurbo,
       defaultSigmas: isQwen21 && isTurbo ? 'qwen-image-2.1-turbo' : undefined,
-      defaultSteps: isTurbo ? 8 : isQwen21 ? 20 : 25,
-      defaultCfgScale: isTurbo ? 1.0 : isQwen21 ? 4.0 : 6.0,
+      defaultSteps: isFlux3 ? (isFlux3Base ? 50 : 16) : isTurbo ? 8 : isQwen21 ? 20 : 25,
+      defaultCfgScale: isFlux3 ? (isFlux3Base ? 3.5 : 1.0) : isTurbo ? 1.0 : isQwen21 ? 4.0 : 6.0,
       needsTextEncoder: file.role === 'diffusion',
       needsVae: file.role === 'diffusion',
     };
@@ -1297,10 +1325,10 @@ async function generateImage(params = {}) {
   let editFallbackWarning = '';
   try {
     if (sourceImage) {
-      // Only use /v1/images/edits (ref_images vision slots) when a vision projector (--llm_vision)
-      // is loaded; otherwise use /sdapi/v1/img2img directly, which works via VAE latents on every model
-      // (including Qwen-Image-2.1 Omni without mmproj) and avoids "missing reference image slots".
-      if (loadParams.visionProjectorPath) {
+      // FLUX.3 Image Klein uses native reference-image slots via VAE latents without needing mmproj,
+      // while Qwen-Image-2.1 requires a loaded vision projector (--llm_vision) for /v1/images/edits.
+      const isFlux3Model = detectFlux3Klein(`${loadRes.modelPath || ''} ${loadRes.modelName || ''}`);
+      if (loadParams.visionProjectorPath || isFlux3Model) {
         const extraArgs = JSON.stringify({
           steps: built.steps,
           cfg_scale: built.cfgScale,
@@ -1333,9 +1361,9 @@ async function generateImage(params = {}) {
       }
       if (!resp || resp.status === 404 || resp.status === 405 || resp.status >= 500) {
         editMethod = 'img2img';
-        editFallbackWarning = !loadParams.visionProjectorPath
+        editFallbackWarning = !loadParams.visionProjectorPath && !isFlux3Model
           ? 'Vision projector (mmproj) is not loaded — fell back to img2img, which often alters faces and ignores outfit edits. Click Scan in Servers › Image Models to pair mmproj.'
-          : `/v1/images/edits returned HTTP ${resp.status} — fell back to img2img, which may alter faces or ignore edit instructions.`;
+          : `/v1/images/edits returned HTTP ${resp ? resp.status : 'unavailable'} — fell back to img2img, which may alter faces or ignore edit instructions.`;
         appendLog(`[lowcon] ${editFallbackWarning}`);
         resp = await postJsonLoopback(
           loadRes.port,
