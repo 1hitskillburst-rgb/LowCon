@@ -39,6 +39,17 @@ export const PinnedModelsSetting: React.FC<PinnedModelsSettingProps> = ({
   const availableSet = useMemo(() => new Set(availableModels), [availableModels]);
   const pinnedSet = useMemo(() => new Set(normalizedPinned), [normalizedPinned]);
 
+  // Split pins into active (present in current backend / model selector) vs offline (other backends/unloaded)
+  // so "Pinned order" always matches the chat model selector 1:1 without silently wiping other backends' pins.
+  const activePinned = useMemo(
+    () => normalizedPinned.filter((id) => availableSet.has(id)),
+    [normalizedPinned, availableSet],
+  );
+  const offlinePinned = useMemo(
+    () => normalizedPinned.filter((id) => !availableSet.has(id)),
+    [normalizedPinned, availableSet],
+  );
+
   const unpinnedModels = useMemo(() => {
     const base = availableModels.filter((id) => !pinnedSet.has(id));
     const q = searchQuery.trim().toLowerCase();
@@ -54,9 +65,13 @@ export const PinnedModelsSetting: React.FC<PinnedModelsSettingProps> = ({
     [availableModels, pinnedSet],
   );
 
+  const commitActiveOrder = (nextActive: string[]) => {
+    onChangePinnedModels([...nextActive, ...offlinePinned]);
+  };
+
   const handleDropOnIndex = (targetIdx: number) => {
     if (draggedIdx !== null && draggedIdx !== targetIdx) {
-      onChangePinnedModels(reorderPinnedModels(normalizedPinned, draggedIdx, targetIdx));
+      commitActiveOrder(reorderPinnedModels(activePinned, draggedIdx, targetIdx));
     }
     setDraggedIdx(null);
     setDragOverIdx(null);
@@ -64,44 +79,43 @@ export const PinnedModelsSetting: React.FC<PinnedModelsSettingProps> = ({
 
   return (
     <div data-testid="settings-pinned-models" className="space-y-3">
-      {/* Pinned Ordered List */}
+      {/* Active Pinned Ordered List (matches chat model selector 1:1) */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11.5px] font-medium text-[var(--lc-ink2)]">
             Pinned order
-            {normalizedPinned.length > 0 && (
+            {activePinned.length > 0 && (
               <span className="ml-1.5 font-mono tabular-nums text-[var(--lc-mute)]">
-                ({normalizedPinned.length})
+                ({activePinned.length})
               </span>
             )}
           </span>
-          {normalizedPinned.length > 0 && (
+          {activePinned.length > 0 && (
             <button
               type="button"
               data-testid="pinned-models-clear-all"
-              onClick={() => onChangePinnedModels([])}
+              onClick={() => onChangePinnedModels([...offlinePinned])}
               className="text-[11.5px] font-medium text-[var(--lc-mute)] transition-colors hover:text-[var(--lc-danger)]"
             >
-              Clear all
+              Clear
             </button>
           )}
         </div>
 
-        {normalizedPinned.length > 0 ? (
+        {activePinned.length > 0 ? (
           <div
             role="list"
             aria-label="Pinned models order"
             data-testid="pinned-models-list"
             className="divide-y divide-[var(--lc-line-soft)]/70 overflow-hidden rounded-[10px] border border-[var(--lc-line)] bg-[var(--lc-surface)]"
           >
-            {normalizedPinned.map((modelId, idx) => {
+            {activePinned.map((modelId, idx) => {
               const displayName = resolveModelDisplayName(modelId, modelDisplayAliases);
               const sizeB = parseModelParameterCountBillions({ modelId });
               const origin = resolveModelOrigin(
                 { modelId, backendType: activeBackendType },
                 modelIconOverrides,
               );
-              const isConnected = availableSet.has(modelId);
               const isDragging = draggedIdx === idx;
               const isDropTarget = dragOverIdx === idx && draggedIdx !== null && draggedIdx !== idx;
 
@@ -164,11 +178,6 @@ export const PinnedModelsSetting: React.FC<PinnedModelsSettingProps> = ({
                           · {sizeB}B
                         </span>
                       )}
-                      {!isConnected && (
-                        <span className="shrink-0 text-[11px] text-[var(--lc-surf-mute)]">
-                          · Offline
-                        </span>
-                      )}
                     </div>
                     {displayName !== modelId && (
                       <div className="truncate font-mono text-[10.5px] text-[var(--lc-surf-mute)]">
@@ -185,7 +194,7 @@ export const PinnedModelsSetting: React.FC<PinnedModelsSettingProps> = ({
                       aria-label={`Move ${displayName} up`}
                       title="Move up"
                       onClick={() =>
-                        onChangePinnedModels(movePinnedModel(normalizedPinned, modelId, 'up'))
+                        commitActiveOrder(movePinnedModel(activePinned, modelId, 'up'))
                       }
                       className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:pointer-events-none disabled:opacity-30"
                     >
@@ -194,11 +203,11 @@ export const PinnedModelsSetting: React.FC<PinnedModelsSettingProps> = ({
                     <button
                       type="button"
                       data-testid={`pinned-move-down-${modelId}`}
-                      disabled={idx === normalizedPinned.length - 1}
+                      disabled={idx === activePinned.length - 1}
                       aria-label={`Move ${displayName} down`}
                       title="Move down"
                       onClick={() =>
-                        onChangePinnedModels(movePinnedModel(normalizedPinned, modelId, 'down'))
+                        commitActiveOrder(movePinnedModel(activePinned, modelId, 'down'))
                       }
                       className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:pointer-events-none disabled:opacity-30"
                     >
@@ -224,10 +233,68 @@ export const PinnedModelsSetting: React.FC<PinnedModelsSettingProps> = ({
             data-testid="pinned-models-empty"
             className="rounded-[10px] border border-dashed border-[var(--lc-line)] px-3.5 py-3 text-[12px] text-[var(--lc-mute)]"
           >
-            No models pinned yet. Pin models below to set a custom top order in the chat model switcher.
+            No models from the active provider are pinned yet. Pin models below to set their top order in the model selector.
           </div>
         )}
       </div>
+
+      {/* Offline / Other-Backend Pins (kept safely without polluting active count or order) */}
+      {offlinePinned.length > 0 && (
+        <div data-testid="offline-pinned-models" className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-medium text-[var(--lc-mute)]">
+              Other backends / offline
+              <span className="ml-1.5 font-mono tabular-nums">({offlinePinned.length})</span>
+            </span>
+            <button
+              type="button"
+              data-testid="pinned-models-clear-offline"
+              onClick={() => onChangePinnedModels([...activePinned])}
+              className="text-[11.5px] font-medium text-[var(--lc-mute)] transition-colors hover:text-[var(--lc-danger)]"
+            >
+              Clear offline
+            </button>
+          </div>
+          <div className="divide-y divide-[var(--lc-line-soft)]/50 overflow-hidden rounded-[10px] border border-[var(--lc-line)]/70 bg-[var(--lc-bg)]/50">
+            {offlinePinned.map((modelId) => {
+              const displayName = resolveModelDisplayName(modelId, modelDisplayAliases);
+              const origin = resolveModelOrigin(
+                { modelId, backendType: activeBackendType },
+                modelIconOverrides,
+              );
+              return (
+                <div
+                  key={modelId}
+                  data-testid={`offline-pinned-item-${modelId}`}
+                  className="flex items-center gap-2.5 px-3 py-1.5 opacity-75"
+                >
+                  <ModelOriginIcon origin={origin} size={14} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[12px] font-medium text-[var(--lc-ink2)]">
+                      {displayName}
+                    </div>
+                    {displayName !== modelId && (
+                      <div className="truncate font-mono text-[10.5px] text-[var(--lc-mute)]">
+                        {modelId}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`pinned-remove-${modelId}`}
+                    aria-label={`Remove offline pin ${displayName}`}
+                    title="Remove offline pin"
+                    onClick={() => onChangePinnedModels(unpinModel(normalizedPinned, modelId))}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Available Unpinned Models Picker */}
       {totalUnpinnedCount > 0 && (

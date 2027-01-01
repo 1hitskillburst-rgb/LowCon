@@ -435,6 +435,27 @@ test('PinnedModelsSetting and ChatView render custom pin controls and clean Memo
   assert.ok(pinHtml.includes('data-testid="settings-pin-model-lowcon1.3-4b"'));
   assert.ok(pinHtml.includes('LowCon 1.3 4B'));
 
+  // Split active vs offline pins so "Pinned order" always matches the active model picker 1:1
+  const splitPinHtml = renderToStaticMarkup(
+    React.createElement(PinnedModelsSetting, {
+      pinnedModels: [
+        'google/gemma-4-12b-qat',
+        'unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf',
+        'qwen/qwen3.5-9b',
+      ],
+      availableModels: [
+        'unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf',
+      ],
+      activeBackendType: 'lowcon_local',
+      onChangePinnedModels: () => {},
+    }),
+  );
+  assert.ok(splitPinHtml.includes('data-testid="offline-pinned-models"'));
+  assert.ok(splitPinHtml.includes('Other backends / offline'));
+  assert.ok(splitPinHtml.includes('data-testid="pinned-models-clear-offline"'));
+  assert.ok(splitPinHtml.includes('data-testid="pinned-model-item-unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf"'));
+  assert.ok(splitPinHtml.includes('data-testid="offline-pinned-item-google/gemma-4-12b-qat"'));
+
   const ws = createDefaultWorkspace();
   const session = ws.sessions[0];
   const activeModel = ws.models[0];

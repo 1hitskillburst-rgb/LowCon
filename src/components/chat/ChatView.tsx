@@ -3042,13 +3042,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <div className="relative w-[min(276px,calc(100vw-3rem))] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
                       <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
                         <span>{sortedLmModels.length > 0 ? `${activeProviderMeta.name} LLMs` : 'Model'}</span>
-                        {(modelSortOrder !== 'default' || pinnedModels.length > 0) && (
-                          <span className="truncate text-[10.5px] font-medium text-[var(--lc-surf-mute)]">
-                            {pinnedModels.length > 0 ? `${pinnedModels.length} pinned` : ''}
-                            {pinnedModels.length > 0 && modelSortOrder !== 'default' ? ' · ' : ''}
-                            {modelSortOrder !== 'default' && activeSortMeta ? activeSortMeta.label : ''}
-                          </span>
-                        )}
+                        {(() => {
+                          const visiblePinnedCount = sortedLmModels.filter((id) =>
+                            pinnedModelSet.has(id),
+                          ).length;
+                          if (modelSortOrder === 'default' && visiblePinnedCount === 0) {
+                            return null;
+                          }
+                          return (
+                            <span className="truncate text-[10.5px] font-medium text-[var(--lc-surf-mute)]">
+                              {visiblePinnedCount > 0 ? `${visiblePinnedCount} pinned` : ''}
+                              {visiblePinnedCount > 0 && modelSortOrder !== 'default' ? ' · ' : ''}
+                              {modelSortOrder !== 'default' && activeSortMeta ? activeSortMeta.label : ''}
+                            </span>
+                          );
+                        })()}
                       </div>
                       <div
                         ref={modelListScrollRef}
