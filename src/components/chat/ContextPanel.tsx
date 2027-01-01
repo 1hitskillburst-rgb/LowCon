@@ -39,6 +39,7 @@ interface ContextPanelProps {
   memoryRetrievalEnabled?: boolean;
   onToggleMemoryRetrieval?: (enabled: boolean) => void;
   initialMetrics?: SystemMetricsSnapshot | null;
+  measuredPromptTokens?: { serverTokens: number; estimatedTokens: number } | null;
   hoveredSegment: ContextSegmentKey | null;
   onHoverSegment: (key: ContextSegmentKey | null) => void;
   onOpenPromptInspector: () => void;
@@ -110,6 +111,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
   memoryRetrievalEnabled = true,
   onToggleMemoryRetrieval,
   initialMetrics,
+  measuredPromptTokens = null,
   hoveredSegment,
   onHoverSegment,
   onOpenPromptInspector,
@@ -160,11 +162,34 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
     };
   }, []);
 
-  const packed = getPackedTokens(budget);
-  const free = getFreeTokens(budget);
-  const overflowTokens = getOverflowTokens(budget);
+  const estimatedPacked = getPackedTokens(budget);
+  const hasServerMeasurement = Boolean(
+    measuredPromptTokens && measuredPromptTokens.serverTokens > 0,
+  );
+  const packed = hasServerMeasurement ? measuredPromptTokens!.serverTokens : estimatedPacked;
+  const outputReserveTokens = budget.segments
+    .filter((s) => s.key === 'out')
+    .reduce((sum, s) => sum + s.tokens, 0);
+  const safetyMarginTokens = budget.segments
+    .filter((s) => s.key === 'safe')
+    .reduce((sum, s) => sum + s.tokens, 0);
+  const promptBudgetCeiling = Math.max(
+    1,
+    budget.totalLimit - outputReserveTokens - safetyMarginTokens,
+  );
+  const free = hasServerMeasurement
+    ? Math.max(0, promptBudgetCeiling - packed)
+    : getFreeTokens(budget);
+  const overflowTokens = hasServerMeasurement
+    ? Math.max(0, packed - promptBudgetCeiling)
+    : getOverflowTokens(budget);
   const isOverBudget = overflowTokens > 0 || Boolean(previewWarning);
-  const pct = getPackedPercentage(budget);
+  const pct = hasServerMeasurement
+    ? Math.min(100, (packed / Math.max(1, budget.totalLimit)) * 100)
+    : getPackedPercentage(budget);
+  const measurementTitle = hasServerMeasurement
+    ? `Actual server prompt_tokens: ${formatNumber(measuredPromptTokens!.serverTokens)} (conservative estimate: ${formatNumber(measuredPromptTokens!.estimatedTokens)})`
+    : undefined;
   const limitLabel =
     budget.totalLimit >= 1024 && budget.totalLimit % 1024 === 0
       ? `${budget.totalLimit / 1024}K model`
@@ -210,14 +235,16 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
         <div className="flex items-baseline gap-1.5">
           <span
             data-testid="context-packed-tokens"
+            title={measurementTitle}
             className={`text-[22px] leading-none font-bold tracking-tight tabular-nums ${
               isOverBudget ? 'text-[var(--lc-danger)]' : 'text-[var(--lc-panel-ink)]'
             }`}
           >
             {formatNumber(packed)}
           </span>
-          <span className="text-[11.5px] text-[var(--lc-panel-mute)]">
+          <span className="text-[11.5px] text-[var(--lc-panel-mute)]" title={measurementTitle}>
             of {formatNumber(budget.totalLimit)} · {Math.round(pct)}%
+            {hasServerMeasurement ? ' (actual)' : ''}
           </span>
         </div>
       </div>
@@ -296,7 +323,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
       </button>
 
       {/* Active Session Task Goal (Compact) */}
-      <div className="mt-2 border-t border-[var(--lc-panel-line)] pt-1.5">
+      <div className="mt-1.5 border-t border-[var(--lc-panel-line)] pt-1.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             <h3 className="shrink-0 text-[11.5px] font-bold text-[var(--lc-panel-ink)]">Active task goal</h3>
@@ -390,14 +417,16 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
       <div className="mt-3.5 flex flex-wrap items-baseline gap-1.5">
         <span
           data-testid="context-packed-tokens"
+          title={measurementTitle}
           className={`text-[32px] leading-none font-bold tracking-tight tabular-nums ${
             isOverBudget ? 'text-[var(--lc-danger)]' : 'text-[var(--lc-panel-ink)]'
           }`}
         >
           {formatNumber(packed)}
         </span>
-        <span className="text-[13px] text-[var(--lc-panel-mute)]">
+        <span className="text-[13px] text-[var(--lc-panel-mute)]" title={measurementTitle}>
           of {formatNumber(budget.totalLimit)} tokens packed · {Math.round(pct)}%
+          {hasServerMeasurement ? ' (actual)' : ''}
         </span>
       </div>
 
@@ -681,9 +710,7 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
     return (
       <div className="flex min-h-0 flex-1 flex-col text-[var(--lc-panel-ink)]">
         <div
-          className={`min-h-0 flex-1 overflow-y-auto ${
-            compact ? 'px-3.5 pt-2.5 pb-2.5' : 'px-[22px] pt-4 pb-5'
-          }`}
+          className={`min-h-0 ${compact ? 'px-3.5 pt-2.5 pb-2' : 'flex-1 px-[22px] pt-4 pb-5'} overflow-y-auto`}
         >
           {content}
         </div>

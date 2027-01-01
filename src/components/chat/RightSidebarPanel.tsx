@@ -49,6 +49,7 @@ interface RightSidebarPanelProps {
   hoveredSegment: ContextSegmentKey | null;
   onHoverSegment: (key: ContextSegmentKey | null) => void;
   onOpenPromptInspector: () => void;
+  measuredPromptTokens?: { serverTokens: number; estimatedTokens: number } | null;
   // Files panel props
   workspaceFiles: WorkspaceFile[];
   sessionFiles?: SessionFileItem[];
@@ -98,6 +99,7 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
   hoveredSegment,
   onHoverSegment,
   onOpenPromptInspector,
+  measuredPromptTokens = null,
   workspaceFiles,
   sessionFiles = [],
   allowAiFileEdits,
@@ -262,10 +264,14 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
   const inlineStyle: React.CSSProperties = {
     width: `${width}px`,
     ...(floatingWindow && height != null
-      ? {
-          height: `${height}px`,
-          maxHeight: `${maxHeight}px`,
-        }
+      ? effectiveTab === 'context'
+        ? {
+            maxHeight: `${Math.min(height, maxHeight)}px`,
+          }
+        : {
+            height: `${height}px`,
+            maxHeight: `${maxHeight}px`,
+          }
       : floatingWindow && maxHeight !== COMPACT_SIDEBAR_MAX_HEIGHT
         ? { maxHeight: `${Math.min(560, maxHeight)}px` }
         : {}),
@@ -414,6 +420,7 @@ export const RightSidebarPanel: React.FC<RightSidebarPanelProps> = ({
           hoveredSegment={hoveredSegment}
           onHoverSegment={onHoverSegment}
           onOpenPromptInspector={onOpenPromptInspector}
+          measuredPromptTokens={measuredPromptTokens}
         />
       )}
 

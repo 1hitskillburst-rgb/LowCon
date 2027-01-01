@@ -8,6 +8,8 @@ import {
   formatEmptySessionGreeting,
   getTimeOfDayGreeting,
 } from '../src/components/chat/ChatView.tsx';
+import { parseSseLine } from '../src/core/inference.ts';
+import { ContextPanel } from '../src/components/chat/ContextPanel.tsx';
 import { RightSidebarPanel } from '../src/components/chat/RightSidebarPanel.tsx';
 import { SidebarNav } from '../src/components/layout/SidebarNav.tsx';
 import { ProfileView } from '../src/components/views/ProfileView.tsx';
@@ -1384,4 +1386,56 @@ test('Agent empty state removes subtitle and fill-in buttons; compressedChatBar 
   assert.ok(compressedHtml.includes('data-testid="voice-dictation-button"'));
   assert.ok(compressedHtml.includes('data-testid="composer-send-button"'));
   assert.ok(compressedHtml.includes('data-testid="composer-model-effort-trigger"'));
+  assert.equal(compressedHtml.includes('data-testid="agent-compact-underbar"'), false);
+
+  // Compressed Agent mode shows recessed underbar with Directory, Memory, and Permissions
+  const compressedAgentHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      ...baseProps,
+      mode: 'agent',
+      projectRootDir: 'D:/projects/game',
+      projectToolsEnabled: true,
+      session: emptySession,
+      compressedChatBar: true,
+    }),
+  );
+  assert.ok(compressedAgentHtml.includes('data-testid="agent-compact-underbar"'));
+  assert.ok(compressedAgentHtml.includes('data-testid="agent-underbar-directory"'));
+  assert.ok(compressedAgentHtml.includes('data-testid="composer-memory-toggle"'));
+  assert.ok(compressedAgentHtml.includes('data-testid="local-permissions-trigger"'));
+
+  // parseSseLine extracts server prompt_tokens and predicted_per_second decode speed
+  const timingParsed = parseSseLine(
+    'data: {"choices":[{"delta":{"content":"hi"}}],"timings":{"prompt_n":1420,"predicted_n":30,"predicted_per_second":42.75}}',
+  );
+  assert.equal(timingParsed?.usagePromptTokens, 1420);
+  assert.equal(timingParsed?.usageCompletionTokens, 30);
+  assert.equal(timingParsed?.timingsPredictedPerSecond, 42.75);
+
+  // ContextPanel displays server-measured actual prompt tokens when available
+  const budget = {
+    totalLimit: 32768,
+    segments: [
+      { key: 'core' as const, name: 'Core instructions', tokens: 5000, color: '#fff', description: '' },
+      { key: 'free' as const, name: 'Free', tokens: 22568, color: '#0f0', description: '' },
+      { key: 'out' as const, name: 'Reply space', tokens: 4096, color: '#888', description: '' },
+      { key: 'safe' as const, name: 'Safety margin', tokens: 1024, color: '#666', description: '' },
+    ],
+  };
+  const ctxHtml = renderToStaticMarkup(
+    React.createElement(ContextPanel, {
+      embedded: true,
+      compact: true,
+      budget,
+      memoryNotes: [],
+      includedMemoryIds: [],
+      measuredPromptTokens: { serverTokens: 3210, estimatedTokens: 5800 },
+      onUpdateTaskGoal: () => {},
+      hoveredSegment: null,
+      onHoverSegment: () => {},
+      onOpenPromptInspector: () => {},
+    }),
+  );
+  assert.ok(ctxHtml.includes('3,210'));
+  assert.ok(ctxHtml.includes('(actual)'));
 });

@@ -2905,7 +2905,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }
           }}
           onDrop={handleComposerDrop}
-          className={`mx-auto w-full ${widthLayout.innerMax} border bg-[var(--lc-surface)] text-[var(--lc-surf-ink)] shadow-sm transition-colors focus-within:border-[var(--lc-accent)] ${
+          className={`relative z-20 mx-auto w-full ${widthLayout.innerMax} border bg-[var(--lc-surface)] text-[var(--lc-surf-ink)] transition-colors focus-within:border-[var(--lc-accent)] ${
+            compressedChatBar && mode === 'agent' ? 'shadow-md' : 'shadow-sm'
+          } ${
             isCompressedInline && !hasComposerTopContent
               ? 'rounded-full px-2.5 py-1.5'
               : compressedChatBar
@@ -3770,6 +3772,138 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           </div>
         </div>
+
+        {compressedChatBar && mode === 'agent' && (
+          <div className={`mx-auto w-full ${widthLayout.innerMax}`}>
+            <div
+              data-testid="agent-compact-underbar"
+              className="relative z-10 mx-auto -mt-2.5 flex w-[calc(100%-24px)] flex-wrap items-center gap-1 rounded-b-[14px] border border-t-0 border-[var(--lc-surf-line)]/75 bg-[var(--lc-surface)]/55 px-3 pt-3.5 pb-1.5 shadow-sm backdrop-blur-xs"
+            >
+              <button
+                type="button"
+                data-testid="agent-underbar-directory"
+                onClick={() => setShowScopeFolderModal(true)}
+                title={
+                  isLocalFolderScoped
+                    ? `Scoped directory: ${projectRootDir} — click to change`
+                    : 'Choose project directory'
+                }
+                className="inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--lc-surf-mute)]" />
+                <span className="truncate">
+                  {isLocalFolderScoped ? scopedFolderBasename : 'Choose directory'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="composer-memory-toggle"
+                onClick={() => onToggleMemoryRetrieval(!memoryRetrievalEnabled)}
+                aria-pressed={memoryRetrievalEnabled}
+                title={
+                  memoryRetrievalEnabled
+                    ? 'Memory active — click to turn off'
+                    : 'Memory off — click to turn on'
+                }
+                className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium transition-colors hover:bg-[var(--lc-surf-hover)] ${
+                  memoryRetrievalEnabled
+                    ? 'text-[var(--lc-accent)]'
+                    : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                }`}
+              >
+                <Brain className="h-3.5 w-3.5 shrink-0" />
+                <span>Memory</span>
+              </button>
+
+              <div ref={permissionMenuRef} className="relative">
+                <button
+                  type="button"
+                  data-testid="local-permissions-trigger"
+                  onClick={() => {
+                    setShowPermissionMenu((v) => !v);
+                    setShowModelEffortMenu(false);
+                  }}
+                  aria-expanded={showPermissionMenu}
+                  title={`Local Permissions: ${activePermissionMeta.label}`}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium transition-colors hover:bg-[var(--lc-surf-hover)] ${
+                    localPermissionMode === 'turbo'
+                      ? 'text-[var(--lc-warn)]'
+                      : localPermissionMode === 'auto'
+                        ? 'text-[var(--lc-accent)]'
+                        : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                  }`}
+                >
+                  {renderPermissionModeIcon(localPermissionMode, 'h-3.5 w-3.5 shrink-0')}
+                  <span>{activePermissionMeta.label}</span>
+                  <ChevronDown
+                    className={`h-3 w-3 opacity-70 transition-transform duration-150 ${
+                      showPermissionMenu ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {showPermissionMenu && (
+                  <div
+                    data-testid="local-permissions-menu"
+                    className={`absolute left-0 z-50 w-[300px] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl ${
+                      isEmptySession ? 'top-full mt-1.5' : 'bottom-full mb-2'
+                    }`}
+                  >
+                    <div className="px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--lc-surf-mute)]">
+                      Local Permissions
+                    </div>
+                    <div className="space-y-0.5">
+                      {PERMISSION_MODE_OPTIONS.map((opt) => {
+                        const isSelected = localPermissionMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-testid={`permission-option-${opt.id}`}
+                            onClick={() => {
+                              onChangeLocalPermissionMode?.(opt.id);
+                              setShowPermissionMenu(false);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-colors ${
+                              isSelected
+                                ? 'bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink)]'
+                                : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/70 hover:text-[var(--lc-surf-ink)]'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-start gap-2.5">
+                              <span className="mt-0.5 text-[var(--lc-surf-ink2)]">
+                                {renderPermissionModeIcon(opt.id, 'h-4 w-4 shrink-0')}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[13px] font-semibold text-[var(--lc-surf-ink)]">
+                                    {opt.label}
+                                  </span>
+                                  {opt.isDefaultBadge && (
+                                    <span className="rounded-full border border-[var(--lc-surf-line)] bg-[var(--lc-bg)]/50 px-1.5 py-[1px] text-[10px] font-medium text-[var(--lc-surf-mute)]">
+                                      Default
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 text-[11.5px] leading-snug text-[var(--lc-surf-mute)]">
+                                  {opt.description}
+                                </div>
+                              </div>
+                            </div>
+                            {isSelected && (
+                              <Check className="h-4 w-4 shrink-0 text-[var(--lc-surf-ink)]" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {isEmptySession &&
           ((mode === 'agent' && !projectRootDir.trim() && onOpenFolderSidebar) ||

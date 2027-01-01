@@ -172,7 +172,11 @@ export type StreamCallbacks = {
   onComplete: (
     totalTokens: number,
     stopReason: StreamStopReason,
-    stats?: { tokensPerSecond: number; toolCalls?: ToolCallRecord[] },
+    stats?: {
+      tokensPerSecond: number;
+      promptTokens?: number;
+      toolCalls?: ToolCallRecord[];
+    },
   ) => void;
   onCancelled: () => void;
   onError: (message: string) => void;
@@ -194,6 +198,8 @@ export interface ParsedSseResult {
   deltaToolCalls?: DeltaToolCallChunk[];
   stopReason?: StreamStopReason;
   usageCompletionTokens?: number;
+  usagePromptTokens?: number;
+  timingsPredictedPerSecond?: number;
   error?: string;
 }
 
@@ -267,8 +273,8 @@ export function parseSseLine(line: string): ParsedSseResult | null {
 
   let parsed: {
     error?: string | { message?: string };
-    usage?: { completion_tokens?: number };
-    timings?: { predicted_n?: number };
+    usage?: { completion_tokens?: number; prompt_tokens?: number };
+    timings?: { predicted_n?: number; prompt_n?: number; predicted_per_second?: number };
     choices?: Array<{
       delta?: {
         content?: string | null;
@@ -355,6 +361,20 @@ export function parseSseLine(line: string): ParsedSseResult | null {
       ? Math.round(rawUsage)
       : undefined;
 
+  const rawPromptTokens = parsed.usage?.prompt_tokens ?? parsed.timings?.prompt_n;
+  const usagePromptTokens =
+    typeof rawPromptTokens === 'number' && Number.isFinite(rawPromptTokens) && rawPromptTokens > 0
+      ? Math.round(rawPromptTokens)
+      : undefined;
+
+  const rawPredictedPerSec = parsed.timings?.predicted_per_second;
+  const timingsPredictedPerSecond =
+    typeof rawPredictedPerSec === 'number' &&
+    Number.isFinite(rawPredictedPerSec) &&
+    rawPredictedPerSec > 0
+      ? rawPredictedPerSec
+      : undefined;
+
   const result: ParsedSseResult = { deltaContent, stopReason };
   if (deltaThinking !== undefined) {
     result.deltaThinking = deltaThinking;
@@ -364,6 +384,12 @@ export function parseSseLine(line: string): ParsedSseResult | null {
   }
   if (usageCompletionTokens !== undefined) {
     result.usageCompletionTokens = usageCompletionTokens;
+  }
+  if (usagePromptTokens !== undefined) {
+    result.usagePromptTokens = usagePromptTokens;
+  }
+  if (timingsPredictedPerSecond !== undefined) {
+    result.timingsPredictedPerSecond = timingsPredictedPerSecond;
   }
   return result;
 }
@@ -898,9 +924,12 @@ export async function consumeSseStream(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const startedAt = performance.now();
+  let firstOutputTokenAt: number | null = null;
   let buffer = '';
   let streamedDeltas = 0;
   let latestUsageTokens: number | undefined;
+  let latestPromptTokens: number | undefined;
+  let latestServerTps: number | undefined;
   let stopReason: StreamStopReason = 'done';
   let sawFinishReason = false;
   const activeToolSet =
@@ -984,7 +1013,17 @@ export async function consumeSseStream(
   );
 
   const calcTokensPerSecond = (tokens: number): number => {
+    if (latestServerTps !== undefined && latestServerTps > 0) {
+      return Number(latestServerTps.toFixed(1));
+    }
     if (tokens <= 0) return 0;
+    // Measure decode speed from the first output token so prompt prefill (e.g. read_file results)
+    // does not drag down the live tok/s readout.
+    if (firstOutputTokenAt !== null) {
+      const decodeSecs = Math.max(0.05, (performance.now() - firstOutputTokenAt) / 1000);
+      const decodeTokens = tokens > 1 ? tokens - 1 : tokens;
+      return Number((decodeTokens / decodeSecs).toFixed(1));
+    }
     const elapsedSecs = Math.max(0.05, (performance.now() - startedAt) / 1000);
     return Number((tokens / elapsedSecs).toFixed(1));
   };
@@ -1123,6 +1162,7 @@ export async function consumeSseStream(
     const finalTokens = latestUsageTokens ?? streamedDeltas;
     callbacks.onComplete(finalTokens, finalReason, {
       tokensPerSecond: calcTokensPerSecond(finalTokens),
+      ...(latestPromptTokens !== undefined ? { promptTokens: latestPromptTokens } : {}),
       ...(collectedTools.length > 0 ? { toolCalls: collectedTools } : {}),
     });
   };
@@ -1141,6 +1181,12 @@ export async function consumeSseStream(
 
       if (parsed.usageCompletionTokens !== undefined) {
         latestUsageTokens = parsed.usageCompletionTokens;
+      }
+      if (parsed.usagePromptTokens !== undefined) {
+        latestPromptTokens = parsed.usagePromptTokens;
+      }
+      if (parsed.timingsPredictedPerSecond !== undefined) {
+        latestServerTps = parsed.timingsPredictedPerSecond;
       }
 
       emittedThinkingInChunk = false;
@@ -1164,6 +1210,9 @@ export async function consumeSseStream(
       }
 
       if (hadPayload) {
+        if (firstOutputTokenAt === null) {
+          firstOutputTokenAt = performance.now();
+        }
         streamedDeltas += 1;
         const currentTotal = latestUsageTokens ?? streamedDeltas;
         callbacks.onProgress?.({
