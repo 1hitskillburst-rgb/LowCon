@@ -327,7 +327,7 @@ test('inlineContextBarEnabled setting defaults true, toggles in SettingsView, an
   );
   assert.match(enabledSettingsHtml, /aria-checked="true"[^>]*data-testid="toggle-inline-context-bar"/);
   assert.match(enabledSettingsHtml, /aria-checked="false"[^>]*data-testid="toggle-merge-tool-thinking"/);
-  assert.match(enabledSettingsHtml, /aria-checked="false"[^>]*data-testid="toggle-floating-right-sidebar"/);
+  assert.equal(enabledSettingsHtml.includes('data-testid="toggle-floating-right-sidebar"'), false);
 
   const disabledSettingsHtml = renderToStaticMarkup(
     React.createElement(SettingsView, {
@@ -336,13 +336,12 @@ test('inlineContextBarEnabled setting defaults true, toggles in SettingsView, an
         ...ws.settings,
         inlineContextBarEnabled: false,
         mergeToolUseAndThinking: true,
-        floatingRightSidebar: true,
       },
     }),
   );
   assert.match(disabledSettingsHtml, /aria-checked="false"[^>]*data-testid="toggle-inline-context-bar"/);
   assert.match(disabledSettingsHtml, /aria-checked="true"[^>]*data-testid="toggle-merge-tool-thinking"/);
-  assert.match(disabledSettingsHtml, /aria-checked="true"[^>]*data-testid="toggle-floating-right-sidebar"/);
+  assert.equal(disabledSettingsHtml.includes('data-testid="toggle-floating-right-sidebar"'), false);
 
   const sessionWithBudget = {
     ...ws.sessions[0],
@@ -640,7 +639,7 @@ test('chatRetentionPeriod prunes inactive sessions cleanly and SettingsView rend
 
 test('Compact Sidebar settings, 2D resize handles, horizontal Context tab, font match, and compact Files tab', () => {
   const ws = createDefaultWorkspace();
-  assert.equal(ws.settings.floatingRightSidebar, false);
+  assert.equal(ws.settings.floatingRightSidebar, true);
   assert.equal(ws.settings.compactSidebarPosition, 'top-right');
   assert.equal(resolveCompactSidebarPosition(undefined), 'top-right');
   assert.equal(resolveCompactSidebarPosition('middle-right'), 'middle-right');
@@ -665,13 +664,14 @@ test('Compact Sidebar settings, 2D resize handles, horizontal Context tab, font 
     onClearDiagnostics: () => {},
   };
 
-  // Renamed label "Compact Sidebar" and conditional position control
-  const compactOffHtml = renderToStaticMarkup(
+  // Compact sidebar is always enabled; position control is always visible and toggle is removed
+  const compactDefaultHtml = renderToStaticMarkup(
     React.createElement(SettingsView, { ...settingsBaseProps, settings: ws.settings }),
   );
-  assert.ok(compactOffHtml.includes('Compact Sidebar'));
-  assert.equal(compactOffHtml.includes('Floating Right Window'), false);
-  assert.equal(compactOffHtml.includes('data-testid="compact-sidebar-position-group"'), false);
+  assert.ok(compactDefaultHtml.includes('Compact Sidebar Position'));
+  assert.equal(compactDefaultHtml.includes('Floating Right Window'), false);
+  assert.equal(compactDefaultHtml.includes('data-testid="toggle-floating-right-sidebar"'), false);
+  assert.ok(compactDefaultHtml.includes('data-testid="compact-sidebar-position-group"'));
 
   const compactMiddleHtml = renderToStaticMarkup(
     React.createElement(SettingsView, {

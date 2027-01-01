@@ -515,7 +515,34 @@ export function computeThemeCssVariables(rawTheme?: Partial<ThemeSettings>): {
     '--lc-scroll-thumb-hover': bgDark ? 'rgba(226, 232, 240, 0.46)' : 'rgba(22, 27, 38, 0.4)',
   };
 
-  return { mode, codeMode, vars };
+  const isBaseTheme =
+    !rawTheme?.preset ||
+    rawTheme.preset === 'white' ||
+    rawTheme.preset === 'gray' ||
+    rawTheme.preset === 'black';
+  const brandMark = isBaseTheme ? (sideDark ? '#7A92DE' : '#596FB1') : accent;
+  const brandStart = isBaseTheme ? (sideDark ? '#7A92DE' : '#596EB0') : accent;
+  const brandMid = isBaseTheme
+    ? sideDark
+      ? '#A398B8'
+      : '#534D66'
+    : mixHex(accent, sideInk, 0.42);
+  const brandEnd = isBaseTheme
+    ? sideDark
+      ? '#C98A63'
+      : '#4C250E'
+    : mixHex(accent, sideInk, 0.72);
+  return {
+    mode,
+    codeMode,
+    vars: {
+      ...vars,
+      '--lc-brand-mark': brandMark,
+      '--lc-brand-start': brandStart,
+      '--lc-brand-mid': brandMid,
+      '--lc-brand-end': brandEnd,
+    },
+  };
 }
 
 export function getTpsTier(tps: number): 'red' | 'orange' | 'yellow' | 'green' {

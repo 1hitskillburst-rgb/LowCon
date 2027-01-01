@@ -1231,61 +1231,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       />
 
                       <SettingRow
-                        title="Compact Sidebar"
-                        description="Display the right sidebar as a compact floating card on the right instead of a full-height docked column."
+                        title="Compact Sidebar Position"
+                        description="Anchor the compact sidebar card to the top, middle, or bottom right."
                         control={
-                          <SettingSwitch
-                            checked={settings.floatingRightSidebar === true}
-                            testId="toggle-floating-right-sidebar"
-                            ariaLabel="Toggle compact sidebar"
-                            onToggle={() =>
-                              onUpdateSettings({
-                                floatingRightSidebar: !(settings.floatingRightSidebar === true),
-                              })
-                            }
-                          />
+                          <div
+                            className="inline-flex flex-wrap items-center gap-1 rounded-[9px] bg-[var(--lc-surface)] p-1"
+                            role="group"
+                            aria-label="Compact sidebar position"
+                            data-testid="compact-sidebar-position-group"
+                          >
+                            {COMPACT_SIDEBAR_POSITION_OPTIONS.map((opt) => {
+                              const activePosition = resolveCompactSidebarPosition(
+                                settings.compactSidebarPosition,
+                              );
+                              const isActive = activePosition === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  data-testid={`compact-sidebar-pos-${opt.id}`}
+                                  aria-pressed={isActive}
+                                  onClick={() =>
+                                    onUpdateSettings({ compactSidebarPosition: opt.id })
+                                  }
+                                  className={`rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                                    isActive
+                                      ? 'bg-[var(--lc-active-pill-bg)] text-[var(--lc-active-pill-fg)] shadow-xs'
+                                      : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
                         }
                       />
-
-                      {settings.floatingRightSidebar === true && (
-                        <SettingRow
-                          title="Compact Sidebar Position"
-                          description="Anchor the compact sidebar card to the top, middle, or bottom right."
-                          control={
-                            <div
-                              className="inline-flex flex-wrap items-center gap-1 rounded-[9px] bg-[var(--lc-surface)] p-1"
-                              role="group"
-                              aria-label="Compact sidebar position"
-                              data-testid="compact-sidebar-position-group"
-                            >
-                              {COMPACT_SIDEBAR_POSITION_OPTIONS.map((opt) => {
-                                const activePosition = resolveCompactSidebarPosition(
-                                  settings.compactSidebarPosition,
-                                );
-                                const isActive = activePosition === opt.id;
-                                return (
-                                  <button
-                                    key={opt.id}
-                                    type="button"
-                                    data-testid={`compact-sidebar-pos-${opt.id}`}
-                                    aria-pressed={isActive}
-                                    onClick={() =>
-                                      onUpdateSettings({ compactSidebarPosition: opt.id })
-                                    }
-                                    className={`rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                                      isActive
-                                        ? 'bg-[var(--lc-active-pill-bg)] text-[var(--lc-active-pill-fg)] shadow-xs'
-                                        : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
-                                    }`}
-                                  >
-                                    {opt.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          }
-                        />
-                      )}
 
                       <SettingRow
                         title="Compressed Chat Bar"
