@@ -353,6 +353,7 @@ export function resolveEffectiveImageModelConfig(
   settings?: LocalImageSettings,
 ) {
   const ov = settings?.modelOverrides?.[model.id];
+  const useModelDefaults = Boolean(model.isTurbo || model.isDistilled);
   return {
     modelId: model.id,
     modelName: model.name,
@@ -361,9 +362,9 @@ export function resolveEffectiveImageModelConfig(
     textEncoderPath: ov?.textEncoderPath || model.textEncoderPath || '',
     visionProjectorPath: ov?.visionProjectorPath || model.visionProjectorPath || '',
     vaePath: ov?.vaePath || model.vaePath || '',
-    steps: ov?.steps ?? (model.isTurbo ? model.defaultSteps : settings?.defaultSteps ?? model.defaultSteps),
+    steps: ov?.steps ?? (useModelDefaults ? model.defaultSteps : settings?.defaultSteps ?? model.defaultSteps),
     cfgScale:
-      ov?.cfgScale ?? (model.isTurbo ? model.defaultCfgScale : settings?.defaultCfgScale ?? model.defaultCfgScale),
+      ov?.cfgScale ?? (useModelDefaults ? model.defaultCfgScale : settings?.defaultCfgScale ?? model.defaultCfgScale),
     sigmas: ov?.sigmas ?? model.defaultSigmas ?? '',
     diffusionFlashAttn: settings?.diffusionFlashAttn !== false,
     offloadTextEncoderToCpu: settings?.offloadTextEncoderToCpu === true,

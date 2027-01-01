@@ -538,6 +538,7 @@ export interface LocalImageModelProfile {
   visionProjectorSource?: 'image_dir' | 'llm_dir' | 'manual';
   vaePath?: string;
   isTurbo: boolean;
+  isDistilled?: boolean;
   defaultSigmas?: string;
   defaultSteps: number;
   defaultCfgScale: number;

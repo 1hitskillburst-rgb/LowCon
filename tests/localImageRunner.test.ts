@@ -606,11 +606,32 @@ test('scanLocalImageModels auto-pairs FLUX.3 Image Klein with Qwen3-VL-4B uncens
     assert.equal(path.basename(distilled.textEncoderPath || ''), 'Qwen3-VL-4B-Instruct-Uncensored-AD-Q6_K.gguf');
     assert.equal(path.basename(distilled.vaePath || ''), 'ae.safetensors');
     assert.equal(distilled.visionProjectorPath, undefined);
+    assert.equal(distilled.isDistilled, true);
     assert.equal(distilled.defaultSteps, 16);
     assert.equal(distilled.defaultCfgScale, 1.0);
 
+    // Global Qwen defaults (20 steps / CFG 4) must NOT overwrite distilled FLUX.3 defaults
+    const effective = resolveEffectiveImageModelConfig(distilled, sanitizeLocalImageSettings({
+      enabled: true,
+      defaultSteps: 20,
+      defaultCfgScale: 4.0,
+    }));
+    assert.equal(effective.steps, 16);
+    assert.equal(effective.cfgScale, 1.0);
+
+    // Explicit per-model override still wins
+    const overridden = resolveEffectiveImageModelConfig(distilled, sanitizeLocalImageSettings({
+      enabled: true,
+      defaultSteps: 20,
+      defaultCfgScale: 4.0,
+      modelOverrides: { [distilled.id]: { steps: 12, cfgScale: 1.5 } },
+    }));
+    assert.equal(overridden.steps, 12);
+    assert.equal(overridden.cfgScale, 1.5);
+
     const base = res.models.find((m) => m.filename === 'FLUX-3-Image-Klein-Base-Q8_0.gguf');
     assert.ok(base);
+    assert.equal(base.isDistilled, false);
     assert.equal(base.defaultSteps, 50);
     assert.equal(base.defaultCfgScale, 3.5);
   } finally {
@@ -638,4 +659,21 @@ test('buildOpenAiExtraArgs uses sd-server nested sample_params schema so cfg/ste
   assert.equal('cfg_scale' in args, false);
   assert.equal('steps' in args, false);
   assert.equal('sigmas' in args, false);
+
+  const sdcpp = localImageRunner.buildSdcppImgGenPayload({
+    prompt: 'swap outfit',
+    width: 640,
+    height: 832,
+    steps: 16,
+    cfgScale: 1.0,
+    seed: 42,
+    refImageDataUrls: ['data:image/png;base64,AAAA'],
+  });
+  assert.deepEqual(sdcpp.ref_images, ['data:image/png;base64,AAAA']);
+  assert.equal(sdcpp.auto_resize_ref_image, true);
+  assert.equal(sdcpp.output_format, 'png');
+  assert.deepEqual(sdcpp.sample_params, {
+    sample_steps: 16,
+    guidance: { txt_cfg: 1.0 },
+  });
 });

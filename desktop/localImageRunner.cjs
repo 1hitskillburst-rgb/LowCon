@@ -517,6 +517,7 @@ function scanLocalImageModels({ imageModelsDir, llmModelsDir } = {}) {
       visionProjectorSource: pairedVp ? pairedVp.source : undefined,
       vaePath: pairedVae ? pairedVae.path : undefined,
       isTurbo,
+      isDistilled: isTurbo || (isFlux3 && !isFlux3Base),
       defaultSigmas: isQwen21 && isTurbo ? 'qwen-image-2.1-turbo' : undefined,
       defaultSteps: isFlux3 ? (isFlux3Base ? 50 : 16) : isTurbo ? 8 : isQwen21 ? 20 : 25,
       defaultCfgScale: isFlux3 ? (isFlux3Base ? 3.5 : 1.0) : isTurbo ? 1.0 : isQwen21 ? 4.0 : 6.0,
@@ -910,6 +911,156 @@ function ensureImageServerLoaded(params) {
   const run = loadQueue.then(() => ensureImageServerLoadedInternal(params));
   loadQueue = run.catch(() => {});
   return run;
+}
+
+function requestJsonLoopback(port, method, urlPath, payload = null, timeoutMs = 30000, signal) {
+  return new Promise((resolve, reject) => {
+    const body = payload !== null ? Buffer.from(JSON.stringify(payload), 'utf8') : null;
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: urlPath,
+        method,
+        headers: body
+          ? {
+              'Content-Type': 'application/json',
+              'Content-Length': body.length,
+            }
+          : {},
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          resolve({ status: res.statusCode || 0, text: Buffer.concat(chunks).toString('utf8') });
+        });
+      },
+    );
+    const onAbort = () => {
+      req.destroy(new Error('Image generation cancelled.'));
+    };
+    if (signal) {
+      if (signal.aborted) {
+        req.destroy(new Error('Image generation cancelled.'));
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    req.on('close', () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    });
+    req.on('timeout', () => {
+      req.destroy(new Error(`sd-server request timed out after ${Math.round(timeoutMs / 1000)}s.`));
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function buildSdcppImgGenPayload({
+  prompt,
+  negativePrompt = '',
+  width,
+  height,
+  steps,
+  cfgScale,
+  seed,
+  sigmas = '',
+  refImageDataUrls = [],
+}) {
+  const sampleParams = {
+    sample_steps: steps,
+    guidance: { txt_cfg: cfgScale },
+    ...(sigmas ? { custom_sigmas: sigmas } : {}),
+  };
+  return {
+    prompt,
+    ...(negativePrompt ? { negative_prompt: String(negativePrompt) } : {}),
+    width,
+    height,
+    seed,
+    batch_count: 1,
+    output_format: 'png',
+    ...(refImageDataUrls.length > 0
+      ? {
+          ref_images: refImageDataUrls,
+          auto_resize_ref_image: true,
+        }
+      : {}),
+    sample_params: sampleParams,
+  };
+}
+
+async function runSdcppImgGen(port, payload, timeoutMs = DEFAULT_GENERATE_TIMEOUT_MS, signal) {
+  const start = await requestJsonLoopback(port, 'POST', '/sdcpp/v1/img_gen', payload, 30000, signal);
+  if (start.status < 200 || start.status >= 300) {
+    return { ok: false, status: start.status, text: start.text };
+  }
+  let startJson;
+  try {
+    startJson = JSON.parse(start.text);
+  } catch {
+    return { ok: false, status: 500, text: 'Invalid JSON from /sdcpp/v1/img_gen.' };
+  }
+  const jobId = startJson.id || startJson.job_id || startJson.jobId;
+  if (!jobId) {
+    return { ok: false, status: 500, text: 'Missing job id from /sdcpp/v1/img_gen.' };
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (signal && signal.aborted) {
+      try {
+        await requestJsonLoopback(port, 'POST', `/sdcpp/v1/jobs/${encodeURIComponent(jobId)}/cancel`, null, 5000);
+      } catch {
+        // best-effort cancel
+      }
+      throw new Error('Image generation cancelled.');
+    }
+    await new Promise((r) => setTimeout(r, 750));
+    const poll = await requestJsonLoopback(port, 'GET', `/sdcpp/v1/jobs/${encodeURIComponent(jobId)}`, null, 15000, signal);
+    if (poll.status < 200 || poll.status >= 300) {
+      return { ok: false, status: poll.status, text: poll.text };
+    }
+    let job;
+    try {
+      job = JSON.parse(poll.text);
+    } catch {
+      return { ok: false, status: 500, text: 'Invalid JSON while polling /sdcpp/v1/jobs.' };
+    }
+    const status = String(job.status || job.state || '').toLowerCase();
+    if (status === 'completed' || status === 'done' || status === 'succeeded') {
+      const result = job.result || job;
+      const images = Array.isArray(result.images) ? result.images : [];
+      const first = images[0];
+      const b64 =
+        (typeof first === 'string' && first) ||
+        (first && typeof first === 'object' && (first.b64_json || first.data)) ||
+        (Array.isArray(result.data) && result.data[0]?.b64_json) ||
+        '';
+      if (!b64) {
+        return { ok: false, status: 500, text: 'sd-server job completed without image data.' };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: JSON.stringify({ images: [b64], info: result.info }),
+      };
+    }
+    if (status === 'failed' || status === 'error' || status === 'cancelled') {
+      const errMsg = job.error || job.message || `sd-server job ${status}.`;
+      return { ok: false, status: 500, text: String(errMsg) };
+    }
+  }
+  try {
+    await requestJsonLoopback(port, 'POST', `/sdcpp/v1/jobs/${encodeURIComponent(jobId)}/cancel`, null, 5000);
+  } catch {
+    // best-effort cancel
+  }
+  throw new Error(`Image generation timed out after ${Math.round(timeoutMs / 1000)}s.`);
 }
 
 function postJsonLoopback(port, urlPath, payload, timeoutMs = DEFAULT_GENERATE_TIMEOUT_MS, signal) {
@@ -1341,25 +1492,33 @@ async function generateImage(params = {}) {
     if (sourceImage) {
       // FLUX.3 Image Klein uses native reference-image slots via VAE latents without needing mmproj,
       // while Qwen-Image-2.1 requires a loaded vision projector (--llm_vision).
-      // Send ref_images directly to /sdapi/v1/txt2img (NO init_image!) so sd-server avoids
-      // img2img double-conditioning that crushes shadows, blows highlights, and oversaturates edits.
+      // Use sd-server's native /sdcpp/v1/img_gen endpoint with ref_images (NO init_image!):
+      // /sdapi/v1/txt2img ignores ref_images completely, and /v1/images/edits double-conditions
+      // the photo as an img2img init_image (crushing contrast and oversaturating edits).
       const isFlux3Model = detectFlux3Klein(`${loadRes.modelPath || ''} ${loadRes.modelName || ''}`);
       if (loadParams.visionProjectorPath || isFlux3Model) {
-        resp = await postJsonLoopback(
+        const refDataUrl = `data:${sourceImage.mimeType};base64,${sourceImage.base64}`;
+        const sdcppRes = await runSdcppImgGen(
           loadRes.port,
-          '/sdapi/v1/txt2img',
-          {
-            ...built.payload,
-            ref_images: [sourceImage.base64],
-          },
+          buildSdcppImgGenPayload({
+            prompt: built.payload.prompt,
+            negativePrompt,
+            width: built.width,
+            height: built.height,
+            steps: built.steps,
+            cfgScale: built.cfgScale,
+            seed: built.seed,
+            sigmas: built.sigmas,
+            refImageDataUrls: [refDataUrl],
+          }),
           DEFAULT_GENERATE_TIMEOUT_MS,
           signal,
         );
-        if (resp && resp.status >= 200 && resp.status < 300) {
+        if (sdcppRes.ok) {
+          resp = { status: sdcppRes.status, text: sdcppRes.text };
           editMethod = 'edits';
-        } else {
-          // Fallback for older sd-server builds that only accept reference edits on /v1/images/edits,
-          // using sd-server's actual nested sample_params schema (so cfg_scale/steps aren't ignored).
+        } else if (sdcppRes.status === 404 || sdcppRes.status === 405) {
+          // Fallback for older sd-server builds without /sdcpp/v1/img_gen
           const extraArgs = JSON.stringify(
             buildOpenAiExtraArgs({
               steps: built.steps,
@@ -1391,6 +1550,8 @@ async function generateImage(params = {}) {
           if (resp && resp.status >= 200 && resp.status < 300) {
             editMethod = 'edits';
           }
+        } else {
+          resp = { status: sdcppRes.status, text: sdcppRes.text };
         }
       }
       if (!resp || resp.status === 404 || resp.status === 405 || resp.status >= 500) {
@@ -2027,6 +2188,7 @@ function getImageRunnerStatus(customPath) {
 module.exports = {
   CURATED_HF_IMAGE_REPOS,
   buildOpenAiExtraArgs,
+  buildSdcppImgGenPayload,
   buildSdServerArgs,
   buildTxt2ImgPayload,
   cancelHfDownload,
