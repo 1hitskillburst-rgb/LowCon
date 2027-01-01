@@ -1228,6 +1228,20 @@ function saveGeneratedImageToProject({ accountId = 'default', imageId, projectRo
   };
 }
 
+function buildOpenAiExtraArgs({ steps, cfgScale, seed, strength, sigmas, negativePrompt }) {
+  const sampleParams = {
+    sample_steps: steps,
+    guidance: { txt_cfg: cfgScale },
+    ...(sigmas ? { custom_sigmas: sigmas } : {}),
+  };
+  return {
+    seed,
+    ...(typeof strength === 'number' ? { strength } : {}),
+    ...(negativePrompt ? { negative_prompt: String(negativePrompt) } : {}),
+    sample_params: sampleParams,
+  };
+}
+
 function buildTxt2ImgPayload({
   prompt,
   negativePrompt = '',
@@ -1326,37 +1340,57 @@ async function generateImage(params = {}) {
   try {
     if (sourceImage) {
       // FLUX.3 Image Klein uses native reference-image slots via VAE latents without needing mmproj,
-      // while Qwen-Image-2.1 requires a loaded vision projector (--llm_vision) for /v1/images/edits.
+      // while Qwen-Image-2.1 requires a loaded vision projector (--llm_vision).
+      // Send ref_images directly to /sdapi/v1/txt2img (NO init_image!) so sd-server avoids
+      // img2img double-conditioning that crushes shadows, blows highlights, and oversaturates edits.
       const isFlux3Model = detectFlux3Klein(`${loadRes.modelPath || ''} ${loadRes.modelName || ''}`);
       if (loadParams.visionProjectorPath || isFlux3Model) {
-        const extraArgs = JSON.stringify({
-          steps: built.steps,
-          cfg_scale: built.cfgScale,
-          seed: built.seed,
-          strength: safeStrength,
-          ...(built.sigmas ? { sigmas: built.sigmas } : {}),
-          ...(negativePrompt ? { negative_prompt: String(negativePrompt) } : {}),
-        });
-        resp = await postMultipartLoopback(
+        resp = await postJsonLoopback(
           loadRes.port,
-          '/v1/images/edits',
+          '/sdapi/v1/txt2img',
           {
-            prompt: `${built.payload.prompt} <sd_cpp_extra_args>${extraArgs}</sd_cpp_extra_args>`,
-            n: '1',
-            size: `${built.width}x${built.height}`,
-            response_format: 'b64_json',
-          },
-          {
-            name: 'image',
-            filename: sourceImage.filename,
-            mimeType: sourceImage.mimeType,
-            buffer: sourceImage.buffer,
+            ...built.payload,
+            ref_images: [sourceImage.base64],
           },
           DEFAULT_GENERATE_TIMEOUT_MS,
           signal,
         );
         if (resp && resp.status >= 200 && resp.status < 300) {
           editMethod = 'edits';
+        } else {
+          // Fallback for older sd-server builds that only accept reference edits on /v1/images/edits,
+          // using sd-server's actual nested sample_params schema (so cfg_scale/steps aren't ignored).
+          const extraArgs = JSON.stringify(
+            buildOpenAiExtraArgs({
+              steps: built.steps,
+              cfgScale: built.cfgScale,
+              seed: built.seed,
+              strength: safeStrength,
+              sigmas: built.sigmas,
+              negativePrompt,
+            }),
+          );
+          resp = await postMultipartLoopback(
+            loadRes.port,
+            '/v1/images/edits',
+            {
+              prompt: `${built.payload.prompt} <sd_cpp_extra_args>${extraArgs}</sd_cpp_extra_args>`,
+              n: '1',
+              size: `${built.width}x${built.height}`,
+              response_format: 'b64_json',
+            },
+            {
+              name: 'image',
+              filename: sourceImage.filename,
+              mimeType: sourceImage.mimeType,
+              buffer: sourceImage.buffer,
+            },
+            DEFAULT_GENERATE_TIMEOUT_MS,
+            signal,
+          );
+          if (resp && resp.status >= 200 && resp.status < 300) {
+            editMethod = 'edits';
+          }
         }
       }
       if (!resp || resp.status === 404 || resp.status === 405 || resp.status >= 500) {
@@ -1386,13 +1420,15 @@ async function generateImage(params = {}) {
         signal,
       );
       if (resp.status === 404) {
-        const extraArgs = JSON.stringify({
-          steps: built.steps,
-          cfg_scale: built.cfgScale,
-          seed: built.seed,
-          ...(built.sigmas ? { sigmas: built.sigmas } : {}),
-          ...(negativePrompt ? { negative_prompt: String(negativePrompt) } : {}),
-        });
+        const extraArgs = JSON.stringify(
+          buildOpenAiExtraArgs({
+            steps: built.steps,
+            cfgScale: built.cfgScale,
+            seed: built.seed,
+            sigmas: built.sigmas,
+            negativePrompt,
+          }),
+        );
         resp = await postJsonLoopback(
           loadRes.port,
           '/v1/images/generations',
@@ -1990,6 +2026,7 @@ function getImageRunnerStatus(customPath) {
 
 module.exports = {
   CURATED_HF_IMAGE_REPOS,
+  buildOpenAiExtraArgs,
   buildSdServerArgs,
   buildTxt2ImgPayload,
   cancelHfDownload,

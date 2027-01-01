@@ -617,3 +617,25 @@ test('scanLocalImageModels auto-pairs FLUX.3 Image Klein with Qwen3-VL-4B uncens
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('buildOpenAiExtraArgs uses sd-server nested sample_params schema so cfg/steps are honored', () => {
+  const args = localImageRunner.buildOpenAiExtraArgs({
+    steps: 16,
+    cfgScale: 1.0,
+    seed: 42,
+    strength: 0.75,
+    sigmas: 'qwen-image-2.1-turbo',
+    negativePrompt: 'blurry',
+  });
+  assert.equal(args.seed, 42);
+  assert.equal(args.strength, 0.75);
+  assert.equal(args.negative_prompt, 'blurry');
+  assert.deepEqual(args.sample_params, {
+    sample_steps: 16,
+    guidance: { txt_cfg: 1.0 },
+    custom_sigmas: 'qwen-image-2.1-turbo',
+  });
+  assert.equal('cfg_scale' in args, false);
+  assert.equal('steps' in args, false);
+  assert.equal('sigmas' in args, false);
+});
