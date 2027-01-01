@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
@@ -147,6 +147,12 @@ const EFFORT_OPTIONS: Array<{ id: EffortLevel; label: string }> = [
   { id: 'high', label: 'High' },
   { id: 'xhigh', label: 'Extra High' },
 ];
+
+const MAX_COMPOSER_HEIGHT_PX = 240;
+const MIN_COMPOSER_HEIGHT_DEFAULT_PX = 48;
+const MIN_COMPOSER_HEIGHT_COMPRESSED_PX = 24;
+const COMPRESSED_SINGLE_LINE_MAX_PX = 38;
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 const PERMISSION_MODE_OPTIONS: Array<{
   id: LocalPermissionMode;
@@ -806,6 +812,7 @@ interface ChatViewProps {
   latexEnabled?: boolean;
   inlineContextBarEnabled?: boolean;
   mergeToolUseAndThinking?: boolean;
+  compressedChatBar?: boolean;
   voiceDictationSettings?: VoiceDictationSettings;
   onChangeEffortLevel: (level: EffortLevel) => void;
   backendLabel?: string;
@@ -901,6 +908,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   latexEnabled = true,
   inlineContextBarEnabled = true,
   mergeToolUseAndThinking = false,
+  compressedChatBar = false,
   voiceDictationSettings,
   onChangeEffortLevel,
   leftSidebarOpen = true,
@@ -984,6 +992,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const voiceSessionRef = useRef<LiveVoiceSession | null>(null);
   const voiceBaseTextRef = useRef<string>('');
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [isComposerExpanded, setIsComposerExpanded] = useState(false);
+  const compressedExpandThresholdRef = useRef<number | null>(null);
   const composerTextRef = useRef(composerText);
   composerTextRef.current = composerText;
   const [isVoiceListening, setIsVoiceListening] = useState(false);
@@ -1008,6 +1018,64 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const lastActionStatus =
     lastActionCount > 0 ? lastMessage?.actionEntries?.[lastActionCount - 1]?.status : undefined;
   const lastToolActivityCount = lastMessage?.toolActivity?.length ?? 0;
+
+  const isCompressedStacked =
+    compressedChatBar && (isComposerExpanded || isVoiceListening || isVoiceTranscribing);
+  const isCompressedInline = compressedChatBar && !isCompressedStacked;
+  const hasComposerTopContent =
+    Boolean(queuedRequest) ||
+    (attachedFiles?.length ?? 0) > 0 ||
+    Boolean(attachedFile) ||
+    attachedImages.length > 0 ||
+    Boolean(fileError) ||
+    Boolean(voiceError);
+
+  useIsomorphicLayoutEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    const minH = compressedChatBar
+      ? MIN_COMPOSER_HEIGHT_COMPRESSED_PX
+      : MIN_COMPOSER_HEIGHT_DEFAULT_PX;
+
+    if (!composerText) {
+      el.style.height = `${minH}px`;
+      el.style.overflowY = 'hidden';
+      compressedExpandThresholdRef.current = null;
+      if (isComposerExpanded) setIsComposerExpanded(false);
+      return;
+    }
+
+    el.style.height = 'auto';
+    const scrollH = el.scrollHeight;
+    const nextH = Math.min(MAX_COMPOSER_HEIGHT_PX, Math.max(minH, scrollH));
+    el.style.height = `${nextH}px`;
+    el.style.overflowY = scrollH > MAX_COMPOSER_HEIGHT_PX ? 'auto' : 'hidden';
+
+    if (!compressedChatBar) {
+      compressedExpandThresholdRef.current = null;
+      if (isComposerExpanded) setIsComposerExpanded(false);
+      return;
+    }
+
+    if (composerText.includes('\n')) {
+      compressedExpandThresholdRef.current = null;
+      if (!isComposerExpanded) setIsComposerExpanded(true);
+      return;
+    }
+
+    if (!isComposerExpanded && scrollH > COMPRESSED_SINGLE_LINE_MAX_PX) {
+      compressedExpandThresholdRef.current = Math.max(1, composerText.length - 4);
+      setIsComposerExpanded(true);
+    } else if (isComposerExpanded) {
+      const threshold = compressedExpandThresholdRef.current;
+      if (threshold !== null && composerText.length <= threshold) {
+        compressedExpandThresholdRef.current = null;
+        setIsComposerExpanded(false);
+      } else if (threshold === null && scrollH <= COMPRESSED_SINGLE_LINE_MAX_PX && composerText.length <= 36) {
+        setIsComposerExpanded(false);
+      }
+    }
+  }, [composerText, compressedChatBar, isComposerExpanded]);
 
   useEffect(() => {
     if (mode === 'agent' && isEmptySession) {
@@ -1941,13 +2009,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {emptyGreetingText}
                   </h1>
                 </div>
-                {mode === 'agent' && (
-                  <p className="mt-2 max-w-md text-[13px] text-[var(--lc-mute)]">
-                    {projectRootDir.trim()
-                      ? `Workspace scoped to ${getBasenameFromPath(projectRootDir)} · Inspect files, apply edits, and run local checks.`
-                      : 'Open a project folder to explore files, patch code, and verify changes locally.'}
-                  </p>
-                )}
               </div>
             ) : (
               <>
@@ -2849,7 +2910,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }
           }}
           onDrop={handleComposerDrop}
-          className={`mx-auto w-full ${widthLayout.innerMax} rounded-[16px] border bg-[var(--lc-surface)] px-4 py-3 text-[var(--lc-surf-ink)] shadow-sm transition-colors focus-within:border-[var(--lc-accent)] ${
+          className={`mx-auto w-full ${widthLayout.innerMax} border bg-[var(--lc-surface)] text-[var(--lc-surf-ink)] shadow-sm transition-colors focus-within:border-[var(--lc-accent)] ${
+            isCompressedInline && !hasComposerTopContent
+              ? 'rounded-full px-2.5 py-1.5'
+              : compressedChatBar
+                ? 'rounded-[20px] px-4 py-3'
+                : 'rounded-[16px] px-4 py-3'
+          } ${
             isComposerDragOver ? 'border-[var(--lc-accent)] ring-2 ring-[var(--lc-accent)]/20' : 'border-[var(--lc-surf-line)]'
           }`}
         >
@@ -2970,63 +3037,108 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          <label className="sr-only" htmlFor="chat-composer-input">
-            Message local model
-          </label>
-          <textarea
-            ref={composerInputRef}
-            id="chat-composer-input"
-            value={composerText}
-            onChange={(e) => onComposerTextChange(e.target.value)}
-            onKeyDown={handleKeyDown}
-            rows={2}
-            placeholder={
-              isVoiceListening
-                ? 'Listening... speak and your words will appear here'
-                : mode === 'agent'
-                  ? 'Describe a coding task, refactor, bug investigation, or paste/drop files...'
-                  : 'Message local model (or paste/drop files & images). Nothing leaves this device.'
+          <div
+            className={
+              isCompressedInline
+                ? 'flex flex-row items-center gap-1.5'
+                : isCompressedStacked
+                  ? 'flex flex-col gap-2'
+                  : ''
             }
-            className="w-full resize-none border-0 bg-transparent text-[length:calc(14.5px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none"
-          />
-
-          <div className="relative mt-2 flex min-h-[36px] flex-nowrap items-center justify-between gap-2">
-            <div
-              className={`flex min-w-0 flex-1 flex-nowrap items-center gap-1 transition-opacity duration-150 ${
-                isVoiceListening || isVoiceTranscribing
-                  ? 'pointer-events-none opacity-0'
-                  : 'opacity-100'
+          >
+            <label className="sr-only" htmlFor="chat-composer-input">
+              Message local model
+            </label>
+            <textarea
+              ref={composerInputRef}
+              id="chat-composer-input"
+              value={composerText}
+              onChange={(e) => onComposerTextChange(e.target.value)}
+              onKeyDown={handleKeyDown}
+              rows={compressedChatBar ? 1 : 2}
+              placeholder={
+                isVoiceListening
+                  ? 'Listening... speak and your words will appear here'
+                  : isCompressedInline
+                    ? mode === 'agent'
+                      ? 'Describe a task...'
+                      : 'Ask anything...'
+                    : mode === 'agent'
+                      ? 'Describe a coding task, refactor, bug investigation, or paste/drop files...'
+                      : 'Message local model (or paste/drop files & images). Nothing leaves this device.'
+              }
+              className={`max-h-[240px] resize-none border-0 bg-transparent text-[length:calc(14.5px*var(--lc-font-scale,1))] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none ${
+                isCompressedInline
+                  ? 'order-2 min-h-[24px] min-w-0 flex-1 overflow-hidden py-0.5 leading-[1.45] placeholder:truncate'
+                  : isCompressedStacked
+                    ? 'order-first min-h-[24px] w-full leading-relaxed'
+                    : 'min-h-[48px] w-full leading-relaxed'
               }`}
-              aria-hidden={isVoiceListening || isVoiceTranscribing ? true : undefined}
-            >
-              <input
-                ref={fileInputRef}
-                data-testid="chat-file-upload-input"
-                type="file"
-                multiple
-                accept={CHAT_COMPOSER_UPLOAD_ACCEPT}
-                onChange={(e) => void handleFileChange(e)}
-                className="hidden"
-              />
-              <ComposerAddMenu
-                sections={composerAddMenuSections}
-                placement={isEmptySession ? 'below' : 'above'}
-                triggerTestId="attach-file-button"
-                menuTestId="composer-add-menu"
-                ariaLabel="Add files and tools"
-              />
+            />
 
-              {/* Model & Effort Popover Selector */}
-              <div ref={modelMenuRef} className="relative min-w-0">
+            <div
+              className={
+                isCompressedInline
+                  ? 'contents'
+                  : `relative ${compressedChatBar ? 'order-2' : 'mt-2'} flex min-h-[36px] flex-nowrap items-center justify-between gap-2`
+              }
+            >
+              <div
+                className={
+                  isCompressedInline
+                    ? 'contents'
+                    : `flex min-w-0 flex-1 flex-nowrap items-center gap-1 transition-opacity duration-150 ${
+                        isVoiceListening || isVoiceTranscribing
+                          ? 'pointer-events-none opacity-0'
+                          : 'opacity-100'
+                      }`
+                }
+                aria-hidden={isVoiceListening || isVoiceTranscribing ? true : undefined}
+              >
+                <div className={isCompressedInline ? 'order-1 flex shrink-0 items-center gap-1' : 'flex shrink-0 items-center gap-1'}>
+                  <input
+                    ref={fileInputRef}
+                    data-testid="chat-file-upload-input"
+                    type="file"
+                    multiple
+                    accept={CHAT_COMPOSER_UPLOAD_ACCEPT}
+                    onChange={(e) => void handleFileChange(e)}
+                    className="hidden"
+                  />
+                  <ComposerAddMenu
+                    sections={composerAddMenuSections}
+                    placement={isEmptySession ? 'below' : 'above'}
+                    triggerTestId="attach-file-button"
+                    menuTestId="composer-add-menu"
+                    ariaLabel="Add files and tools"
+                  />
+                </div>
+
+                {/* Model & Effort Popover Selector */}
+                <div
+                  ref={modelMenuRef}
+                  className={`relative min-w-0 ${isCompressedInline ? 'order-3 shrink-0' : ''}`}
+                >
                 <button
                   type="button"
                   data-testid="composer-model-effort-trigger"
                   aria-expanded={showModelEffortMenu}
+                  title={`${activeModelDisplayName} · ${activeEffortLabel}`}
                   onClick={() => setShowModelEffortMenu((prev) => !prev)}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-[8px] px-2 py-1 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
+                  className={`inline-flex max-w-full items-center gap-1.5 rounded-[8px] py-1 font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)] ${
+                    isCompressedInline ? 'px-1.5 text-[12px]' : 'px-2 text-[12.5px]'
+                  }`}
                 >
                   <ModelOriginIcon origin={activeModelOrigin} size={14} />
-                  <span className="min-w-0 max-w-[140px] truncate sm:max-w-[200px]">{activeModelDisplayName}</span>
+                  <span
+                    className={`min-w-0 truncate ${
+                      isCompressedInline
+                        ? 'max-w-[96px] sm:max-w-[125px]'
+                        : 'max-w-[140px] sm:max-w-[200px]'
+                    }`}
+                  >
+                    {activeModelDisplayName}
+                  </span>
                   <span className="shrink-0 text-[var(--lc-surf-mute)]">{activeEffortLabel}</span>
                   <ChevronDown className="h-3 w-3 shrink-0 text-[var(--lc-surf-mute)]" />
                 </button>
@@ -3036,7 +3148,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     role="menu"
                     data-testid="composer-model-effort-menu"
                     onMouseLeave={scheduleEffortHoverClose}
-                    className="lowcon-overlay-panel absolute bottom-full left-0 z-50 mb-2"
+                    className={`lowcon-overlay-panel absolute bottom-full z-50 mb-2 ${
+                      compressedChatBar ? 'right-0' : 'left-0'
+                    }`}
                   >
                     {/* Model list (LLMs only — hovering a model opens Thinking effort to the right) */}
                     <div className="relative w-[min(276px,calc(100vw-3rem))] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
@@ -3246,25 +3360,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 )}
               </div>
 
-              <button
-                type="button"
-                data-testid="composer-memory-toggle"
-                onClick={() => onToggleMemoryRetrieval(!memoryRetrievalEnabled)}
-                aria-pressed={memoryRetrievalEnabled}
-                title={
-                  memoryRetrievalEnabled
-                    ? 'Memory active — click to turn off'
-                    : 'Memory off — click to turn on'
-                }
-                className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--lc-surf-hover)] ${
-                  memoryRetrievalEnabled
-                    ? 'text-[var(--lc-accent)]'
-                    : 'text-[var(--lc-surf-mute)] hover:text-[var(--lc-surf-ink)]'
-                }`}
-              >
-                <Brain className="block h-[14px] w-[14px] shrink-0 -translate-y-[1px]" />
-                <span className="leading-[1]">Memory</span>
-              </button>
+              {!compressedChatBar && (
+                <button
+                  type="button"
+                  data-testid="composer-memory-toggle"
+                  onClick={() => onToggleMemoryRetrieval(!memoryRetrievalEnabled)}
+                  aria-pressed={memoryRetrievalEnabled}
+                  title={
+                    memoryRetrievalEnabled
+                      ? 'Memory active — click to turn off'
+                      : 'Memory off — click to turn on'
+                  }
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--lc-surf-hover)] ${
+                    memoryRetrievalEnabled
+                      ? 'text-[var(--lc-accent)]'
+                      : 'text-[var(--lc-surf-mute)] hover:text-[var(--lc-surf-ink)]'
+                  }`}
+                >
+                  <Brain className="block h-[14px] w-[14px] shrink-0 -translate-y-[1px]" />
+                  <span className="leading-[1]">Memory</span>
+                </button>
+              )}
 
               {codeRunnerEnabled && (
                 <button
@@ -3272,11 +3388,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   data-testid="composer-code-runner-active-toggle"
                   onClick={() => onToggleCodeRunner?.(false)}
                   aria-pressed={true}
+                  aria-label="Code runner active"
                   title="Code & data runner active (run_code + query_table) — click to turn off"
-                  className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium text-[var(--lc-accent)] transition-colors hover:bg-[var(--lc-surf-hover)]"
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] text-[12.5px] font-medium text-[var(--lc-accent)] transition-colors hover:bg-[var(--lc-surf-hover)] ${
+                    isCompressedInline ? 'order-1 w-7 shrink-0 justify-center rounded-full' : 'px-2'
+                  }`}
                 >
                   <Terminal className="block h-[14px] w-[14px] shrink-0 -translate-y-[1px]" />
-                  <span className="leading-[1]">Code</span>
+                  {!isCompressedInline && <span className="leading-[1]">Code</span>}
                 </button>
               )}
 
@@ -3285,23 +3404,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   type="button"
                   data-testid="composer-scoped-folder-indicator"
                   onClick={() => setShowScopeFolderModal(true)}
+                  aria-label={`Scoped folder: ${scopedFolderBasename}`}
                   title={`Scoped folder: ${projectRootDir} — click to change or unscope`}
-                  className="inline-flex h-7 max-w-[140px] items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium text-[var(--lc-accent)] transition-colors hover:bg-[var(--lc-surf-hover)]"
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] text-[12.5px] font-medium text-[var(--lc-accent)] transition-colors hover:bg-[var(--lc-surf-hover)] ${
+                    isCompressedInline
+                      ? 'order-1 w-7 shrink-0 justify-center rounded-full'
+                      : 'max-w-[140px] px-2'
+                  }`}
                 >
                   <FolderOpen className="block h-[14px] w-[14px] shrink-0 -translate-y-[1px]" />
-                  <span className="truncate leading-[1]">{scopedFolderBasename}</span>
+                  {!isCompressedInline && (
+                    <span className="truncate leading-[1]">{scopedFolderBasename}</span>
+                  )}
                 </button>
               )}
             </div>
 
             <div
-              className={`flex items-center gap-2 transition-opacity duration-150 ${
+              className={`flex shrink-0 items-center ${isCompressedInline ? 'order-4 gap-1' : 'gap-2'} transition-opacity duration-150 ${
                 isVoiceListening || isVoiceTranscribing
                   ? 'pointer-events-none opacity-0'
                   : 'opacity-100'
               }`}
               aria-hidden={isVoiceListening || isVoiceTranscribing ? true : undefined}
             >
+              {!compressedChatBar && (
               <div ref={permissionMenuRef} className="relative">
                 <button
                   type="button"
@@ -3381,6 +3508,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </div>
                 )}
               </div>
+              )}
 
               <button
                 type="button"
@@ -3455,7 +3583,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     resolvedAttachedFiles.length === 0 &&
                     attachedImages.length === 0
                   }
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] transition-all hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:bg-[var(--lc-surf-hover)] disabled:text-[var(--lc-surf-mute)] disabled:opacity-70"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:bg-[var(--lc-surf-hover)] disabled:text-[var(--lc-surf-mute)] disabled:opacity-70"
                 >
                   <ArrowUp className="h-4 w-4" strokeWidth={2.25} aria-hidden="true" />
                 </button>
@@ -3581,52 +3709,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               </div>
             )}
+            </div>
           </div>
         </div>
 
-        {isEmptySession && (
+        {isEmptySession &&
+          ((mode === 'agent' && !projectRootDir.trim() && onOpenFolderSidebar) ||
+            (mode !== 'agent' &&
+              visibleConnectedLmModels.length === 0 &&
+              (onOpenModelsTab || onOpenInferenceSettings))) && (
           <div className={`mx-auto mt-4 flex w-full ${widthLayout.innerMax} flex-wrap items-center justify-center gap-2`}>
             {mode === 'agent' ? (
-              <>
-                {!projectRootDir.trim() && onOpenFolderSidebar && (
-                  <button
-                    type="button"
-                    data-testid="agent-empty-open-folder"
-                    onClick={onOpenFolderSidebar}
-                    className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--lc-accent)] px-3 py-1.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    <span>Open Directory</span>
-                  </button>
-                )}
-                {[
-                  'Explore repository structure & key modules',
-                  'Find bugs or missing edge-case tests',
-                  'Implement a feature & verify with run_check',
-                ].map((promptSample) => (
-                  <button
-                    key={promptSample}
-                    type="button"
-                    onClick={() => onComposerTextChange(promptSample)}
-                    className="rounded-[7px] border border-[var(--lc-line)] bg-[var(--lc-surface)]/80 px-3 py-1.5 text-[12px] text-[var(--lc-ink2)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
-                  >
-                    {promptSample}
-                  </button>
-                ))}
-              </>
+              <button
+                type="button"
+                data-testid="agent-empty-open-folder"
+                onClick={onOpenFolderSidebar}
+                className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--lc-accent)] px-3 py-1.5 text-[12px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>Open Directory</span>
+              </button>
             ) : (
-              visibleConnectedLmModels.length === 0 &&
-              (onOpenModelsTab || onOpenInferenceSettings) && (
-                <button
-                  type="button"
-                  data-testid="empty-connect-server-button"
-                  onClick={onOpenModelsTab ?? onOpenInferenceSettings}
-                  className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
-                >
-                  <Plug className="h-3.5 w-3.5 text-[var(--lc-accent)]" />
-                  <span>Connect Local Model</span>
-                </button>
-              )
+              <button
+                type="button"
+                data-testid="empty-connect-server-button"
+                onClick={onOpenModelsTab ?? onOpenInferenceSettings}
+                className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+              >
+                <Plug className="h-3.5 w-3.5 text-[var(--lc-accent)]" />
+                <span>Connect Local Model</span>
+              </button>
             )}
           </div>
         )}

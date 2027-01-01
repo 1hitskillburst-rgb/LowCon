@@ -671,6 +671,7 @@ export interface AppSettings {
   mergeToolUseAndThinking?: boolean;
   floatingRightSidebar?: boolean;
   compactSidebarPosition?: CompactSidebarPosition;
+  compressedChatBar?: boolean;
   effortLevel: EffortLevel;
   modelEffortOverrides?: Record<string, EffortLevel>;
   promptEffortEnabled: boolean;

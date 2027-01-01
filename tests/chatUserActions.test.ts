@@ -1307,3 +1307,81 @@ test('ChatView animates empty start screen upward in both modes and shows only L
   assert.equal(activeHtml.includes('lowcon-start-rise'), false);
   assert.ok(activeHtml.includes(resolveModelDisplayName('qwen3.5-9b')));
 });
+
+test('Agent empty state removes subtitle and fill-in buttons; compressedChatBar hides Memory and Local Permissions', () => {
+  const ws = createDefaultWorkspace();
+  const emptySession = { ...ws.sessions[0], messages: [] };
+  const baseProps = {
+    models: ws.models,
+    activeModelId: ws.activeModelId,
+    onSelectActiveModel: () => {},
+    connectedLmModels: ['qwen3.5-9b'],
+    selectedLmModel: 'qwen3.5-9b',
+    onSelectLmModel: () => {},
+    effortLevel: 'medium' as const,
+    onChangeEffortLevel: () => {},
+    workerStatus: { state: 'idle' as const },
+    composerText: '',
+    onComposerTextChange: () => {},
+    memoryRetrievalEnabled: true,
+    onToggleMemoryRetrieval: () => {},
+    isGenerating: false,
+    hoveredSegment: null,
+    onHoverSegment: () => {},
+    onSendMessage: () => {},
+    onStopGeneration: () => {},
+    onSummarizeSession: () => true,
+    onReviewSummaries: () => {},
+    onOpenSources: () => {},
+    onSaveAsNote: () => {},
+    onOpenFilePreview: () => {},
+  };
+
+  // Agent empty state: no "Workspace scoped to" subtitle and no fill-in prompt buttons
+  const agentHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      ...baseProps,
+      mode: 'agent',
+      projectRootDir: 'D:/projects/game',
+      projectToolsEnabled: true,
+      session: emptySession,
+    }),
+  );
+  assert.ok(agentHtml.includes('data-testid="agent-empty-state"'));
+  assert.equal(agentHtml.includes('Workspace scoped to'), false);
+  assert.equal(agentHtml.includes('Inspect files, apply edits, and run local checks'), false);
+  assert.equal(agentHtml.includes('Explore repository structure &amp; key modules'), false);
+  assert.equal(agentHtml.includes('Find bugs or missing edge-case tests'), false);
+  assert.equal(agentHtml.includes('Implement a feature &amp; verify with run_check'), false);
+
+  // Default chat bar shows Memory & Local Permissions and uses rows="2" with auto-expand cap
+  const defaultBarHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      ...baseProps,
+      mode: 'chat',
+      session: emptySession,
+      compressedChatBar: false,
+    }),
+  );
+  assert.ok(defaultBarHtml.includes('data-testid="composer-memory-toggle"'));
+  assert.ok(defaultBarHtml.includes('data-testid="local-permissions-trigger"'));
+  assert.ok(defaultBarHtml.includes('max-h-[240px]'));
+  assert.ok(defaultBarHtml.includes('rows="2"'));
+
+  // Compressed chat bar hides Memory & Local Permissions and uses single-row pill layout
+  const compressedHtml = renderToStaticMarkup(
+    React.createElement(ChatView, {
+      ...baseProps,
+      mode: 'chat',
+      session: emptySession,
+      compressedChatBar: true,
+    }),
+  );
+  assert.equal(compressedHtml.includes('data-testid="composer-memory-toggle"'), false);
+  assert.equal(compressedHtml.includes('data-testid="local-permissions-trigger"'), false);
+  assert.ok(compressedHtml.includes('rows="1"'));
+  assert.ok(compressedHtml.includes('rounded-full'));
+  assert.ok(compressedHtml.includes('data-testid="voice-dictation-button"'));
+  assert.ok(compressedHtml.includes('data-testid="composer-send-button"'));
+  assert.ok(compressedHtml.includes('data-testid="composer-model-effort-trigger"'));
+});

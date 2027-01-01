@@ -1286,6 +1286,69 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           }
                         />
                       )}
+
+                      <SettingRow
+                        title="Compressed Chat Bar"
+                        description="Use a compact single-row chat bar that expands as you type. Hides Memory and Local Permissions from the bar and moves them here."
+                        control={
+                          <SettingSwitch
+                            checked={settings.compressedChatBar === true}
+                            testId="toggle-compressed-chat-bar"
+                            ariaLabel="Toggle compressed chat bar"
+                            onToggle={() =>
+                              onUpdateSettings({
+                                compressedChatBar: !(settings.compressedChatBar === true),
+                              })
+                            }
+                          />
+                        }
+                      />
+
+                      {settings.compressedChatBar === true && (
+                        <>
+                          <SettingRow
+                            title="Memory"
+                            description="Retrieve relevant saved Vault notes and summaries in prompts."
+                            control={
+                              <SettingSwitch
+                                checked={settings.memoryRetrievalEnabled !== false}
+                                testId="settings-memory-toggle"
+                                ariaLabel="Toggle memory retrieval"
+                                onToggle={() =>
+                                  onUpdateSettings({
+                                    memoryRetrievalEnabled: !(settings.memoryRetrievalEnabled !== false),
+                                  })
+                                }
+                              />
+                            }
+                          />
+
+                          <SettingRow
+                            title="Local Permissions"
+                            description="Control approval behavior for shell commands, edits, and tool actions."
+                            control={
+                              <SelectField
+                                data-testid="settings-local-permissions-select"
+                                aria-label="Local permissions mode"
+                                value={settings.localPermissionMode ?? 'default'}
+                                onChange={(e) =>
+                                  onUpdateSettings({
+                                    localPermissionMode: e.target
+                                      .value as AppSettings['localPermissionMode'],
+                                  })
+                                }
+                                containerClassName="min-w-[168px]"
+                                className={`${INPUT_CLASS} h-8 w-full pl-2.5 leading-[30px]`}
+                              >
+                                <option value="request_review">Request Review</option>
+                                <option value="default">Default</option>
+                                <option value="auto">Auto</option>
+                                <option value="turbo">Turbo</option>
+                              </SelectField>
+                            }
+                          />
+                        </>
+                      )}
                     </div>
                   </section>
 
