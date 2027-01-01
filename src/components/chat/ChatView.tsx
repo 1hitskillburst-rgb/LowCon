@@ -3458,26 +3458,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {!isCompressedInline && <span className="leading-[1]">Code</span>}
                 </button>
               )}
-
-              {mode === 'chat' && isLocalFolderScoped && (
-                <button
-                  type="button"
-                  data-testid="composer-scoped-folder-indicator"
-                  onClick={() => setShowScopeFolderModal(true)}
-                  aria-label={`Scoped folder: ${scopedFolderBasename}`}
-                  title={`Scoped folder: ${projectRootDir} — click to change or unscope`}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] text-[12.5px] font-medium text-[var(--lc-accent)] transition-colors hover:bg-[var(--lc-surf-hover)] ${
-                    isCompressedInline
-                      ? 'order-1 w-7 shrink-0 justify-center rounded-full'
-                      : 'min-w-0 max-w-[116px] shrink px-2'
-                  }`}
-                >
-                  <FolderOpen className="block h-[14px] w-[14px] shrink-0 -translate-y-[1px]" />
-                  {!isCompressedInline && (
-                    <span className="truncate leading-[1]">{scopedFolderBasename}</span>
-                  )}
-                </button>
-              )}
             </div>
 
             <div
