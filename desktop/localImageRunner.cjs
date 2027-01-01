@@ -274,6 +274,11 @@ function buildModelDisplayName(filename) {
   return filename
     .replace(/\.(gguf|safetensors)$/i, '')
     .replace(/[_]+/g, ' ')
+    // Restore underscores inside standard quantization tokens (e.g. Q4_K_M, Q5_K_S, Q8_0, IQ4_XS, PTQ1_G)
+    .replace(
+      /\b((?:I?Q|TQ|PQ|PTQ)\d)\s+(K|S|M|L|XS|XXS|XL|0|1|G|NL)(?:\s+(S|M|L|XS|XXS|XL|G|0|1))?\b/gi,
+      (_m, a, b, c) => (c ? `${a}_${b}_${c}` : `${a}_${b}`),
+    )
     .replace(/\s+/g, ' ')
     .trim();
 }

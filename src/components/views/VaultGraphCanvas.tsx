@@ -458,10 +458,14 @@ export const VaultGraphCanvas: React.FC<VaultGraphCanvasProps> = ({
       if (cancelled) return;
       t += 0.035;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const { width, height } = canvasSize;
-      if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-        canvas.width = Math.round(width * dpr);
-        canvas.height = Math.round(height * dpr);
+      const rect = canvas.getBoundingClientRect();
+      const width = rect.width > 16 ? rect.width : canvasSize.width;
+      const height = rect.height > 16 ? rect.height : canvasSize.height;
+      const targetW = Math.max(1, Math.round(width * dpr));
+      const targetH = Math.max(1, Math.round(height * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
 
       // Smooth camera glide

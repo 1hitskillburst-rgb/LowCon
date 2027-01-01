@@ -414,6 +414,7 @@ export function detectModelOrigin(params: {
 }): ModelOrigin {
   if (params.modelId === 'model_lmstudio') return 'lmstudio';
   if (params.modelId === 'model_ollama') return 'ollama';
+  if (params.modelId === 'model_llama_cpp') return 'generic_spark';
   if (params.modelId === 'model_koboldcpp') return 'generic_spark';
   if (params.modelId === 'model_jan') return 'generic_bot';
 

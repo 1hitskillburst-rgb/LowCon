@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { extractUploadedFileContent, FILES_PANEL_UPLOAD_ACCEPT } from '../../core/fileExtractor';
+import { SelectField } from '../ui/SelectField';
 import { formatRelativeTime } from '../../core/privacy';
 import { countLines, getFileExtensionBadge } from '../../core/tools';
 import type { GeneratedFileArtifact, WorkspaceFile } from '../../core/types';
@@ -307,26 +308,27 @@ export const FilesPanel: React.FC<FilesPanelProps> = ({
         <label htmlFor="files-sort-select" className="sr-only">
           Sort files by
         </label>
-        <select
+        <SelectField
           id="files-sort-select"
           data-testid="files-sort-select"
           value={sortBy}
           onChange={(e) => handleSortFieldChange(e.target.value as WorkspaceFileSortField)}
-          className="w-[88px] shrink-0 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-1.5 py-1 text-[11px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+          containerClassName="w-[96px] shrink-0"
+          className="h-[28px] w-full rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] pl-2 text-[11.5px] leading-[26px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
         >
           {(Object.keys(SORT_LABELS) as WorkspaceFileSortField[]).map((field) => (
             <option key={field} value={field}>
               {SORT_LABELS[field]}
             </option>
           ))}
-        </select>
+        </SelectField>
         <button
           type="button"
           data-testid="files-sort-dir"
           aria-label={`Sort direction: ${sortDir === 'asc' ? 'ascending' : 'descending'}`}
           title={sortDir === 'asc' ? 'Ascending (click to reverse)' : 'Descending (click to reverse)'}
           onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-          className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+          className="inline-flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
         >
           {sortDir === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />}
         </button>

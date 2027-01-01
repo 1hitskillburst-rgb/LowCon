@@ -78,6 +78,7 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
     typeof window !== 'undefined' && typeof window.lowconDesktop?.pickDirectory === 'function';
 
   const [runtime, setRuntime] = useState<LocalImageRuntimeStatus | null>(null);
+  const [runtimeChecked, setRuntimeChecked] = useState(false);
   const [models, setModels] = useState<LocalImageModelProfile[]>([]);
   const [textEncoders, setTextEncoders] = useState<LocalImageAuxFile[]>([]);
   const [visionProjectors, setVisionProjectors] = useState<LocalImageAuxFile[]>([]);
@@ -105,6 +106,8 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
       if (res.ok) setRuntime(res);
     } catch {
       // ignore during unit test SSR / offline
+    } finally {
+      setRuntimeChecked(true);
     }
   }, [settings.sdServerPath]);
 
@@ -361,11 +364,13 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
               }`}
             />
             <span className="truncate text-[var(--lc-ink2)]">
-              {runtime?.status === 'ready'
-                ? `Loaded: ${runtime.modelName} (${runtime.backendVariant.toUpperCase()})`
-                : runtime?.runtimeFound
-                  ? `Runtime ready (${runtime.backendVariant.toUpperCase()}) · ${runtime.binaryPath}`
-                  : 'sd-server runtime not installed yet'}
+              {!runtimeChecked && !runtime
+                ? 'Checking sd-server runtime...'
+                : runtime?.status === 'ready'
+                  ? `Loaded: ${runtime.modelName} (${runtime.backendVariant.toUpperCase()})`
+                  : runtime?.runtimeFound
+                    ? `Runtime ready (${runtime.backendVariant.toUpperCase()}) · ${runtime.binaryPath}`
+                    : 'sd-server runtime not installed yet'}
             </span>
           </div>
 
@@ -585,42 +590,47 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
           </label>
 
           <div className="flex flex-wrap items-center gap-4 text-[12px] text-[var(--lc-ink2)]">
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={settings.diffusionFlashAttn !== false}
-                onChange={(e) => {
-                  setDefaultsNotice(null);
-                  onUpdateSettings({ diffusionFlashAttn: e.target.checked });
-                }}
-                className="accent-[var(--lc-accent)]"
-              />
-              <span>Flash Attn</span>
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={settings.vaeTiling !== false}
-                onChange={(e) => {
-                  setDefaultsNotice(null);
-                  onUpdateSettings({ vaeTiling: e.target.checked });
-                }}
-                className="accent-[var(--lc-accent)]"
-              />
-              <span>VAE tiling</span>
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={settings.offloadTextEncoderToCpu === true}
-                onChange={(e) => {
-                  setDefaultsNotice(null);
-                  onUpdateSettings({ offloadTextEncoderToCpu: e.target.checked });
-                }}
-                className="accent-[var(--lc-accent)]"
-              />
-              <span>CPU offload</span>
-            </label>
+            {(
+              [
+                {
+                  key: 'diffusionFlashAttn',
+                  label: 'Flash Attn',
+                  checked: settings.diffusionFlashAttn !== false,
+                },
+                {
+                  key: 'vaeTiling',
+                  label: 'VAE tiling',
+                  checked: settings.vaeTiling !== false,
+                },
+                {
+                  key: 'offloadTextEncoderToCpu',
+                  label: 'CPU offload',
+                  checked: settings.offloadTextEncoderToCpu === true,
+                },
+              ] as const
+            ).map((opt) => (
+              <label key={opt.key} className="inline-flex cursor-pointer items-center gap-2">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={opt.checked}
+                  onClick={() => {
+                    setDefaultsNotice(null);
+                    onUpdateSettings({ [opt.key]: !opt.checked });
+                  }}
+                  className={`relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)] ${
+                    opt.checked ? 'bg-[var(--lc-accent)]' : 'bg-[var(--lc-hold)]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-[14px] w-[14px] rounded-full bg-white shadow-xs transition-transform ${
+                      opt.checked ? 'translate-x-[16px]' : 'translate-x-[2px]'
+                    }`}
+                  />
+                </button>
+                <span>{opt.label}</span>
+              </label>
+            ))}
           </div>
         </div>
 
@@ -904,11 +914,12 @@ export const ImageModelsSection: React.FC<ImageModelsSectionProps> = ({
                       <button
                         type="button"
                         onClick={() => setExpandedModelId(isExpanded ? null : m.id)}
-                        className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-[7px] text-[var(--lc-mute)] transition-colors hover:bg-[var(--lc-hover)] hover:text-[var(--lc-ink)]"
+                        className="inline-flex h-[32px] items-center gap-1.5 rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2.5 text-[12px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
                         title="Configure model slots & defaults"
                         aria-label="Configure model slots"
                       >
                         <SlidersHorizontal className="h-3.5 w-3.5" />
+                        <span>Slots</span>
                       </button>
                       {!isSelected && (
                         <button

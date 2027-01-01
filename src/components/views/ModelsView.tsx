@@ -42,6 +42,7 @@ import {
   validateExtraArgsClient,
 } from '../../core/localGgufConfig';
 import { getLocalProviderMeta, LOCAL_PROVIDER_PRESETS } from '../../core/localProviders';
+import { SelectField } from '../ui/SelectField';
 import {
   extractGgufRepoDisplayName,
   sanitizePinnedModels,
@@ -501,7 +502,7 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
               >
                 Template
               </label>
-              <select
+              <SelectField
                 id={`tpl-select-${model.id}`}
                 value={model.chatTemplate}
                 onChange={(e) =>
@@ -516,7 +517,7 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                     {tpl}
                   </option>
                 ))}
-              </select>
+              </SelectField>
             </div>
 
             {availableMmprojFiles.length > 0 && (
@@ -527,7 +528,7 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                 >
                   Vision
                 </label>
-                <select
+                <SelectField
                   id={`mmproj-select-${model.id}`}
                   value={model.mmprojPath ?? ''}
                   onChange={(e) => {
@@ -538,7 +539,8 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                       mmprojSizeBytes: nextPath ? matched?.sizeBytes : undefined,
                     });
                   }}
-                  className="h-7 min-w-[140px] flex-1 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] pr-6 pl-2 font-mono text-[11.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+                  containerClassName="min-w-[140px] flex-1"
+                  className="h-7 w-full rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] pl-2 font-mono text-[11.5px] leading-[26px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
                 >
                   <option value="">None (Text-only)</option>
                   {availableMmprojFiles.map((mm) => (
@@ -546,7 +548,7 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                       {mm.filename || mm.relativePath}
                     </option>
                   ))}
-                </select>
+                </SelectField>
               </div>
             )}
           </div>
@@ -622,10 +624,10 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
         </div>
 
         {/* Row 1: Attention, KV Cache, GPU Layers */}
-        <div className="mt-2.5 grid grid-cols-2 gap-2.5 text-[12px] sm:grid-cols-4">
+        <div className="mt-3 grid grid-cols-2 gap-3 text-[12px] sm:grid-cols-4">
           <label className="flex flex-col gap-1">
             <span className="text-[11px] font-medium text-[var(--lc-mute)]">Flash Attention</span>
-            <select
+            <SelectField
               data-testid={`gguf-fa-select-${model.id}`}
               value={modelOverride?.flashAttention ?? ''}
               disabled={!onUpdateLocalGgufSettings}
@@ -636,7 +638,8 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                     : undefined,
                 })
               }
-              className={COMPACT_SELECT_CLASS}
+              containerClassName="w-full"
+              className={`${COMPACT_SELECT_CLASS} w-full leading-[26px]`}
             >
               <option value="">Default ({localGgufSettings?.flashAttention ?? 'auto'})</option>
               {FLASH_ATTENTION_MODES.map((m) => (
@@ -644,12 +647,12 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                   {m}
                 </option>
               ))}
-            </select>
+            </SelectField>
           </label>
 
           <label className="flex flex-col gap-1">
             <span className="text-[11px] font-medium text-[var(--lc-mute)]">KV Cache K</span>
-            <select
+            <SelectField
               data-testid={`gguf-ctk-select-${model.id}`}
               value={modelOverride?.cacheTypeK ?? ''}
               disabled={!onUpdateLocalGgufSettings}
@@ -658,7 +661,8 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                   cacheTypeK: e.target.value ? (e.target.value as GgufKvCacheType) : undefined,
                 })
               }
-              className={COMPACT_SELECT_CLASS}
+              containerClassName="w-full"
+              className={`${COMPACT_SELECT_CLASS} w-full leading-[26px]`}
             >
               <option value="">Default ({localGgufSettings?.cacheTypeK ?? 'f16'})</option>
               {KV_CACHE_TYPES.map((t) => (
@@ -666,12 +670,12 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                   {t}
                 </option>
               ))}
-            </select>
+            </SelectField>
           </label>
 
           <label className="flex flex-col gap-1">
             <span className="text-[11px] font-medium text-[var(--lc-mute)]">KV Cache V</span>
-            <select
+            <SelectField
               data-testid={`gguf-ctv-select-${model.id}`}
               value={modelOverride?.cacheTypeV ?? ''}
               disabled={!onUpdateLocalGgufSettings}
@@ -680,7 +684,8 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                   cacheTypeV: e.target.value ? (e.target.value as GgufKvCacheType) : undefined,
                 })
               }
-              className={COMPACT_SELECT_CLASS}
+              containerClassName="w-full"
+              className={`${COMPACT_SELECT_CLASS} w-full leading-[26px]`}
             >
               <option value="">Default ({localGgufSettings?.cacheTypeV ?? 'f16'})</option>
               {KV_CACHE_TYPES.map((t) => (
@@ -688,13 +693,13 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                   {t}
                 </option>
               ))}
-            </select>
+            </SelectField>
           </label>
 
           <label className="flex flex-col gap-1">
             <span className="text-[11px] font-medium text-[var(--lc-mute)]">GPU Layers</span>
             <div className="flex items-center gap-1">
-              <select
+              <SelectField
                 data-testid={`gguf-ngl-mode-${model.id}`}
                 value={
                   modelOverride?.gpuLayers === undefined
@@ -716,14 +721,15 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
                           : 99,
                     });
                 }}
-                className={`${COMPACT_SELECT_CLASS} min-w-0 flex-1`}
+                containerClassName="min-w-0 flex-1"
+                className={`${COMPACT_SELECT_CLASS} w-full leading-[26px]`}
               >
                 <option value="default">
                   Default ({localGgufSettings?.gpuLayers ?? 'auto'})
                 </option>
                 <option value="auto">Auto</option>
                 <option value="fixed">Fixed</option>
-              </select>
+              </SelectField>
               {typeof modelOverride?.gpuLayers === 'number' && (
                 <input
                   type="number"
@@ -840,49 +846,44 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
         </div>
 
         {/* Row 3: Runtime binary override & Extra safe llama-server args */}
-        <div className="mt-2.5 grid grid-cols-1 gap-2.5 text-[12px] sm:grid-cols-2">
+        <div className="mt-3 grid grid-cols-1 items-end gap-3 text-[12px] sm:grid-cols-2">
           <label className="flex min-w-0 flex-col gap-1">
             <span className="text-[11px] font-medium text-[var(--lc-mute)]">
               Runtime binary
             </span>
-            <div className="relative min-w-0">
-              <select
-                data-testid={`gguf-runtime-select-${model.id}`}
-                value={modelOverride?.runtimePath ?? ''}
-                disabled={!onUpdateLocalGgufSettings}
-                onChange={(e) =>
-                  patchLoadOverride({
-                    runtimePath: e.target.value ? e.target.value : undefined,
-                  })
-                }
-                className={`${COMPACT_SELECT_CLASS} w-full appearance-none truncate overflow-hidden whitespace-nowrap py-0 pr-7 pl-2 leading-[26px]`}
-              >
-                <option value="">
-                  {autoMatchedCandidate
-                    ? `Auto (${autoMatchedCandidate.runtimeLabel || autoMatchedCandidate.backendVariant})`
-                    : 'Auto (default)'}
+            <SelectField
+              data-testid={`gguf-runtime-select-${model.id}`}
+              value={modelOverride?.runtimePath ?? ''}
+              disabled={!onUpdateLocalGgufSettings}
+              onChange={(e) =>
+                patchLoadOverride({
+                  runtimePath: e.target.value ? e.target.value : undefined,
+                })
+              }
+              containerClassName="w-full"
+              className={`${COMPACT_SELECT_CLASS} w-full leading-[26px]`}
+            >
+              <option value="">
+                {autoMatchedCandidate
+                  ? `Auto (${autoMatchedCandidate.runtimeLabel || autoMatchedCandidate.backendVariant})`
+                  : 'Auto (default)'}
+              </option>
+              {hasSavedMissingRuntime && modelOverride?.runtimePath && (
+                <option value={modelOverride.runtimePath}>
+                  Missing: {modelOverride.runtimePath.split(/[\\/]/).slice(-2).join('/')}
                 </option>
-                {hasSavedMissingRuntime && modelOverride?.runtimePath && (
-                  <option value={modelOverride.runtimePath}>
-                    Missing: {modelOverride.runtimePath.split(/[\\/]/).slice(-2).join('/')}
-                  </option>
-                )}
-                {runtimeCandidates.map((c) => (
-                  <option key={c.binaryPath} value={c.binaryPath}>
-                    {c.runtimeLabel || `${c.backendVariant} · ${c.source}`}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 right-2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lc-surf-mute)]"
-              />
-            </div>
+              )}
+              {runtimeCandidates.map((c) => (
+                <option key={c.binaryPath} value={c.binaryPath}>
+                  {c.runtimeLabel || `${c.backendVariant} · ${c.source}`}
+                </option>
+              ))}
+            </SelectField>
           </label>
 
           <label className="flex min-w-0 flex-col gap-1">
             <span className="text-[11px] font-medium text-[var(--lc-mute)]">
-              Extra Args (allowlisted flags only; network/host/port flags rejected)
+              Extra Args
             </span>
             <input
               type="text"
@@ -909,10 +910,10 @@ const GgufCustomizeDrawer: React.FC<GgufCustomizeDrawerProps> = ({
           </p>
         )}
 
-        {/* Pre-load VRAM Estimate */}
+        {/* Pre-load VRAM Estimate (borderless tonal band inside drawer) */}
         <div
           data-testid={`gguf-vram-estimate-${model.id}`}
-          className="mt-3 rounded-[8px] border border-[var(--lc-line)]/80 bg-[var(--lc-surface)]/75 px-3 py-2"
+          className="mt-3 rounded-[8px] bg-[var(--lc-panel)]/65 px-3 py-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
@@ -1356,7 +1357,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
         >
           Template
         </label>
-        <select
+        <SelectField
           id={`tpl-select-${model.id}`}
           value={model.chatTemplate}
           onChange={(e) =>
@@ -1364,14 +1365,14 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
               chatTemplate: e.target.value as ChatTemplateType,
             })
           }
-          className="h-7 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-2 text-[12px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+          className="h-7 rounded-[6px] border border-[var(--lc-line)] bg-[var(--lc-surface)] pl-2 text-[12px] leading-[26px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
         >
           {CHAT_TEMPLATES.map((tpl) => (
             <option key={tpl} value={tpl}>
               {tpl}
             </option>
           ))}
-        </select>
+        </SelectField>
       </div>
     </div>
   );
@@ -2073,7 +2074,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                       >
                         Backend Type
                       </label>
-                      <select
+                      <SelectField
                         id="new-model-backend"
                         value={newBackend}
                         onChange={(e) => {
@@ -2081,14 +2082,15 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                           setNewBackend(nextBackend);
                           setNewEndpoint(getLocalProviderMeta(nextBackend).defaultEndpoint);
                         }}
-                        className={`${INPUT_CLASS} mt-1 w-full`}
+                        containerClassName="mt-1 w-full"
+                        className={`${INPUT_CLASS} w-full`}
                       >
                         {LOCAL_PROVIDER_PRESETS.map((provider) => (
                           <option key={provider.id} value={provider.id}>
                             {provider.name} ({provider.defaultEndpoint})
                           </option>
                         ))}
-                      </select>
+                      </SelectField>
                     </div>
                     <div>
                       <label
@@ -2142,18 +2144,19 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                         >
                           Template
                         </label>
-                        <select
+                        <SelectField
                           id="new-model-template"
                           value={newTemplate}
                           onChange={(e) => setNewTemplate(e.target.value as ChatTemplateType)}
-                          className={`${INPUT_CLASS} mt-1 w-full`}
+                          containerClassName="mt-1 w-full"
+                          className={`${INPUT_CLASS} w-full`}
                         >
                           {CHAT_TEMPLATES.map((tpl) => (
                             <option key={tpl} value={tpl}>
                               {tpl}
                             </option>
                           ))}
-                        </select>
+                        </SelectField>
                       </div>
                     </div>
                   </div>
@@ -2191,15 +2194,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({
                   const isSelectedActive = activeModelId === model.id;
                   const effectiveLimit = Math.min(
                     model.contextOverride ?? model.contextLimit,
-                    getActiveContextLimitOverride(
-                      model,
-                      {
-                        contextLimitOverride: globalContextOverride,
-                        contextLimitMode,
-                        localGguf: localGgufSettings,
-                      },
-                      activeGpuVram?.totalBytes ?? null,
-                    ),
+                    model.contextLimit,
                   );
                   const providerMeta = getLocalProviderMeta(model.backendType);
                   const { activeOrigin } = resolveProfileIconOrigin(model, modelIconOverrides);

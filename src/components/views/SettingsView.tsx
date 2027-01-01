@@ -54,6 +54,7 @@ import { loadFontFamilyStylesheets, preloadAllFontFamilyStylesheets } from '../.
 import { getActiveContextLimitOverride, resolveAutoContextLimit } from '../../core/localGgufConfig';
 import { ModelIconPicker } from '../chat/ModelIconPicker';
 import { ModelOriginIcon } from '../chat/ModelOriginIcon';
+import { SelectField } from '../ui/SelectField';
 import { PinnedModelsSetting } from './PinnedModelsSetting';
 import { VoiceDictationSettingsSection } from './VoiceDictationSettingsSection';
 import {
@@ -916,11 +917,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </aside>
 
         {/* Active Category Content Pane — clean flat layout with divider-separated sections */}
-        <div
-          ref={contentScrollRef}
-          data-testid={`settings-panel-${activeCategory}`}
-          className="min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-10"
-        >
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            ref={contentScrollRef}
+            data-testid={`settings-panel-${activeCategory}`}
+            className="min-h-0 flex-1 overflow-y-auto px-6 py-6 md:px-10"
+          >
           <div className="mx-auto max-w-[760px] pb-12">
             <div className="border-b border-[var(--lc-line-soft)] pb-5">
               <h1 className="text-[20px] font-semibold tracking-tight text-[var(--lc-ink)]">
@@ -1486,7 +1488,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             description="Switch local runtime protocol and default loopback port."
                           >
                             <div
-                              className="grid grid-cols-2 gap-1.5 sm:grid-cols-3"
+                              className="flex flex-wrap gap-1.5"
                               role="group"
                               aria-label="Local inference providers"
                             >
@@ -1499,10 +1501,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     data-testid={`provider-card-${provider.id}`}
                                     aria-pressed={isSelected}
                                     onClick={() => onSwitchBackend(provider.id)}
-                                    className={`flex items-center gap-2.5 rounded-[8px] px-3 py-2 text-left transition-colors ${
+                                    className={`inline-flex items-center gap-2 rounded-[8px] border px-3 py-1.5 text-left transition-colors ${
                                       isSelected
-                                        ? 'bg-[var(--lc-active-pill-bg)] text-[var(--lc-active-pill-fg)] shadow-xs'
-                                        : 'bg-[var(--lc-surface)]/55 text-[var(--lc-ink)] hover:bg-[var(--lc-hover)]'
+                                        ? 'border-[var(--lc-active-pill-bg)] bg-[var(--lc-active-pill-bg)] text-[var(--lc-active-pill-fg)] shadow-xs'
+                                        : 'border-[var(--lc-line)]/80 bg-[var(--lc-surface)]/75 text-[var(--lc-ink)] hover:border-[var(--lc-line)] hover:bg-[var(--lc-hover)]'
                                     }`}
                                   >
                                     <span className="shrink-0">
@@ -1672,7 +1674,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[12px]">
                                   <label className="flex items-center gap-1.5 text-[var(--lc-mute)]">
                                     <span>Flash Attention:</span>
-                                    <select
+                                    <SelectField
                                       data-testid="settings-gguf-flash-attn"
                                       value={localGgufCfg.flashAttention ?? 'auto'}
                                       onChange={(e) =>
@@ -1683,16 +1685,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           },
                                         })
                                       }
-                                      className={`${INPUT_CLASS} h-8 px-2`}
+                                      className={`${INPUT_CLASS} h-8 pl-2.5 leading-[30px]`}
                                     >
                                       <option value="auto">auto</option>
                                       <option value="on">on</option>
                                       <option value="off">off</option>
-                                    </select>
+                                    </SelectField>
                                   </label>
                                   <label className="flex items-center gap-1.5 text-[var(--lc-mute)]">
                                     <span>KV K:</span>
-                                    <select
+                                    <SelectField
                                       data-testid="settings-gguf-ctk"
                                       value={localGgufCfg.cacheTypeK ?? 'f16'}
                                       onChange={(e) =>
@@ -1703,16 +1705,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           },
                                         })
                                       }
-                                      className={`${INPUT_CLASS} h-8 px-2`}
+                                      className={`${INPUT_CLASS} h-8 pl-2.5 leading-[30px]`}
                                     >
                                       <option value="f16">f16</option>
                                       <option value="q8_0">q8_0</option>
                                       <option value="q4_0">q4_0</option>
-                                    </select>
+                                    </SelectField>
                                   </label>
                                   <label className="flex items-center gap-1.5 text-[var(--lc-mute)]">
                                     <span>KV V:</span>
-                                    <select
+                                    <SelectField
                                       data-testid="settings-gguf-ctv"
                                       value={localGgufCfg.cacheTypeV ?? 'f16'}
                                       onChange={(e) =>
@@ -1723,12 +1725,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           },
                                         })
                                       }
-                                      className={`${INPUT_CLASS} h-8 px-2`}
+                                      className={`${INPUT_CLASS} h-8 pl-2.5 leading-[30px]`}
                                     >
                                       <option value="f16">f16</option>
                                       <option value="q8_0">q8_0</option>
                                       <option value="q4_0">q4_0</option>
-                                    </select>
+                                    </SelectField>
                                   </label>
                                 </div>
                               </SettingRow>
@@ -1787,11 +1789,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 title={`Active ${activeProviderMeta.name} Model`}
                                 description="Choose the default detected model for requests."
                                 control={
-                                  <select
+                                  <SelectField
                                     id="lm-model-select"
                                     value={settings.selectedLmModel}
                                     onChange={(e) => onSelectLmModel(e.target.value)}
-                                    className={`${INPUT_CLASS} min-w-[240px] max-w-[380px]`}
+                                    containerClassName="min-w-[220px] max-w-[340px]"
+                                    className={`${INPUT_CLASS} h-[34px] w-full`}
                                   >
                                     {sortedLmModels.map((m) => {
                                       const cleanName = resolveModelDisplayName(
@@ -1804,7 +1807,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                         </option>
                                       );
                                     })}
-                                  </select>
+                                  </SelectField>
                                 }
                               />
 
@@ -2112,7 +2115,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <span className="tabular-nums">
                               {isAutoContext ? (
                                 <>
-                                  <strong className="text-[var(--lc-ink)]">Auto</strong> ({autoContextInfo.reason}) ·{' '}
+                                  <strong className="text-[var(--lc-ink)]">Auto</strong> — {autoContextInfo.reason} ·{' '}
                                 </>
                               ) : null}
                               Prompt: <strong className="text-[var(--lc-ink)]">{formatNumber(previewPartition.partition.promptBudget)}</strong> tok · Reserve floor: <strong className="text-[var(--lc-ink)]">{formatNumber(previewPartition.partition.outputReserve)}</strong> tok · Safety: <strong className="text-[var(--lc-ink)]">{formatNumber(previewPartition.partition.safetyMargin)}</strong> tok
@@ -2196,21 +2199,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               );
                             })}
                           </div>
-                          <input
-                            id="context-limit-slider"
-                            type="range"
-                            min={512}
-                            max={131072}
-                            step={512}
-                            value={Math.min(131072, activeContextSetting)}
-                            onChange={(e) =>
-                              onUpdateSettings({
-                                contextLimitOverride: Number(e.target.value),
-                                contextLimitMode: 'manual',
-                              })
-                            }
-                            className="w-full accent-[var(--lc-accent)]"
-                          />
+                          <div className="space-y-1">
+                            <input
+                              id="context-limit-slider"
+                              type="range"
+                              min={512}
+                              max={131072}
+                              step={512}
+                              value={Math.min(131072, activeContextSetting)}
+                              onChange={(e) =>
+                                onUpdateSettings({
+                                  contextLimitOverride: Number(e.target.value),
+                                  contextLimitMode: 'manual',
+                                })
+                              }
+                              className="w-full accent-[var(--lc-accent)]"
+                            />
+                            <div className="flex justify-between text-[10.5px] text-[var(--lc-mute)] tabular-nums">
+                              <span>512</span>
+                              <span>Linear scale · 131,072 max</span>
+                            </div>
+                          </div>
                         </div>
                       </SettingRow>
 
@@ -2499,7 +2508,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         title="Worker model"
                         description="Choose Auto to let the planner LLM pick the best worker per task based on speed and intelligence, or pin a specific local model."
                       >
-                        <select
+                        <SelectField
                           id="swarm-worker-model-select"
                           data-testid="swarm-worker-model-select"
                           value={swarmCfg.workerModelId}
@@ -2508,7 +2517,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               swarm: { ...swarmCfg, workerModelId: e.target.value },
                             })
                           }
-                          className={`${INPUT_CLASS} w-full max-w-md`}
+                          containerClassName="w-full max-w-md"
+                          className={`${INPUT_CLASS} h-[34px] w-full`}
                         >
                           <option value="">
                             {swarmWorkerOptions.length > 0
@@ -2523,7 +2533,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               {opt.label} ({opt.detail})
                             </option>
                           ))}
-                        </select>
+                        </SelectField>
                       </SettingRow>
 
                       <SettingRow
@@ -2534,7 +2544,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <div className="flex flex-wrap items-center gap-3">
                             <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lc-mute)]">
                               <span>Tasks / swap</span>
-                              <select
+                              <SelectField
                                 id="swarm-max-batch-select"
                                 value={swarmCfg.maxWorkersPerBatch ?? 4}
                                 onChange={(e) =>
@@ -2545,18 +2555,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     },
                                   })
                                 }
-                                className={`${INPUT_CLASS} w-16 tabular-nums`}
+                                containerClassName="w-[68px]"
+                                className={`${INPUT_CLASS} h-[32px] w-full pl-2.5 leading-[30px] tabular-nums`}
                               >
                                 {[1, 2, 3, 4, 6, 8].map((n) => (
                                   <option key={n} value={n}>
                                     {n}
                                   </option>
                                 ))}
-                              </select>
+                              </SelectField>
                             </label>
                             <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lc-mute)]">
                               <span>Steps / task</span>
-                              <select
+                              <SelectField
                                 aria-label="Max tool steps per Swarm subtask"
                                 value={swarmCfg.maxWorkerToolRounds ?? 6}
                                 onChange={(e) =>
@@ -2567,14 +2578,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     },
                                   })
                                 }
-                                className={`${INPUT_CLASS} w-16 tabular-nums`}
+                                containerClassName="w-[68px]"
+                                className={`${INPUT_CLASS} h-[32px] w-full pl-2.5 leading-[30px] tabular-nums`}
                               >
                                 {[2, 4, 6, 8, 10, 12].map((n) => (
                                   <option key={n} value={n}>
                                     {n}
                                   </option>
                                 ))}
-                              </select>
+                              </SelectField>
                             </label>
                           </div>
                         }
@@ -2621,7 +2633,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             : 'Routes queries strictly to your own local SearXNG server on 127.0.0.1 / localhost for clean JSON results.'
                         }
                         control={
-                          <select
+                          <SelectField
                             id="web-search-provider-select"
                             data-testid="web-search-provider-select"
                             value={webSearchCfg.provider}
@@ -2634,11 +2646,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 },
                               });
                             }}
-                            className={`${INPUT_CLASS} min-w-[200px]`}
+                            containerClassName="min-w-[210px]"
+                            className={`${INPUT_CLASS} h-[34px] w-full`}
                           >
                             <option value="duckduckgo">DuckDuckGo + Wikipedia fallback</option>
                             <option value="searxng">Local SearXNG (127.0.0.1)</option>
-                          </select>
+                          </SelectField>
                         }
                       />
 
@@ -2936,7 +2949,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               <label htmlFor="chat-retention-select" className="sr-only">
                                 Keep chats duration
                               </label>
-                              <select
+                              <SelectField
                                 id="chat-retention-select"
                                 data-testid="chat-retention-select"
                                 value={activeRetention}
@@ -2946,14 +2959,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     chatRetentionPeriod: e.target.value as ChatRetentionPeriod,
                                   });
                                 }}
-                                className={INPUT_CLASS}
+                                className={`${INPUT_CLASS} h-[34px]`}
                               >
                                 {CHAT_RETENTION_OPTIONS.map((opt) => (
                                   <option key={opt.id} value={opt.id}>
                                     {opt.label}
                                   </option>
                                 ))}
-                              </select>
+                              </SelectField>
                             </div>
                           }
                         />
@@ -3006,7 +3019,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               onExportWorkspaceBackup();
                               setBackupNotice({ kind: 'ok', text: 'Backup downloaded as JSON.' });
                             }}
-                            className={PRIMARY_BTN_CLASS}
+                            className={SECONDARY_BTN_CLASS}
                           >
                             <Download className="h-3.5 w-3.5" />
                             <span>Export Backup (.json)</span>
@@ -3158,7 +3171,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <section className="py-6">
                     <SectionHeading
                       icon={Lock}
-                      title="Encrypted Local Vault (AES-256-GCM)"
+                      title="Session Encryption (AES-256-GCM)"
                       description={
                         <>
                           Seals workspace data with PBKDF2-SHA256 (150,000 iterations) + AES-256-GCM. Storage key:{' '}
@@ -3280,13 +3293,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <SectionHeading
                       icon={Terminal}
                       title="Local Redacted Diagnostic Logs"
-                      description="Sensitive prompt content, passphrases, and auth tokens are automatically scrubbed from in-memory events."
+                      description="Prompt content, passphrases, and auth tokens are scrubbed automatically."
                       action={
                         <div className="flex items-center gap-2">
                           <label htmlFor="diagnostic-level-select" className="sr-only">
                             Diagnostic logging level
                           </label>
-                          <select
+                          <SelectField
                             id="diagnostic-level-select"
                             value={settings.diagnosticLevel}
                             onChange={(e) =>
@@ -3294,12 +3307,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 diagnosticLevel: e.target.value as DiagnosticLevel,
                               })
                             }
-                            className={INPUT_CLASS}
+                            className={`${INPUT_CLASS} h-[34px]`}
                           >
                             <option value="disabled">Disabled</option>
                             <option value="minimal_redacted">Minimal Redacted</option>
                             <option value="debug_redacted">Debug Redacted</option>
-                          </select>
+                          </SelectField>
                           <button
                             type="button"
                             onClick={onClearDiagnostics}
@@ -3370,6 +3383,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </div>
           </div>
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 bottom-0 left-0 h-8 bg-gradient-to-t from-[var(--lc-bg)] to-transparent"
+          />
         </div>
       </div>
     </div>

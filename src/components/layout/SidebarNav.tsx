@@ -342,9 +342,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
               {accountBadgeLabel && (
                 <span
                   data-testid="sidebar-account-badge"
-                  className="shrink-0 rounded bg-[var(--lc-warn)]/18 px-1 py-[1px] text-[9.5px] font-semibold text-[var(--lc-warn)] uppercase"
+                  title={accountBadgeLabel}
+                  className="shrink-0 rounded-[4px] bg-[var(--lc-warn)]/18 px-1 py-[1px] text-[9.5px] font-semibold text-[var(--lc-warn)] uppercase"
                 >
-                  {accountBadgeLabel}
+                  {accountBadgeLabel.replace(/\s+ACCOUNT$/i, '')}
                 </span>
               )}
             </div>

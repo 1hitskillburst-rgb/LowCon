@@ -6,6 +6,7 @@ import {
   type VoiceEngineStatus,
 } from '../../core/voiceDictation';
 import type { VoiceDictationMode, VoiceDictationSettings } from '../../core/types';
+import { SelectField } from '../ui/SelectField';
 
 const INPUT_CLASS =
   'rounded-[8px] border border-[var(--lc-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[12.5px] text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-mute)] focus:border-[var(--lc-accent)] focus:outline-none';
@@ -289,19 +290,20 @@ export const VoiceDictationSettingsSection: React.FC<VoiceDictationSettingsSecti
               </p>
             </div>
             {readyModels.length > 0 ? (
-              <select
+              <SelectField
                 id="voice-local-model-select"
                 data-testid="voice-local-model-select"
                 value={voiceCfg.selectedLocalModel || status?.selectedModelId || ''}
                 onChange={(e) => updateField({ selectedLocalModel: e.target.value })}
-                className={`${INPUT_CLASS} min-w-[220px] max-w-[340px] tabular-nums`}
+                containerClassName="min-w-[220px] max-w-[340px]"
+                className={`${INPUT_CLASS} h-[34px] w-full tabular-nums`}
               >
                 {readyModels.map((model) => (
                   <option key={model.id} value={model.id}>
                     {model.label} · {formatCompactBytes(model.sizeBytes)}
                   </option>
                 ))}
-              </select>
+              </SelectField>
             ) : (
               <button
                 type="button"

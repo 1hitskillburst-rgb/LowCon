@@ -1887,7 +1887,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 py-1.5 text-[13px] text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <FileText className="h-3.5 w-3.5" />
-                        <span>Summarize chat</span>
+                        <span>{session.kind === 'agent' ? 'Summarize session' : 'Summarize chat'}</span>
                       </button>
                     </>
                   )}
@@ -2019,7 +2019,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <span className="text-[13px] font-bold text-[var(--lc-ink)]">{msg.authorName}</span>
                       <span className="text-[12px] text-[var(--lc-mute)]">
                         {formatRelativeTime(msg.createdAt)}
-                        {msg.modelInfo ? ` · ${msg.modelInfo}` : ''}
+                        {msg.role !== 'assistant' && msg.modelInfo ? ` · ${msg.modelInfo}` : ''}
                         {msg.tokensPerSecond && msg.tokensPerSecond > 0 && (
                           <>
                             {' · '}
@@ -2288,8 +2288,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                         {hasVisibleContent || (msg.swarmRuns && msg.swarmRuns.length > 0) ? (
                           msg.isError ? (
-                            <div className="rounded-[6px] border border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[var(--lc-danger)]">
-                              {msg.content}
+                            <div className="rounded-[8px] border border-[var(--lc-danger)]/35 bg-[var(--lc-danger)]/8 px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--lc-danger)]">
+                              <MarkdownMessage content={msg.content} compact latexEnabled={latexEnabled} />
                             </div>
                           ) : msg.swarmRuns && msg.swarmRuns.length > 0 ? (
                             <div className="space-y-3">
@@ -2990,9 +2990,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className="w-full resize-none border-0 bg-transparent text-[length:calc(14.5px*var(--lc-font-scale,1))] leading-relaxed text-[var(--lc-surf-ink)] placeholder:text-[var(--lc-surf-mute)] focus:outline-none"
           />
 
-          <div className="relative mt-2 flex min-h-[36px] flex-wrap items-center justify-between gap-2">
+          <div className="relative mt-2 flex min-h-[36px] flex-nowrap items-center justify-between gap-2">
             <div
-              className={`flex flex-wrap items-center gap-1.5 transition-opacity duration-150 ${
+              className={`flex min-w-0 flex-1 flex-nowrap items-center gap-1 transition-opacity duration-150 ${
                 isVoiceListening || isVoiceTranscribing
                   ? 'pointer-events-none opacity-0'
                   : 'opacity-100'
@@ -3017,18 +3017,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
               />
 
               {/* Model & Effort Popover Selector */}
-              <div ref={modelMenuRef} className="relative">
+              <div ref={modelMenuRef} className="relative min-w-0">
                 <button
                   type="button"
                   data-testid="composer-model-effort-trigger"
                   aria-expanded={showModelEffortMenu}
                   onClick={() => setShowModelEffortMenu((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-[8px] px-2 py-1 text-[12.5px] font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
                 >
                   <ModelOriginIcon origin={activeModelOrigin} size={14} />
-                  <span className="max-w-[130px] truncate sm:max-w-[180px]">{activeModelDisplayName}</span>
-                  <span className="text-[var(--lc-surf-mute)]">{activeEffortLabel}</span>
-                  <ChevronDown className="h-3 w-3 text-[var(--lc-surf-mute)]" />
+                  <span className="min-w-0 max-w-[140px] truncate sm:max-w-[200px]">{activeModelDisplayName}</span>
+                  <span className="shrink-0 text-[var(--lc-surf-mute)]">{activeEffortLabel}</span>
+                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--lc-surf-mute)]" />
                 </button>
 
                 {showModelEffortMenu && (

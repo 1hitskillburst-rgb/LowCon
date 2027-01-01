@@ -8,7 +8,6 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
-  X,
 } from 'lucide-react';
 import {
   listProjectFilesApi,
@@ -314,24 +313,10 @@ export const ProjectExplorerPanel: React.FC<ProjectExplorerPanelProps> = ({
                   setTimeout(() => pathInputRef.current?.focus(), 0);
                 }
               }}
-              className="rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1 text-[11.5px] font-semibold text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
+              className="rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-1 text-[11.5px] font-semibold text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)]"
             >
               {rootDir.trim() ? 'Switch' : 'Open Folder'}
             </button>
-            {rootDir.trim() && (
-              <button
-                type="button"
-                onClick={() => {
-                  onSetRootDir('');
-                  setShowPathEditor(true);
-                }}
-                aria-label="Close directory"
-                title="Close directory"
-                className="flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--lc-panel-mute)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
           </div>
         </div>
 

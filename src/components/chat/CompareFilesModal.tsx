@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowLeftRight, Check, Copy, GitCompareArrows, Paperclip, Upload, X } from 'lucide-react';
+import { SelectField } from '../ui/SelectField';
 import { copyTextToClipboard } from '../../core/clipboard';
 import { CHAT_COMPOSER_UPLOAD_ACCEPT, extractUploadedFileContent } from '../../core/fileExtractor';
 import { computeUnifiedFileDiff } from '../../core/offlineDataTools';
@@ -207,12 +208,13 @@ export const CompareFilesModal: React.FC<CompareFilesModalProps> = ({
                 }}
               />
             </div>
-            <select
+            <SelectField
               id={selectAId}
               data-testid="compare-select-a"
               value={selectedAId}
               onChange={(e) => setSelectedAId(e.target.value)}
-              className="w-full rounded-[9px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)] px-2.5 py-2 text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+              containerClassName="w-full"
+              className="h-[34px] w-full rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)] pl-2.5 text-[12.5px] leading-[32px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
             >
               {allCandidates.length === 0 ? (
                 <option value="">No files loaded yet</option>
@@ -223,7 +225,7 @@ export const CompareFilesModal: React.FC<CompareFilesModalProps> = ({
                   </option>
                 ))
               )}
-            </select>
+            </SelectField>
           </div>
 
           <button
@@ -261,12 +263,13 @@ export const CompareFilesModal: React.FC<CompareFilesModalProps> = ({
                 }}
               />
             </div>
-            <select
+            <SelectField
               id={selectBId}
               data-testid="compare-select-b"
               value={selectedBId}
               onChange={(e) => setSelectedBId(e.target.value)}
-              className="w-full rounded-[9px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)] px-2.5 py-2 text-[12.5px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
+              containerClassName="w-full"
+              className="h-[34px] w-full rounded-[8px] border border-[var(--lc-surf-line)] bg-[var(--lc-bg)] pl-2.5 text-[12.5px] leading-[32px] text-[var(--lc-surf-ink)] focus:border-[var(--lc-accent)] focus:outline-none"
             >
               {allCandidates.length === 0 ? (
                 <option value="">No files loaded yet</option>
@@ -277,7 +280,7 @@ export const CompareFilesModal: React.FC<CompareFilesModalProps> = ({
                   </option>
                 ))
               )}
-            </select>
+            </SelectField>
           </div>
         </div>
 

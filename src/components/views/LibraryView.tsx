@@ -1,6 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownAZ,
   ArrowUpDown,
   Check,
   ChevronDown,
@@ -300,27 +299,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lc-mute)]">
-                    <ArrowUpDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="relative inline-flex items-center">
-                      <select
-                        aria-label="Sort images"
-                        value={imageSort}
-                        onChange={(e) => setImageSort(e.target.value as ImageSortField)}
-                        className={SELECT_CLASS}
-                      >
-                        {IMAGE_SORT_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown
-                        className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--lc-mute)]"
-                        aria-hidden="true"
-                      />
-                    </span>
-                  </label>
+                  <span className="relative inline-flex items-center">
+                    <select
+                      aria-label="Sort images"
+                      value={imageSort}
+                      onChange={(e) => setImageSort(e.target.value as ImageSortField)}
+                      className={SELECT_CLASS}
+                    >
+                      {IMAGE_SORT_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--lc-mute)]"
+                      aria-hidden="true"
+                    />
+                  </span>
                   {onRefreshImages && (
                     <button
                       type="button"
@@ -455,28 +451,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lc-mute)]">
-                    <ArrowDownAZ className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="relative inline-flex items-center">
-                      <select
-                        aria-label="Sort files by"
-                        data-testid="library-files-sort"
-                        value={fileSortBy}
-                        onChange={(e) => setFileSortBy(e.target.value as WorkspaceFileSortField)}
-                        className={SELECT_CLASS}
-                      >
-                        {FILE_SORT_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            Sort: {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown
-                        className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--lc-mute)]"
-                        aria-hidden="true"
-                      />
-                    </span>
-                  </label>
+                  <span className="relative inline-flex items-center">
+                    <select
+                      aria-label="Sort files by"
+                      data-testid="library-files-sort"
+                      value={fileSortBy}
+                      onChange={(e) => setFileSortBy(e.target.value as WorkspaceFileSortField)}
+                      className={SELECT_CLASS}
+                    >
+                      {FILE_SORT_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          Sort: {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--lc-mute)]"
+                      aria-hidden="true"
+                    />
+                  </span>
                   <button
                     type="button"
                     onClick={() => setFileSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
@@ -498,7 +491,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       <button
                         type="button"
                         onClick={() => uploadInputRef.current?.click()}
-                        className={SECONDARY_BTN_CLASS}
+                        className="inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--lc-accent)] px-3 text-[12px] font-semibold text-[var(--lc-accent-contrast)] transition-colors hover:bg-[var(--lc-accent-hover)]"
                       >
                         <Upload className="h-3.5 w-3.5" />
                         <span>Upload</span>

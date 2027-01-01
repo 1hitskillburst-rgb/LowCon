@@ -869,7 +869,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
         {/* Calm borderless document body */}
         <div
           onDoubleClick={() => startEditing(selectedNote)}
-          className="space-y-0.5 border-t border-[var(--lc-line)]/70 pt-3.5 text-[13.5px] text-[var(--lc-ink)]"
+          className="space-y-0.5 border-t border-[var(--lc-line)]/70 pt-3.5 text-[13.5px] break-words [overflow-wrap:anywhere] text-[var(--lc-ink)]"
         >
           {renderLinkedContent(selectedNote.content, notes, handleOpenLinkTarget, (tag) =>
             setActiveTag(tag),
@@ -1076,12 +1076,12 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
             </div>
 
             <div className="flex items-center justify-between gap-1">
-              <div className="flex items-center gap-0.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-0.5 text-[11px]">
                 {([
                   { id: 'all', label: 'All' },
-                  { id: 'pinned', label: 'Pin' },
-                  { id: 'in_prompt', label: 'On' },
-                  { id: 'summaries', label: 'Sum' },
+                  { id: 'pinned', label: 'Pinned' },
+                  { id: 'in_prompt', label: 'Active' },
+                  { id: 'summaries', label: 'Summaries' },
                 ] as const).map((c) => (
                   <button
                     key={c.id}
