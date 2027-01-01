@@ -1802,6 +1802,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }, 150);
   };
 
+  const getChatMenuBoundaries = (el: HTMLElement | null) => {
+    const fallbackRight = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    if (!el || typeof window === 'undefined') {
+      return { leftBoundary: 0, rightBoundary: fallbackRight };
+    }
+    let leftBoundary = 0;
+    let rightBoundary = window.innerWidth;
+
+    const clipParent = el.closest('.overflow-hidden');
+    if (clipParent) {
+      const clipRect = clipParent.getBoundingClientRect();
+      leftBoundary = Math.max(leftBoundary, clipRect.left);
+      rightBoundary = Math.min(rightBoundary, clipRect.right);
+    }
+
+    const rightSidebarEl = document.querySelector(
+      '[data-testid="right-sidebar-docked"], [data-testid="floating-right-window-slot"]',
+    );
+    if (rightSidebarEl) {
+      const sidebarRect = rightSidebarEl.getBoundingClientRect();
+      if (sidebarRect.width > 0 && sidebarRect.left > leftBoundary) {
+        rightBoundary = Math.min(rightBoundary, sidebarRect.left);
+      }
+    }
+
+    return { leftBoundary, rightBoundary };
+  };
+
   const openEffortForModelRow = (lmName: string, rowEl: HTMLElement | null) => {
     cancelEffortHoverClose();
     setHoveredModelForEffort(lmName);
@@ -1810,13 +1838,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const rowRect = rowEl.getBoundingClientRect();
       const menuRect = menuEl.getBoundingClientRect();
       const flyoutApproxHeight = 166;
+      const flyoutApproxWidth = 168;
       const rawTop = rowRect.top - menuRect.top;
       const minTop = menuRect.height < flyoutApproxHeight ? menuRect.height - flyoutApproxHeight : 0;
       const maxTop = Math.max(minTop, menuRect.height - flyoutApproxHeight);
       setHoveredEffortTop(Math.round(Math.max(minTop, Math.min(rawTop, maxTop))));
-      const flipLeft =
-        typeof window !== 'undefined' && menuRect.right + 164 > window.innerWidth;
-      setHoveredEffortSide(flipLeft ? 'left' : 'right');
+
+      const { leftBoundary, rightBoundary } = getChatMenuBoundaries(menuEl);
+      const spaceRight = rightBoundary - menuRect.right;
+      const spaceLeft = menuRect.left - leftBoundary;
+      const fitsRight = spaceRight >= flyoutApproxWidth;
+      const fitsLeft = spaceLeft >= flyoutApproxWidth;
+      if (compressedChatBar) {
+        setHoveredEffortSide(fitsLeft || spaceLeft >= spaceRight ? 'left' : 'right');
+      } else {
+        setHoveredEffortSide(fitsRight ? 'right' : fitsLeft || spaceLeft >= spaceRight ? 'left' : 'right');
+      }
     }
   };
 
@@ -3125,7 +3162,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   aria-expanded={showModelEffortMenu}
                   title={`${activeModelDisplayName} · ${activeEffortLabel}`}
                   onClick={() => setShowModelEffortMenu((prev) => !prev)}
-                  className={`inline-flex max-w-full items-center gap-1.5 rounded-[8px] py-1 font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)] ${
+                  className={`inline-flex max-w-full items-center gap-1.5 overflow-hidden rounded-[8px] py-1 font-medium text-[var(--lc-surf-ink)] hover:bg-[var(--lc-surf-hover)] ${
                     isCompressedInline ? 'px-1.5 text-[12px]' : 'px-2 text-[12.5px]'
                   }`}
                 >
@@ -3140,7 +3177,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {activeModelDisplayName}
                   </span>
                   <span className="shrink-0 text-[var(--lc-surf-mute)]">{activeEffortLabel}</span>
-                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--lc-surf-mute)]" />
+                  <ChevronDown
+                    className={`h-3 w-3 shrink-0 text-[var(--lc-surf-mute)] transition-transform duration-150 ${
+                      showModelEffortMenu ? 'rotate-180' : ''
+                    }`}
+                  />
                 </button>
 
                 {showModelEffortMenu && (
@@ -3149,7 +3190,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     data-testid="composer-model-effort-menu"
                     onMouseLeave={scheduleEffortHoverClose}
                     className={`lowcon-overlay-panel absolute bottom-full z-50 mb-2 ${
-                      compressedChatBar ? 'right-0' : 'left-0'
+                      compressedChatBar ? 'right-[-72px]' : 'left-0'
                     }`}
                   >
                     {/* Model list (LLMs only — hovering a model opens Thinking effort to the right) */}
@@ -3251,7 +3292,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 <ChevronRight
                                   aria-hidden="true"
                                   data-testid={`model-effort-arrow-${lmName}`}
-                                  className={`h-3.5 w-3.5 shrink-0 transition-opacity ${
+                                  className={`h-3.5 w-3.5 shrink-0 transition-[opacity,transform] duration-150 ${
+                                    compressedChatBar || (isHovered && hoveredEffortSide === 'left')
+                                      ? isHovered
+                                        ? '-translate-x-0.5 rotate-180'
+                                        : 'rotate-180'
+                                      : isHovered
+                                        ? 'translate-x-0.5'
+                                        : ''
+                                  } ${
                                     isHovered || isSelected
                                       ? 'text-[var(--lc-surf-ink2)] opacity-90'
                                       : 'text-[var(--lc-surf-mute)] opacity-55 group-hover:opacity-90'
@@ -3371,7 +3420,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       ? 'Memory active — click to turn off'
                       : 'Memory off — click to turn on'
                   }
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--lc-surf-hover)] ${
+                  className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--lc-surf-hover)] ${
                     memoryRetrievalEnabled
                       ? 'text-[var(--lc-accent)]'
                       : 'text-[var(--lc-surf-mute)] hover:text-[var(--lc-surf-ink)]'
@@ -3409,7 +3458,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] text-[12.5px] font-medium text-[var(--lc-accent)] transition-colors hover:bg-[var(--lc-surf-hover)] ${
                     isCompressedInline
                       ? 'order-1 w-7 shrink-0 justify-center rounded-full'
-                      : 'max-w-[140px] px-2'
+                      : 'min-w-0 max-w-[116px] shrink px-2'
                   }`}
                 >
                   <FolderOpen className="block h-[14px] w-[14px] shrink-0 -translate-y-[1px]" />
