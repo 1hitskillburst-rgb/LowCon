@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Circle,
   ClipboardList,
@@ -43,6 +44,7 @@ import {
   Trash2,
   X,
   Play,
+  Zap,
 } from 'lucide-react';
 import {
   CHAT_COMPOSER_UPLOAD_ACCEPT,
@@ -67,7 +69,6 @@ import {
   filterVisibleLmModels,
   MODEL_SORT_OPTIONS,
   resolveModelDisplayName,
-  resolveModelEffortLevel,
   resolveModelOrigin,
   sortAndPinLmModels,
   type ModelOrigin,
@@ -902,7 +903,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onTogglePinModel,
   onSelectLmModel,
   effortLevel,
-  modelEffortOverrides,
+  modelEffortOverrides: _modelEffortOverrides,
   chatWidth = 'default',
   chatMessageAlignment = 'left',
   latexEnabled = true,
@@ -982,11 +983,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [summaryCreatedNotice, setSummaryCreatedNotice] = useState(false);
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [showModelEffortMenu, setShowModelEffortMenu] = useState(false);
-  const [hoveredModelForEffort, setHoveredModelForEffort] = useState<string | null>(null);
-  const [hoveredEffortTop, setHoveredEffortTop] = useState<number>(0);
-  const [hoveredEffortSide, setHoveredEffortSide] = useState<'right' | 'left'>('right');
+  const [modelMenuView, setModelMenuView] = useState<'slider' | 'models'>('slider');
+  const [isDraggingEffort, setIsDraggingEffort] = useState(false);
+  const effortTrackRef = useRef<HTMLDivElement | null>(null);
   const modelListScrollRef = useRef<HTMLDivElement | null>(null);
-  const effortHoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showPermissionMenu, setShowPermissionMenu] = useState(false);
   const [agentGreetingIdx, setAgentGreetingIdx] = useState(0);
   const voiceSessionRef = useRef<LiveVoiceSession | null>(null);
@@ -1771,89 +1771,47 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   useEffect(() => {
     if (!showModelEffortMenu) {
-      setHoveredModelForEffort(null);
-      if (effortHoverCloseTimerRef.current) {
-        clearTimeout(effortHoverCloseTimerRef.current);
-        effortHoverCloseTimerRef.current = null;
-      }
+      setModelMenuView('slider');
+      setIsDraggingEffort(false);
     }
   }, [showModelEffortMenu]);
 
-  useEffect(() => {
-    return () => {
-      if (effortHoverCloseTimerRef.current) {
-        clearTimeout(effortHoverCloseTimerRef.current);
-        effortHoverCloseTimerRef.current = null;
-      }
-    };
-  }, []);
+  const activeEffortIdx = Math.max(
+    0,
+    EFFORT_OPTIONS.findIndex((o) => o.id === effortLevel),
+  );
+  const activeEffortRatio =
+    EFFORT_OPTIONS.length > 1 ? activeEffortIdx / (EFFORT_OPTIONS.length - 1) : 0;
 
-  const cancelEffortHoverClose = () => {
-    if (effortHoverCloseTimerRef.current) {
-      clearTimeout(effortHoverCloseTimerRef.current);
-      effortHoverCloseTimerRef.current = null;
+  const setEffortFromClientX = (clientX: number) => {
+    const track = effortTrackRef.current;
+    if (!track) return;
+    const rect = track.getBoundingClientRect();
+    const pad = 17;
+    const usable = Math.max(1, rect.width - pad * 2);
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
+    const idx = Math.round(ratio * (EFFORT_OPTIONS.length - 1));
+    const opt = EFFORT_OPTIONS[idx];
+    if (opt && opt.id !== effortLevel) {
+      onChangeEffortLevel(opt.id);
     }
   };
 
-  const scheduleEffortHoverClose = () => {
-    cancelEffortHoverClose();
-    effortHoverCloseTimerRef.current = setTimeout(() => {
-      setHoveredModelForEffort(null);
-    }, 150);
-  };
-
-  const getChatMenuBoundaries = (el: HTMLElement | null) => {
-    const fallbackRight = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    if (!el || typeof window === 'undefined') {
-      return { leftBoundary: 0, rightBoundary: fallbackRight };
-    }
-    let leftBoundary = 0;
-    let rightBoundary = window.innerWidth;
-
-    const clipParent = el.closest('.overflow-hidden');
-    if (clipParent) {
-      const clipRect = clipParent.getBoundingClientRect();
-      leftBoundary = Math.max(leftBoundary, clipRect.left);
-      rightBoundary = Math.min(rightBoundary, clipRect.right);
-    }
-
-    const rightSidebarEl = document.querySelector(
-      '[data-testid="right-sidebar-docked"], [data-testid="floating-right-window-slot"]',
-    );
-    if (rightSidebarEl) {
-      const sidebarRect = rightSidebarEl.getBoundingClientRect();
-      if (sidebarRect.width > 0 && sidebarRect.left > leftBoundary) {
-        rightBoundary = Math.min(rightBoundary, sidebarRect.left);
-      }
-    }
-
-    return { leftBoundary, rightBoundary };
-  };
-
-  const openEffortForModelRow = (lmName: string, rowEl: HTMLElement | null) => {
-    cancelEffortHoverClose();
-    setHoveredModelForEffort(lmName);
-    const menuEl = modelListScrollRef.current?.parentElement;
-    if (rowEl && menuEl) {
-      const rowRect = rowEl.getBoundingClientRect();
-      const menuRect = menuEl.getBoundingClientRect();
-      const flyoutApproxHeight = 166;
-      const flyoutApproxWidth = 168;
-      const rawTop = rowRect.top - menuRect.top;
-      const minTop = menuRect.height < flyoutApproxHeight ? menuRect.height - flyoutApproxHeight : 0;
-      const maxTop = Math.max(minTop, menuRect.height - flyoutApproxHeight);
-      setHoveredEffortTop(Math.round(Math.max(minTop, Math.min(rawTop, maxTop))));
-
-      const { leftBoundary, rightBoundary } = getChatMenuBoundaries(menuEl);
-      const spaceRight = rightBoundary - menuRect.right;
-      const spaceLeft = menuRect.left - leftBoundary;
-      const fitsRight = spaceRight >= flyoutApproxWidth;
-      const fitsLeft = spaceLeft >= flyoutApproxWidth;
-      if (compressedChatBar) {
-        setHoveredEffortSide(fitsLeft || spaceLeft >= spaceRight ? 'left' : 'right');
-      } else {
-        setHoveredEffortSide(fitsRight ? 'right' : fitsLeft || spaceLeft >= spaceRight ? 'left' : 'right');
-      }
+  const handleEffortSliderKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const prevIdx = Math.max(0, activeEffortIdx - 1);
+      onChangeEffortLevel(EFFORT_OPTIONS[prevIdx].id);
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const nextIdx = Math.min(EFFORT_OPTIONS.length - 1, activeEffortIdx + 1);
+      onChangeEffortLevel(EFFORT_OPTIONS[nextIdx].id);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      onChangeEffortLevel(EFFORT_OPTIONS[0].id);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      onChangeEffortLevel(EFFORT_OPTIONS[EFFORT_OPTIONS.length - 1].id);
     }
   };
 
@@ -3186,225 +3144,267 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                 {showModelEffortMenu && (
                   <div
-                    role="menu"
+                    role="dialog"
+                    aria-label="Thinking effort and model selector"
                     data-testid="composer-model-effort-menu"
-                    onMouseLeave={scheduleEffortHoverClose}
-                    className={`lowcon-overlay-panel absolute bottom-full z-50 mb-2 ${
-                      compressedChatBar ? 'right-[-72px]' : 'left-0'
-                    }`}
+                    className={`lowcon-overlay-panel absolute z-50 ${
+                      isEmptySession ? 'top-full mt-2' : 'bottom-full mb-2'
+                    } ${compressedChatBar ? 'right-[-72px]' : 'left-0'}`}
                   >
-                    {/* Model list (LLMs only — hovering a model opens Thinking effort to the right) */}
-                    <div className="relative w-[min(276px,calc(100vw-3rem))] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl">
-                      <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
-                        <span>{sortedLmModels.length > 0 ? `${activeProviderMeta.name} LLMs` : 'Model'}</span>
-                        {(() => {
-                          const visiblePinnedCount = sortedLmModels.filter((id) =>
-                            pinnedModelSet.has(id),
-                          ).length;
-                          if (modelSortOrder === 'default' && visiblePinnedCount === 0) {
-                            return null;
-                          }
-                          return (
-                            <span className="truncate text-[10.5px] font-medium text-[var(--lc-surf-mute)]">
-                              {visiblePinnedCount > 0 ? `${visiblePinnedCount} pinned` : ''}
-                              {visiblePinnedCount > 0 && modelSortOrder !== 'default' ? ' · ' : ''}
-                              {modelSortOrder !== 'default' && activeSortMeta ? activeSortMeta.label : ''}
-                            </span>
-                          );
-                        })()}
-                      </div>
+                    {modelMenuView === 'slider' ? (
                       <div
-                        ref={modelListScrollRef}
-                        className="max-h-64 space-y-0.5 overflow-y-auto"
+                        data-testid="effort-slider-card"
+                        className="w-[264px] rounded-[16px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-3.5 text-[var(--lc-surf-ink)] shadow-xl"
                       >
-                        {sortedLmModels.length > 0 ? (
-                          sortedLmModels.map((lmName) => {
-                            const isSelected =
-                              !isInProcessTestProfile(activeModel) &&
-                              effectiveLmModel === lmName;
-                            const isHovered = hoveredModelForEffort === lmName;
-                            const isPinned = pinnedModelSet.has(lmName);
-                            const cleanLabel = resolveModelDisplayName(lmName, modelDisplayAliases);
-                            const sizeB = parseModelParameterCountBillions({ modelId: lmName });
-                            const lmOrigin = resolveModelOrigin(
-                              {
-                                modelId: lmName,
-                                backendType: activeModel?.backendType ?? 'lm_studio',
-                              },
-                              modelIconOverrides,
-                            );
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onChangeEffortLevel('low')}
+                            title="Low / fast effort"
+                            aria-label="Set effort to Low"
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                          >
+                            <Zap className="h-4 w-4" />
+                          </button>
+
+                          <div className="flex min-w-0 flex-1 flex-col items-center text-center">
+                            <span
+                              data-testid="effort-slider-label"
+                              className="text-[14.5px] font-semibold leading-tight text-[var(--lc-accent)]"
+                            >
+                              {activeEffortLabel}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="effort-slider-model-switch"
+                              onClick={() => setModelMenuView('models')}
+                              title="Switch model"
+                              className="mt-0.5 inline-flex max-w-[172px] items-center justify-center gap-0.5 rounded-[6px] px-1.5 py-0.5 text-[12.5px] font-medium text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                            >
+                              <span className="truncate">{activeModelDisplayName}</span>
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            data-testid="effort-slider-reset"
+                            onClick={() => onChangeEffortLevel('medium')}
+                            title="Reset effort to Medium"
+                            aria-label="Reset effort to Medium"
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        <div
+                          ref={effortTrackRef}
+                          role="slider"
+                          tabIndex={0}
+                          data-testid="effort-slider-track"
+                          aria-label="Thinking effort"
+                          aria-valuemin={0}
+                          aria-valuemax={EFFORT_OPTIONS.length - 1}
+                          aria-valuenow={activeEffortIdx}
+                          aria-valuetext={activeEffortLabel}
+                          onKeyDown={handleEffortSliderKeyDown}
+                          onPointerDown={(e) => {
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            setIsDraggingEffort(true);
+                            setEffortFromClientX(e.clientX);
+                          }}
+                          onPointerMove={(e) => {
+                            if (isDraggingEffort) {
+                              setEffortFromClientX(e.clientX);
+                            }
+                          }}
+                          onPointerUp={(e) => {
+                            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            }
+                            setIsDraggingEffort(false);
+                          }}
+                          onPointerCancel={() => setIsDraggingEffort(false)}
+                          className="relative mt-3 h-[34px] w-full cursor-pointer touch-none select-none rounded-full bg-[var(--lc-surf-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lc-accent)]/60"
+                        >
+                          <div
+                            aria-hidden="true"
+                            style={{
+                              width: `calc(34px + (100% - 34px) * ${activeEffortRatio})`,
+                            }}
+                            className={`pointer-events-none absolute inset-y-0 left-0 rounded-full bg-[var(--lc-accent)] ${
+                              isDraggingEffort ? '' : 'transition-[width] duration-150 ease-out'
+                            }`}
+                          />
+
+                          {EFFORT_OPTIONS.map((opt, idx) => {
+                            const stopRatio =
+                              EFFORT_OPTIONS.length > 1
+                                ? idx / (EFFORT_OPTIONS.length - 1)
+                                : 0;
+                            const isPast = idx < activeEffortIdx;
+                            const isCurrent = idx === activeEffortIdx;
                             return (
-                              <div
-                                key={lmName}
-                                data-testid={`model-menu-row-${lmName}`}
-                                onMouseEnter={(e) => openEffortForModelRow(lmName, e.currentTarget)}
-                                onFocus={(e) => openEffortForModelRow(lmName, e.currentTarget)}
-                                className={`group flex items-center gap-1 rounded-[8px] pr-1.5 transition-colors ${
-                                  isHovered || isSelected
-                                    ? 'bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink)]'
-                                    : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/75 hover:text-[var(--lc-surf-ink)]'
+                              <span
+                                key={opt.id}
+                                data-testid={`effort-slider-dot-${opt.id}`}
+                                aria-hidden="true"
+                                style={{
+                                  left: `calc(17px + (100% - 34px) * ${stopRatio})`,
+                                }}
+                                className={`pointer-events-none absolute top-1/2 z-10 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${
+                                  isCurrent
+                                    ? 'opacity-0'
+                                    : isPast
+                                      ? 'bg-[var(--lc-accent-contrast)]/75'
+                                      : 'bg-[var(--lc-surf-mute)]/55'
                                 }`}
-                              >
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  aria-haspopup="menu"
-                                  aria-expanded={isHovered}
-                                  title={lmName}
-                                  onClick={() => {
-                                    onSelectLmModel(lmName);
-                                    setShowModelEffortMenu(false);
-                                  }}
-                                  className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12.5px]"
+                              />
+                            );
+                          })}
+
+                          <div
+                            aria-hidden="true"
+                            style={{
+                              left: `calc(17px + (100% - 34px) * ${activeEffortRatio})`,
+                            }}
+                            className={`pointer-events-none absolute top-1/2 z-20 h-[28px] w-[28px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-sm ring-1 ring-black/10 ${
+                              isDraggingEffort ? '' : 'transition-[left] duration-150 ease-out'
+                            }`}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="composer-model-list-card"
+                        className="w-[min(276px,calc(100vw-3rem))] rounded-[16px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl"
+                      >
+                        <div className="flex items-center justify-between gap-2 px-1.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
+                          <button
+                            type="button"
+                            data-testid="model-list-back-button"
+                            onClick={() => setModelMenuView('slider')}
+                            className="inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11.5px] font-semibold text-[var(--lc-surf-ink2)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" />
+                            <span>{sortedLmModels.length > 0 ? `${activeProviderMeta.name} LLMs` : 'Select model'}</span>
+                          </button>
+                          {(() => {
+                            const visiblePinnedCount = sortedLmModels.filter((id) =>
+                              pinnedModelSet.has(id),
+                            ).length;
+                            if (modelSortOrder === 'default' && visiblePinnedCount === 0) {
+                              return null;
+                            }
+                            return (
+                              <span className="truncate pr-1 text-[10.5px] font-medium text-[var(--lc-surf-mute)]">
+                                {visiblePinnedCount > 0 ? `${visiblePinnedCount} pinned` : ''}
+                                {visiblePinnedCount > 0 && modelSortOrder !== 'default' ? ' · ' : ''}
+                                {modelSortOrder !== 'default' && activeSortMeta ? activeSortMeta.label : ''}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                        <div
+                          ref={modelListScrollRef}
+                          className="mt-0.5 max-h-64 space-y-0.5 overflow-y-auto"
+                        >
+                          {sortedLmModels.length > 0 ? (
+                            sortedLmModels.map((lmName) => {
+                              const isSelected =
+                                !isInProcessTestProfile(activeModel) &&
+                                effectiveLmModel === lmName;
+                              const isPinned = pinnedModelSet.has(lmName);
+                              const cleanLabel = resolveModelDisplayName(lmName, modelDisplayAliases);
+                              const sizeB = parseModelParameterCountBillions({ modelId: lmName });
+                              const lmOrigin = resolveModelOrigin(
+                                {
+                                  modelId: lmName,
+                                  backendType: activeModel?.backendType ?? 'lm_studio',
+                                },
+                                modelIconOverrides,
+                              );
+                              return (
+                                <div
+                                  key={lmName}
+                                  data-testid={`model-menu-row-${lmName}`}
+                                  className={`group flex items-center gap-1 rounded-[8px] pr-1.5 transition-colors ${
+                                    isSelected
+                                      ? 'bg-[var(--lc-surf-hover)] text-[var(--lc-surf-ink)]'
+                                      : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/75 hover:text-[var(--lc-surf-ink)]'
+                                  }`}
                                 >
-                                  <span className="flex min-w-0 flex-1 items-center gap-2">
-                                    <ModelOriginIcon origin={lmOrigin} size={14} />
-                                    <div className="min-w-0 flex-1">
-                                      <div className="flex items-center gap-1.5">
-                                        <span
-                                          className={`truncate ${
-                                            isSelected ? 'font-semibold text-[var(--lc-surf-ink)]' : 'font-medium'
-                                          }`}
-                                        >
-                                          {cleanLabel}
-                                        </span>
-                                        {isSelected ? (
-                                          <span className="shrink-0 text-[11px] font-normal text-[var(--lc-surf-mute)]">
-                                            {activeEffortLabel}
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    title={lmName}
+                                    onClick={() => {
+                                      onSelectLmModel(lmName);
+                                      setModelMenuView('slider');
+                                    }}
+                                    className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12.5px]"
+                                  >
+                                    <span className="flex min-w-0 flex-1 items-center gap-2">
+                                      <ModelOriginIcon origin={lmOrigin} size={14} />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5">
+                                          <span
+                                            className={`truncate ${
+                                              isSelected ? 'font-semibold text-[var(--lc-surf-ink)]' : 'font-medium'
+                                            }`}
+                                          >
+                                            {cleanLabel}
                                           </span>
-                                        ) : (
-                                          sizeB !== null && (
+                                          {sizeB !== null && (
                                             <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--lc-surf-mute)]">
                                               {sizeB}B
                                             </span>
-                                          )
+                                          )}
+                                        </div>
+                                        {cleanLabel !== lmName && (
+                                          <div className="truncate font-mono text-[10px] text-[var(--lc-surf-mute)]">
+                                            {lmName}
+                                          </div>
                                         )}
                                       </div>
-                                      {cleanLabel !== lmName && (
-                                        <div className="truncate font-mono text-[10px] text-[var(--lc-surf-mute)]">
-                                          {lmName}
-                                        </div>
-                                      )}
-                                    </div>
-                                  </span>
-                                </button>
-                                {renderModelPinButton(lmName, cleanLabel, isPinned)}
-                                <ChevronRight
-                                  aria-hidden="true"
-                                  data-testid={`model-effort-arrow-${lmName}`}
-                                  className={`h-3.5 w-3.5 shrink-0 transition-[opacity,transform] duration-150 ${
-                                    compressedChatBar || (isHovered && hoveredEffortSide === 'left')
-                                      ? isHovered
-                                        ? '-translate-x-0.5 rotate-180'
-                                        : 'rotate-180'
-                                      : isHovered
-                                        ? 'translate-x-0.5'
-                                        : ''
-                                  } ${
-                                    isHovered || isSelected
-                                      ? 'text-[var(--lc-surf-ink2)] opacity-90'
-                                      : 'text-[var(--lc-surf-mute)] opacity-55 group-hover:opacity-90'
-                                  }`}
-                                />
-                              </div>
-                            );
-                          })
-                        ) : (
-                          <div
-                            data-testid="no-llms-servers-note"
-                            className="px-2.5 py-2 text-[12px] leading-relaxed text-[var(--lc-surf-mute)]"
-                          >
-                            No LLMs connected or scanned.{' '}
-                            {onOpenModelsTab ? (
-                              <button
-                                type="button"
-                                data-testid="open-servers-tab-button"
-                                onClick={() => {
-                                  setShowModelEffortMenu(false);
-                                  onOpenModelsTab();
-                                }}
-                                className="font-semibold text-[var(--lc-accent)] underline underline-offset-2 hover:opacity-85"
-                              >
-                                Open Servers tab
-                              </button>
-                            ) : (
-                              <span>
-                                Open the <strong className="text-[var(--lc-surf-ink)]">Servers</strong> tab to connect or scan models.
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Hover-triggered Thinking Effort flyout submenu */}
-                      {hoveredModelForEffort && sortedLmModels.length > 0 && (
-                        <div
-                          role="menu"
-                          aria-label="Thinking effort"
-                          data-testid="composer-effort-flyout"
-                          onMouseEnter={cancelEffortHoverClose}
-                          onMouseLeave={scheduleEffortHoverClose}
-                          style={{ top: `${hoveredEffortTop}px` }}
-                          className={`absolute z-50 transition-[top] duration-150 ease-out ${
-                            hoveredEffortSide === 'left' ? 'right-full' : 'left-full'
-                          }`}
-                        >
-                          <div
-                            data-testid="composer-effort-flyout-panel"
-                            className={`${
-                              hoveredEffortSide === 'left'
-                                ? 'lowcon-flyout-left'
-                                : 'lowcon-flyout-right'
-                            } w-[160px] rounded-[12px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] p-1.5 text-[var(--lc-surf-ink)] shadow-xl`}
-                          >
-                            <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--lc-surf-mute)]">
-                              Thinking effort
-                            </div>
-                            <div className="space-y-0.5">
-                              {EFFORT_OPTIONS.map((opt) => {
-                                const isActiveHoveredModel =
-                                  !isInProcessTestProfile(activeModel) &&
-                                  effectiveLmModel === hoveredModelForEffort;
-                                const hoveredModelEffort = isActiveHoveredModel
-                                  ? effortLevel
-                                  : resolveModelEffortLevel(
-                                      hoveredModelForEffort,
-                                      modelEffortOverrides,
-                                    );
-                                const isSelected = hoveredModelEffort === opt.id;
-                                return (
-                                  <button
-                                    key={opt.id}
-                                    type="button"
-                                    role="menuitemradio"
-                                    aria-checked={isSelected}
-                                    data-testid={`effort-option-${opt.id}`}
-                                    onClick={() => {
-                                      if (isActiveHoveredModel) {
-                                        onChangeEffortLevel(opt.id);
-                                      } else {
-                                        onSelectLmModel(hoveredModelForEffort, opt.id);
-                                      }
-                                      setShowModelEffortMenu(false);
-                                    }}
-                                    className={`flex w-full items-center justify-between rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
-                                      isSelected
-                                        ? 'bg-[var(--lc-surf-hover)] font-semibold text-[var(--lc-surf-ink)]'
-                                        : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)]/75 hover:text-[var(--lc-surf-ink)]'
-                                    }`}
-                                  >
-                                    <span>{opt.label}</span>
-                                    {isSelected && (
-                                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />
-                                    )}
+                                    </span>
                                   </button>
-                                );
-                              })}
+                                  {renderModelPinButton(lmName, cleanLabel, isPinned)}
+                                  {isSelected && (
+                                    <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />
+                                  )}
+                                </div>
+                              );
+                            })
+                          ) : (
+                            <div
+                              data-testid="no-llms-servers-note"
+                              className="px-2.5 py-2 text-[12px] leading-relaxed text-[var(--lc-surf-mute)]"
+                            >
+                              No LLMs connected or scanned.{' '}
+                              {onOpenModelsTab ? (
+                                <button
+                                  type="button"
+                                  data-testid="open-servers-tab-button"
+                                  onClick={() => {
+                                    setShowModelEffortMenu(false);
+                                    onOpenModelsTab();
+                                  }}
+                                  className="font-semibold text-[var(--lc-accent)] underline underline-offset-2 hover:opacity-85"
+                                >
+                                  Open Servers tab
+                                </button>
+                              ) : (
+                                <span>
+                                  Open the <strong className="text-[var(--lc-surf-ink)]">Servers</strong> tab to connect or scan models.
+                                </span>
+                              )}
                             </div>
-                          </div>
+                          )}
                         </div>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
