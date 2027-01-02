@@ -131,7 +131,12 @@ test('buildLlamaServerEffortParams keeps short thinking on low and scales budget
   assert.ok((high.reasoningBudgetTokens ?? 0) < (xhigh.reasoningBudgetTokens ?? 0));
   assert.equal(xhigh.reasoningBudgetTokens, Math.floor(8192 * 0.85));
   assert.ok(low.reasoningBudgetMessage && low.reasoningBudgetMessage.length > 0);
+  assert.ok(
+    low.reasoningBudgetMessage.startsWith('\n\n'),
+    'budget wrap-up message must start with a blank line so it never glues mid-word',
+  );
   assert.ok(xhigh.reasoningBudgetMessage && xhigh.reasoningBudgetMessage.length > 0);
+  assert.ok(xhigh.reasoningBudgetMessage.startsWith('\n\n'));
   assert.equal(low.chatTemplateKwargs, undefined);
 });
 

@@ -25,25 +25,25 @@ const REASONING_BUDGET_DEFAULTS = Object.freeze({
     tokens: 512,
     maxFraction: 0.4,
     minCap: 64,
-    message: 'I have thought through this briefly. Let me give a clear, concise answer now.',
+    message: '\n\nI have thought through this briefly. Let me give a clear, concise answer now.',
   }),
   medium: Object.freeze({
     tokens: 2048,
     maxFraction: 0.55,
     minCap: 128,
-    message: 'I should wrap up my thinking now and provide a clear answer.',
+    message: '\n\nI should wrap up my thinking now and provide a clear answer.',
   }),
   high: Object.freeze({
     tokens: 6144,
     maxFraction: 0.65,
     minCap: 256,
-    message: 'I should finish my analysis now and present my answer.',
+    message: '\n\nI should finish my analysis now and present my answer.',
   }),
   xhigh: Object.freeze({
     tokens: -1,
     maxFraction: 0.85,
     minCap: 512,
-    message: 'I have analyzed this thoroughly. Let me conclude my thinking and write the final answer now.',
+    message: '\n\nI have analyzed this thoroughly. Let me conclude my thinking and write the final answer now.',
   }),
 });
 
