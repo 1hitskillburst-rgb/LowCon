@@ -386,6 +386,13 @@ export interface GgufEffortSupport {
   supportsMediumEffort: boolean;
 }
 
+export interface GgufMoeInfo {
+  isMoe: boolean;
+  expertCount?: number;
+  expertUsedCount?: number;
+  hasPleTable?: boolean;
+}
+
 export interface GgufKvGeometry {
   blockCount: number;
   headCountKv: number;
@@ -409,6 +416,7 @@ export interface ModelProfile {
   mmprojPath?: string;
   mmprojSizeBytes?: number;
   kvGeometry?: GgufKvGeometry;
+  moeInfo?: GgufMoeInfo;
   effortSupport?: GgufEffortSupport;
   backendType: BackendType;
   architecture: string;

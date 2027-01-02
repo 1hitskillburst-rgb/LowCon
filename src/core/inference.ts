@@ -51,6 +51,7 @@ import type {
   GgufKvCacheType,
   GgufEffortSupport,
   GgufKvGeometry,
+  GgufMoeInfo,
   GgufRuntimeFamily,
   GpuLayersSetting,
   ModelProfile,
@@ -75,6 +76,7 @@ export interface DiscoveredGgufModel {
   fileSizeBytes: number;
   tensorCount?: number;
   kvGeometry?: GgufKvGeometry;
+  moeInfo?: GgufMoeInfo;
   chatTemplate?: string;
   effortSupport?: GgufEffortSupport;
   inferredTemplateType: ChatTemplateType;

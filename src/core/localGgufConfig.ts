@@ -739,6 +739,7 @@ export function resolveAutoContextLimit(params: {
     | 'mmprojPath'
     | 'mmprojSizeBytes'
     | 'kvGeometry'
+    | 'moeInfo'
     | 'quantization'
     | 'architecture'
   >;
@@ -786,6 +787,26 @@ export function resolveAutoContextLimit(params: {
   if (model.backendType === 'lowcon_local' && model.fileSizeBytes > 0) {
     const hasGpuTotal = typeof vramTotalBytes === 'number' && Number.isFinite(vramTotalBytes) && vramTotalBytes > 0;
     if (hasGpuTotal) {
+      // Oversized MoE / PLE models keep cold experts & lookup tables off VRAM via LowCon's
+      // automatic MoE hybrid offload instead of collapsing context down to 4K.
+      if (
+        (model.moeInfo?.isMoe || model.moeInfo?.hasPleTable) &&
+        model.fileSizeBytes > vramTotalBytes * 0.85
+      ) {
+        const gb = (vramTotalBytes / 1024 ** 3).toFixed(1);
+        const preferred =
+          vramTotalBytes >= 10 * 1024 ** 3
+            ? 32768
+            : vramTotalBytes >= 6 * 1024 ** 3
+              ? 16384
+              : 8192;
+        const chosen = Math.min(preferred, nativeCap);
+        return {
+          contextLimit: chosen,
+          source: 'vram',
+          reason: `MoE hybrid offload for ${gb} GB VRAM (${model.name})`,
+        };
+      }
       const effectiveCfg = resolveEffectiveGgufLoadSettings(model, localGguf, nativeCap);
       const targetBudgetBytes = vramTotalBytes * 0.9;
       for (const tier of AUTO_CONTEXT_TIERS) {

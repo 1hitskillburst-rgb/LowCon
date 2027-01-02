@@ -628,6 +628,28 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
       : undefined;
 
   const archLower = architecture.toLowerCase();
+  const expertCount = Math.floor(getArchNum('expert_count'));
+  const expertUsedCount = Math.floor(getArchNum('expert_used_count'));
+  const splitCount = Number(kvMap.get('split.count') || 0);
+  let hasPleKey = archLower === 'qwen4' || /qwen[-_\s]*4/i.test(String(name || ''));
+  if (!hasPleKey) {
+    for (const k of kvMap.keys()) {
+      if (/per_layer_token_embd|\bengram\b|\bple\./i.test(k)) {
+        hasPleKey = true;
+        break;
+      }
+    }
+  }
+  const hasPleTable = hasPleKey && (splitCount >= 2 || archLower === 'qwen4' || kvMap.has('qwen4.per_layer_token_embd'));
+  const moeInfo =
+    expertCount > 1 || hasPleTable
+      ? {
+          isMoe: expertCount > 1,
+          ...(expertCount > 1 ? { expertCount } : {}),
+          ...(expertUsedCount > 0 ? { expertUsedCount } : {}),
+          ...(hasPleTable ? { hasPleTable: true } : {}),
+        }
+      : undefined;
   const generalType =
     typeof kvMap.get('general.type') === 'string' ? kvMap.get('general.type').toLowerCase() : '';
   const hasClipProjectorFlag =
@@ -661,6 +683,7 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
     isEmbedding,
     hasVisionKeys: hasClipOrVisionKeys,
     ...(kvGeometry ? { kvGeometry } : {}),
+    ...(moeInfo ? { moeInfo } : {}),
   };
 }
 
@@ -1146,6 +1169,7 @@ function scanGgufFolder(rootDir, options = {}) {
       fileSizeBytes: file.totalSizeBytes,
       tensorCount: parsed ? parsed.tensorCount : undefined,
       kvGeometry: parsed ? parsed.kvGeometry : undefined,
+      moeInfo: parsed ? parsed.moeInfo : undefined,
       chatTemplate: parsed ? parsed.chatTemplate : undefined,
       effortSupport: parsed ? parsed.effortSupport : undefined,
       inferredTemplateType: parsed

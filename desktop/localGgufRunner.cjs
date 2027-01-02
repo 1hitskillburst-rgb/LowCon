@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const ggufScanner = require('./ggufScanner.cjs');
 const lmStudioContext = require('./lmStudioContext.cjs');
 
 const LLAMA_EXE_NAME = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
@@ -1047,6 +1048,7 @@ async function spawnAndWaitReady({
   draftModelPath = '',
   extraArgs = '',
   extraArgsTokens = [],
+  autoExtraArgsTokens = [],
   startupTimeoutMs,
   signal,
 }) {
@@ -1066,9 +1068,15 @@ async function spawnAndWaitReady({
     draftModelPath,
     extraArgs,
   });
+  if (Array.isArray(autoExtraArgsTokens) && autoExtraArgsTokens.length > 0) {
+    args.push(...autoExtraArgsTokens);
+  }
   const childEnv = buildRunnerChildEnv(runtime.binaryPath, runtime.envPathDirs);
 
   runnerState.logs = [];
+  if (Array.isArray(autoExtraArgsTokens) && autoExtraArgsTokens.length > 0) {
+    appendRunnerLog(`[LowCon Auto-MoE] Applied: ${autoExtraArgsTokens.join(' ')}`);
+  }
   runnerState.lastError = '';
   runnerState.status = 'starting';
   runnerState.port = port;
@@ -1252,12 +1260,115 @@ function validateExtraShardPaths(extraArgsTokens) {
   return { ok: true };
 }
 
+const runtimeCapsCache = new Map();
+
+function probeRuntimeMoeCapabilities(binaryPath, envPathDirs) {
+  const key = normalizeBinaryPathKey(binaryPath);
+  if (!key) {
+    return { supportsMoeCache: false, supportsLazyMode: false, supportsPle: false };
+  }
+  if (runtimeCapsCache.has(key)) {
+    return runtimeCapsCache.get(key);
+  }
+  return new Promise((resolve) => {
+    const childEnv = buildRunnerChildEnv(binaryPath, envPathDirs);
+    execFile(
+      binaryPath,
+      ['--help'],
+      { cwd: path.dirname(binaryPath), env: childEnv, windowsHide: true, timeout: 4000, maxBuffer: 2 * 1024 * 1024 },
+      (_err, stdout, stderr) => {
+        const text = `${stdout || ''}\n${stderr || ''}`;
+        const caps = {
+          supportsMoeCache: /--moe-cache-mib\b/.test(text),
+          supportsLazyMode: /--lazy-mode\b/.test(text),
+          supportsPle: /--ple\b/.test(text),
+        };
+        runtimeCapsCache.set(key, caps);
+        resolve(caps);
+      },
+    );
+  });
+}
+
+function inspectModelMoeInfoSafe(modelPath) {
+  if (!modelPath) return null;
+  try {
+    const parsed = ggufScanner.parseGgufHeaderFromFile(modelPath);
+    return parsed && parsed.moeInfo ? parsed.moeInfo : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Computes optimal automatic MoE offload + GPU expert cache flags for oversized
+ * Mixture-of-Experts / Engram (PLE) models when the user hasn't provided manual overrides.
+ */
+function computeAutoMoePlan({
+  modelSizeBytes,
+  availableVramBytes,
+  mmprojSizeBytes = 0,
+  ctxSize = 16384,
+  moeInfo,
+  runtimeCaps,
+  userExtraArgsTokens = [],
+}) {
+  if (hasMoEOrOffloadExtraArgs(userExtraArgsTokens)) {
+    return { applied: false, autoExtraArgsTokens: [], gpuLayersOverride: undefined };
+  }
+  if (!moeInfo || (!moeInfo.isMoe && !moeInfo.hasPleTable)) {
+    return { applied: false, autoExtraArgsTokens: [], gpuLayersOverride: undefined };
+  }
+  if (!availableVramBytes || availableVramBytes <= 0 || !modelSizeBytes || modelSizeBytes <= 0) {
+    return { applied: false, autoExtraArgsTokens: [], gpuLayersOverride: undefined };
+  }
+  // If the entire model comfortably fits in VRAM, keep it fully on GPU for max speed.
+  if (modelSizeBytes <= availableVramBytes * 0.85) {
+    return { applied: false, autoExtraArgsTokens: [], gpuLayersOverride: undefined };
+  }
+
+  const availableMiB = Math.floor(availableVramBytes / (1024 * 1024));
+  const mmprojMiB = mmprojSizeBytes > 0 ? Math.ceil(mmprojSizeBytes / (1024 * 1024)) : 0;
+  // Reserve headroom for dense/attention/router weights, KV cache, compute buffers, and driver cushion.
+  const kvAndDenseOverheadMiB = Math.max(2048, Math.round((ctxSize / 32768) * 1024) + 1536);
+  const safetyCushionMiB = 600;
+  const rawCacheMiB = availableMiB - mmprojMiB - kvAndDenseOverheadMiB - safetyCushionMiB;
+  const maxCacheMiB = Math.floor(availableMiB * 0.72);
+  const cacheMiB = Math.max(0, Math.min(maxCacheMiB, Math.floor(rawCacheMiB / 512) * 512));
+
+  const autoTokens = [];
+  if (moeInfo.hasPleTable) {
+    autoTokens.push('-ot', 'per_layer_token_embd=CPU');
+    if (runtimeCaps && runtimeCaps.supportsLazyMode) {
+      autoTokens.push('--lazy-mode', 'on');
+    }
+  }
+  if (moeInfo.isMoe) {
+    autoTokens.push('-cmoe');
+    if (runtimeCaps && runtimeCaps.supportsMoeCache && cacheMiB >= 1024) {
+      autoTokens.push('--moe-cache-mib', String(cacheMiB));
+    }
+  }
+
+  if (autoTokens.length === 0) {
+    return { applied: false, autoExtraArgsTokens: [], gpuLayersOverride: undefined };
+  }
+  return {
+    applied: true,
+    autoExtraArgsTokens: autoTokens,
+    gpuLayersOverride: 999,
+    cacheMiB: runtimeCaps && runtimeCaps.supportsMoeCache && cacheMiB >= 1024 ? cacheMiB : 0,
+  };
+}
+
 async function computeSafeLaunchPlan({
   modelPath,
+  mmprojPath = '',
   targetContextLength,
   minRequiredContextLength,
   gpuLayers,
   extraArgsTokens = [],
+  runtime = null,
 }) {
   const desired =
     typeof targetContextLength === 'number' && Number.isFinite(targetContextLength) && targetContextLength >= 256
@@ -1267,25 +1378,59 @@ async function computeSafeLaunchPlan({
 
   if (typeof gpuLayers === 'number' && Number.isFinite(gpuLayers)) {
     const clampedNgl = Math.max(0, Math.min(999, Math.floor(gpuLayers)));
-    return { ctxSize: desired, gpuLayers: clampedNgl };
+    return { ctxSize: desired, gpuLayers: clampedNgl, autoExtraArgsTokens: [] };
   }
 
   // When MoE CPU offload, GPU expert caching, tensor overrides, or lazy PLE loading are set,
   // total file size on disk does not reflect VRAM usage — preserve the requested context length.
   if (hasMoEOrOffloadExtraArgs(extraArgsTokens)) {
-    return { ctxSize: desired, gpuLayers: 'auto' };
+    return { ctxSize: desired, gpuLayers: 'auto', autoExtraArgsTokens: [] };
   }
 
   const nvidiaVram = await lmStudioContext.queryNvidiaFreeVramBytes().catch(() => null);
   const modelSizeBytes = computeTotalModelSizeBytes(modelPath);
   if (!nvidiaVram || !nvidiaVram.totalBytes || modelSizeBytes <= 0) {
-    return { ctxSize: desired, gpuLayers: 'auto' };
+    return { ctxSize: desired, gpuLayers: 'auto', autoExtraArgsTokens: [] };
   }
 
   const availableVramBytes =
     runnerState.status === 'ready'
       ? Math.min(nvidiaVram.totalBytes * 0.94, nvidiaVram.freeBytes + computeTotalModelSizeBytes(runnerState.modelPath))
       : nvidiaVram.freeBytes;
+
+  // Auto-detect oversized MoE / PLE models (e.g. Qwen4-35B-A3B on 12GB VRAM) and apply
+  // hybrid CPU experts + VRAM hot-expert cache + lazy CPU PLE automatically.
+  const moeInfo = inspectModelMoeInfoSafe(modelPath);
+  if (moeInfo && (moeInfo.isMoe || moeInfo.hasPleTable) && modelSizeBytes > availableVramBytes * 0.85) {
+    const runtimeCaps = runtime
+      ? await probeRuntimeMoeCapabilities(runtime.binaryPath, runtime.envPathDirs)
+      : { supportsMoeCache: false, supportsLazyMode: false, supportsPle: false };
+    let mmprojSizeBytes = 0;
+    if (mmprojPath) {
+      try {
+        mmprojSizeBytes = fs.statSync(mmprojPath).size;
+      } catch {
+        mmprojSizeBytes = 900 * 1024 * 1024;
+      }
+    }
+    const autoMoe = computeAutoMoePlan({
+      modelSizeBytes,
+      availableVramBytes,
+      mmprojSizeBytes,
+      ctxSize: desired,
+      moeInfo,
+      runtimeCaps,
+      userExtraArgsTokens: extraArgsTokens,
+    });
+    if (autoMoe.applied) {
+      return {
+        ctxSize: desired,
+        gpuLayers: autoMoe.gpuLayersOverride ?? 999,
+        autoExtraArgsTokens: autoMoe.autoExtraArgsTokens,
+      };
+    }
+  }
+
   const safeBudget = availableVramBytes - 300 * 1024 * 1024;
 
   // If weights alone exceed safe VRAM budget, let llama.cpp auto-split / cap context safely
@@ -1293,6 +1438,7 @@ async function computeSafeLaunchPlan({
     return {
       ctxSize: Math.min(desired, Math.max(minFloor, 4096)),
       gpuLayers: 'auto',
+      autoExtraArgsTokens: [],
     };
   }
 
@@ -1306,6 +1452,7 @@ async function computeSafeLaunchPlan({
   return {
     ctxSize: plan.offloadKvGpu ? plan.contextLength : Math.min(desired, Math.max(minFloor, 8192)),
     gpuLayers: 'auto',
+    autoExtraArgsTokens: [],
   };
 }
 
@@ -1446,10 +1593,12 @@ async function ensureModelLoadedInternal({
 
   const launchPlan = await computeSafeLaunchPlan({
     modelPath: normModel,
+    mmprojPath: resolvedMmproj,
     targetContextLength: requestedCtx,
     minRequiredContextLength,
     gpuLayers: opts.requestedGpuLayers,
     extraArgsTokens: extraCheck.tokens,
+    runtime,
   });
 
   let attempt = await spawnAndWaitReady({
@@ -1468,6 +1617,7 @@ async function ensureModelLoadedInternal({
     draftModelPath: draftCheck.resolved,
     extraArgs: extraCheck.canonical,
     extraArgsTokens: extraCheck.tokens,
+    autoExtraArgsTokens: launchPlan.autoExtraArgsTokens || [],
     startupTimeoutMs,
     signal,
   });
@@ -1480,6 +1630,23 @@ async function ensureModelLoadedInternal({
     );
     const fallbackGpuLayers = launchPlan.ctxSize > 4096 ? launchPlan.gpuLayers : 0;
     const fallbackCtx = launchPlan.ctxSize > 4096 ? Math.min(4096, steppedCtx) : launchPlan.ctxSize;
+    let fallbackAutoTokens = [];
+    if (Array.isArray(launchPlan.autoExtraArgsTokens) && launchPlan.autoExtraArgsTokens.length > 0) {
+      // Preserve CPU/lazy MoE offload flags on OOM retry, halving (or dropping) --moe-cache-mib
+      const src = launchPlan.autoExtraArgsTokens;
+      for (let i = 0; i < src.length; i += 1) {
+        if (src[i] === '--moe-cache-mib') {
+          const prevMiB = Number(src[i + 1]) || 0;
+          const halved = Math.floor(prevMiB / 2 / 512) * 512;
+          if (halved >= 1024) {
+            fallbackAutoTokens.push('--moe-cache-mib', String(halved));
+          }
+          i += 1;
+        } else {
+          fallbackAutoTokens.push(src[i]);
+        }
+      }
+    }
     attempt = await spawnAndWaitReady({
       runtime,
       modelPath: normModel,
@@ -1496,6 +1663,7 @@ async function ensureModelLoadedInternal({
       draftModelPath: draftCheck.resolved,
       extraArgs: extraCheck.canonical,
       extraArgsTokens: extraCheck.tokens,
+      autoExtraArgsTokens: fallbackAutoTokens,
       startupTimeoutMs,
       signal,
     });
@@ -1564,6 +1732,7 @@ module.exports = {
   classifyBackendVariant,
   classifyRuntimeFamily,
   collectVendorDllDirs,
+  computeAutoMoePlan,
   detectLlamaServerRuntimes,
   ensureModelLoaded,
   findLlamaServerBinary,

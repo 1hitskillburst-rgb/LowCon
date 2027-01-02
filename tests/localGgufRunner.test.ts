@@ -1697,3 +1697,76 @@ test('localGgufRunner supports multi-runtime families (standard, prism, dory, lo
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('computeAutoMoePlan and resolveAutoContextLimit auto-tune oversized MoE and Qwen4 PLE models', async () => {
+  const { resolveAutoContextLimit } = await import('../src/core/localGgufConfig.ts');
+  const qwen4Moe = { isMoe: true, expertCount: 128, expertUsedCount: 8, hasPleTable: true };
+  const capsModern = { supportsMoeCache: true, supportsLazyMode: true, supportsPle: true };
+  const capsLegacy = { supportsMoeCache: false, supportsLazyMode: false, supportsPle: false };
+
+  // 12 GB RTX 5070 (~11.4 GiB free), 30 GiB Qwen4-35B-A3B + 858 MiB mmproj at 32K ctx
+  const plan = localGgufRunner.computeAutoMoePlan({
+    modelSizeBytes: 30 * 1024 ** 3,
+    availableVramBytes: 11.4 * 1024 ** 3,
+    mmprojSizeBytes: 858 * 1024 ** 2,
+    ctxSize: 32768,
+    moeInfo: qwen4Moe,
+    runtimeCaps: capsModern,
+    userExtraArgsTokens: [],
+  });
+  assert.equal(plan.applied, true);
+  assert.equal(plan.gpuLayersOverride, 999);
+  assert.ok(plan.autoExtraArgsTokens.includes('-ot'));
+  assert.ok(plan.autoExtraArgsTokens.includes('per_layer_token_embd=CPU'));
+  assert.ok(plan.autoExtraArgsTokens.includes('--lazy-mode'));
+  assert.ok(plan.autoExtraArgsTokens.includes('-cmoe'));
+  assert.ok(plan.autoExtraArgsTokens.includes('--moe-cache-mib'));
+  assert.ok(plan.cacheMiB >= 4096 && plan.cacheMiB <= 8192, `Expected sensible cacheMiB, got ${plan.cacheMiB}`);
+
+  // Older runtime without --moe-cache-mib / --lazy-mode falls back cleanly to -ot + -cmoe
+  const legacyPlan = localGgufRunner.computeAutoMoePlan({
+    modelSizeBytes: 30 * 1024 ** 3,
+    availableVramBytes: 11.4 * 1024 ** 3,
+    moeInfo: qwen4Moe,
+    runtimeCaps: capsLegacy,
+    userExtraArgsTokens: [],
+  });
+  assert.equal(legacyPlan.applied, true);
+  assert.deepEqual(legacyPlan.autoExtraArgsTokens, ['-ot', 'per_layer_token_embd=CPU', '-cmoe']);
+
+  // Small MoE that fits comfortably in VRAM stays fully on GPU
+  const smallPlan = localGgufRunner.computeAutoMoePlan({
+    modelSizeBytes: 4 * 1024 ** 3,
+    availableVramBytes: 11.4 * 1024 ** 3,
+    moeInfo: { isMoe: true, expertCount: 32 },
+    runtimeCaps: capsModern,
+    userExtraArgsTokens: [],
+  });
+  assert.equal(smallPlan.applied, false);
+
+  // Explicit user MoE flags are never overridden
+  const manualPlan = localGgufRunner.computeAutoMoePlan({
+    modelSizeBytes: 30 * 1024 ** 3,
+    availableVramBytes: 11.4 * 1024 ** 3,
+    moeInfo: qwen4Moe,
+    runtimeCaps: capsModern,
+    userExtraArgsTokens: ['-ncmoe', '20'],
+  });
+  assert.equal(manualPlan.applied, false);
+
+  // Auto Context picks 32K for oversized MoE on 12 GB VRAM instead of collapsing to 4K
+  const autoCtx = resolveAutoContextLimit({
+    model: {
+      id: 'lowcon_gguf_qwen4',
+      name: 'Qwen4 35B A3B',
+      backendType: 'lowcon_local',
+      contextLimit: 262144,
+      fileSizeBytes: 30 * 1024 ** 3,
+      moeInfo: qwen4Moe,
+    },
+    vramTotalBytes: 12 * 1024 ** 3,
+  });
+  assert.equal(autoCtx.contextLimit, 32768);
+  assert.match(autoCtx.reason, /MoE hybrid offload/);
+});
+
