@@ -475,7 +475,7 @@ function summarizeSingleToolMessage(msg: CompactableToolTurn, aggressive: boolea
           parsed.start_line !== undefined && parsed.end_line !== undefined
             ? `${parsed.start_line}-${parsed.end_line}/${parsed.total_lines ?? '?'}`
             : parsed.lines ?? undefined,
-        note: 'Older read compacted. See [Working State] or re-read lines if exact text is needed.',
+        note: 'Older read compacted to fit context budget. Use [Working State] above; only re-read a narrower range (20-40 lines) if exact text is still needed.',
       });
     }
 
@@ -733,10 +733,12 @@ export function compactOlderAgentToolTurns<T extends CompactableToolTurn>(
   }
   if (groupStarts.length <= keepRecentGroups) {
     if (!aggressive) return turns;
-    // Even if few groups exist, aggressively trim oversized tool payloads when requested
+    // Preserve recent reads reasonably intact even under pressure; only trim truly oversized payloads
+    const maxSingleLen = keepRecentGroups >= 1 ? 2400 : 900;
+    const trimTarget = keepRecentGroups >= 1 ? 2000 : 800;
     return turns.map((m) =>
-      m.role === 'tool' && typeof m.content === 'string' && m.content.length > 900
-        ? { ...m, content: compactToolResultForPrompt(m.name || 'tool', m.content, 800) }
+      m.role === 'tool' && typeof m.content === 'string' && m.content.length > maxSingleLen
+        ? { ...m, content: compactToolResultForPrompt(m.name || 'tool', m.content, trimTarget) }
         : m,
     );
   }
