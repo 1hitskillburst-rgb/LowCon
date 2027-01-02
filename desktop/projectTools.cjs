@@ -3672,7 +3672,105 @@ function appendWebAppLog(instance, rawText, prefix = '') {
   }
 }
 
-function normalizeWebAppEntryPath(rawPath) {
+const MAX_WEBAPP_CONSOLE_ENTRIES = 60;
+const WEBAPP_CONSOLE_HOOK_MARKER = '__lowconPreviewHooked';
+const WEBAPP_CONSOLE_HOOK_SCRIPT = `<script>(function(){if(window.${WEBAPP_CONSOLE_HOOK_MARKER})return;window.${WEBAPP_CONSOLE_HOOK_MARKER}=true;function fmt(a){try{if(a&&typeof a==='object'){if(a.message&&a.stack)return String(a.message);return JSON.stringify(a);}return String(a);}catch(_){return '[unserializable]';}}function send(lvl,msg,src,line){var m=String(msg||'').trim();if(!m)return;if(m.length>600)m=m.slice(0,600);var p={level:lvl,message:m,source:src?String(src).slice(0,240):'',line:line>0?line:undefined,timestamp:Date.now()};try{if(window.parent&&window.parent!==window){window.parent.postMessage({source:'lowcon-preview-console',level:p.level,message:p.message,sourceFile:p.source,line:p.line,timestamp:p.timestamp},'*');}}catch(_){}try{fetch('/__lowcon_preview_log',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p),keepalive:true}).catch(function(){});}catch(_){}}window.addEventListener('error',function(e){if(e&&e.target&&e.target!==window){var t=e.target;var u=t.src||t.href||'';if(u&&String(u).indexOf('/__lowcon_preview_log')===-1){send('error','Failed to load '+(t.tagName||'resource').toLowerCase()+': '+u,u,0);}return;}send('error',(e&&(e.message||(e.error&&e.error.message)))||'Uncaught script error',e&&e.filename,e&&e.lineno);},true);window.addEventListener('unhandledrejection',function(e){var r=e?e.reason:null;send('error','Unhandled promise rejection: '+fmt(r),'',0);});var oe=console.error;if(typeof oe==='function'){console.error=function(){try{var parts=[];for(var i=0;i<arguments.length;i++)parts.push(fmt(arguments[i]));send('error',parts.join(' '),'',0);}catch(_){}return oe.apply(console,arguments);};}var ow=console.warn;if(typeof ow==='function'){console.warn=function(){try{var parts=[];for(var i=0;i<arguments.length;i++)parts.push(fmt(arguments[i]));send('warning',parts.join(' '),'',0);}catch(_){}return ow.apply(console,arguments);};}})();</script>`;
+
+function injectPreviewConsoleHook(html) {
+  if (typeof html !== 'string' || html.includes(WEBAPP_CONSOLE_HOOK_MARKER)) {
+    return html;
+  }
+  const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
+  if (headMatch) {
+    const idx = headMatch.index + headMatch[0].length;
+    return `${html.slice(0, idx)}${WEBAPP_CONSOLE_HOOK_SCRIPT}${html.slice(idx)}`;
+  }
+  const doctypeMatch = /<!doctype[^>]*>/i.exec(html);
+  if (doctypeMatch) {
+    const idx = doctypeMatch.index + doctypeMatch[0].length;
+    return `${html.slice(0, idx)}${WEBAPP_CONSOLE_HOOK_SCRIPT}${html.slice(idx)}`;
+  }
+  return `${WEBAPP_CONSOLE_HOOK_SCRIPT}${html}`;
+}
+
+function appendWebAppConsoleEntry(instance, rawEntry) {
+  if (!instance || !rawEntry) return null;
+  const level = rawEntry.level === 'warning' ? 'warning' : 'error';
+  const message = String(rawEntry.message || '').trim().slice(0, 600);
+  if (!message) return null;
+  const source = typeof rawEntry.source === 'string' ? rawEntry.source.trim().slice(0, 240) : '';
+  const line =
+    typeof rawEntry.line === 'number' && Number.isFinite(rawEntry.line) && rawEntry.line > 0
+      ? Math.floor(rawEntry.line)
+      : undefined;
+  const timestamp =
+    typeof rawEntry.timestamp === 'number' && Number.isFinite(rawEntry.timestamp)
+      ? rawEntry.timestamp
+      : Date.now();
+  if (!Array.isArray(instance.consoleEntries)) {
+    instance.consoleEntries = [];
+  }
+  const recent = instance.consoleEntries.slice(-5);
+  const isDuplicate = recent.some(
+    (item) =>
+      item.level === level &&
+      item.message === message &&
+      Math.abs(timestamp - item.timestamp) < 1500,
+  );
+  if (isDuplicate) return null;
+  const entry = {
+    level,
+    message,
+    ...(source ? { source } : {}),
+    ...(line !== undefined ? { line } : {}),
+    timestamp,
+  };
+  instance.consoleEntries.push(entry);
+  while (instance.consoleEntries.length > MAX_WEBAPP_CONSOLE_ENTRIES) {
+    instance.consoleEntries.shift();
+  }
+  return entry;
+}
+
+function recordWebAppConsoleEntry({ id, origin, level, message, source, line, timestamp }) {
+  let instance = null;
+  if (typeof id === 'string' && id.trim()) {
+    instance = activeWebApps.get(id.trim()) || null;
+  }
+  if (!instance && typeof origin === 'string' && origin.trim()) {
+    const cleanOrigin = origin.trim().replace(/\/+$/, '');
+    for (const candidate of activeWebApps.values()) {
+      if (candidate.baseUrl === cleanOrigin) {
+        instance = candidate;
+        break;
+      }
+    }
+  }
+  if (!instance) {
+    return { ok: false, error: 'Web app preview session not found.' };
+  }
+  const entry = appendWebAppConsoleEntry(instance, { level, message, source, line, timestamp });
+  return {
+    ok: true,
+    id: instance.id,
+    recorded: Boolean(entry),
+    consoleEntries: instance.consoleEntries.slice(-MAX_WEBAPP_CONSOLE_ENTRIES),
+  };
+}
+
+function clearWebAppConsoleEntries({ id }) {
+  if (typeof id !== 'string' || !id.trim()) {
+    return { ok: false, error: 'Web app id is required.' };
+  }
+  const instance = activeWebApps.get(id.trim());
+  if (!instance) {
+    return { ok: false, error: 'Web app preview session not found.' };
+  }
+  instance.consoleEntries = [];
+  return { ok: true, id: instance.id, consoleEntries: [] };
+}
+
+function normalizeWebAppEntryPath(rawPath, rootDir = '') {
   if (typeof rawPath !== 'string' || !rawPath.trim()) return '/';
   let clean = rawPath.trim().replace(/\\/g, '/');
   if (/^https?:\/\//i.test(clean)) {
@@ -3683,10 +3781,32 @@ function normalizeWebAppEntryPath(rawPath) {
       clean = '/';
     }
   }
-  clean = clean.replace(/^\/+/, '/');
-  if (!clean.startsWith('/')) clean = `/${clean}`;
-  if (clean.startsWith('//')) clean = `/${clean.replace(/^\/+/, '')}`;
-  return clean || '/';
+  const match = clean.match(/^([^?#]*)(.*)$/);
+  let pathnamePart = match ? match[1] : clean;
+  const suffixPart = match ? match[2] : '';
+
+  if (rootDir) {
+    const winDriveCandidate = pathnamePart.replace(/^\/+(?=[a-zA-Z]:\/)/, '');
+    if (/^[a-zA-Z]:\//.test(winDriveCandidate)) {
+      const normRoot = path.resolve(rootDir);
+      const normTarget = path.resolve(winDriveCandidate);
+      if (isInsideRoot(normRoot, normTarget)) {
+        pathnamePart = normalizeSlashes(path.relative(normRoot, normTarget));
+      }
+    }
+  }
+
+  let normalizedPath = path.posix.normalize(`/${pathnamePart.replace(/^\/+/, '')}`);
+  if (!normalizedPath || normalizedPath === '/.' || normalizedPath === '.') {
+    normalizedPath = '/';
+  }
+  if (!normalizedPath.startsWith('/')) {
+    normalizedPath = `/${normalizedPath}`;
+  }
+  if (normalizedPath.startsWith('//')) {
+    normalizedPath = `/${normalizedPath.replace(/^\/+/, '')}`;
+  }
+  return `${normalizedPath}${suffixPart}` || '/';
 }
 
 function inferWebAppTitle({ title, entryPath, rootDir, command }) {
@@ -3973,6 +4093,9 @@ function serializeWebAppInstance(instance) {
     exitCode: instance.exitCode,
     error: instance.error,
     logs: instance.logs.slice(-80),
+    consoleEntries: Array.isArray(instance.consoleEntries)
+      ? instance.consoleEntries.slice(-MAX_WEBAPP_CONSOLE_ENTRIES)
+      : [],
   };
 }
 
@@ -4076,6 +4199,39 @@ function createStaticWebAppServer(realCwd, instance) {
   const server = http.createServer((req, res) => {
     try {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      if (req.method === 'POST' && reqUrl.pathname === '/__lowcon_preview_log') {
+        const chunks = [];
+        let total = 0;
+        let overflowed = false;
+        req.on('data', (chunk) => {
+          total += chunk.length;
+          if (total > 4096) {
+            overflowed = true;
+            return;
+          }
+          chunks.push(chunk);
+        });
+        req.on('end', () => {
+          if (!overflowed) {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              appendWebAppConsoleEntry(instance, body);
+            } catch {
+              // ignore malformed telemetry payload
+            }
+          }
+          res.statusCode = 204;
+          res.end();
+        });
+        req.on('error', () => {
+          if (!res.writableEnded) {
+            res.statusCode = 204;
+            res.end();
+          }
+        });
+        return;
+      }
+
       let relPath = decodeURIComponent(reqUrl.pathname || '/');
       if (relPath === '/' || !relPath) {
         relPath = '/index.html';
@@ -4108,7 +4264,13 @@ function createStaticWebAppServer(realCwd, instance) {
       res.statusCode = 200;
       res.setHeader('Content-Type', STATIC_MIME_TYPES[ext] || 'application/octet-stream');
       res.setHeader('Cache-Control', 'no-store');
-      fs.createReadStream(targetPath).pipe(res);
+      if (ext === '.html' || ext === '.htm') {
+        const rawHtml = fs.readFileSync(targetPath, 'utf8');
+        const injectedHtml = injectPreviewConsoleHook(rawHtml);
+        res.end(injectedHtml);
+      } else {
+        fs.createReadStream(targetPath).pipe(res);
+      }
       appendWebAppLog(instance, `${req.method || 'GET'} ${reqUrl.pathname} 200`);
     } catch (err) {
       res.statusCode = 500;
@@ -4192,7 +4354,7 @@ async function startWebAppPreview({
   };
 
   let effectiveCmd = trimmedCmd;
-  let normalizedEntryPath = normalizeWebAppEntryPath(entryPath);
+  let normalizedEntryPath = normalizeWebAppEntryPath(entryPath, cwd);
 
   if (effectiveCmd && /^(?:node|python|python3|py|tsx|bun|deno)$/i.test(effectiveCmd)) {
     const relScript = normalizedEntryPath.replace(/^\/+/, '').split(/[?#]/)[0];
@@ -4312,6 +4474,7 @@ async function startWebAppPreview({
       error: null,
       manualStop: false,
       logs: [`Serving static files from ${scopeLabel}`],
+      consoleEntries: [],
     };
 
     const staticServer = createStaticWebAppServer(cwd, instance);
@@ -4379,6 +4542,7 @@ async function startWebAppPreview({
     error: null,
     manualStop: false,
     logs: [`$ ${effectiveCmd}`],
+    consoleEntries: [],
   };
 
   const useDetachedGroup = process.platform !== 'win32';
@@ -4582,4 +4746,7 @@ module.exports = {
   stopAllWebAppPreviews,
   getWebAppPreviewStatus,
   listWebAppPreviews,
+  recordWebAppConsoleEntry,
+  clearWebAppConsoleEntries,
+  normalizeWebAppEntryPath,
 };

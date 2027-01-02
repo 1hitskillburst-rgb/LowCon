@@ -14,6 +14,7 @@ import { RightSidebarPanel } from '../src/components/chat/RightSidebarPanel.tsx'
 import { WebAppPreviewPanel, WebAppSidebarPanel } from '../src/components/chat/WebAppPreviewPanel.tsx';
 import { assembleContext, buildTurnContextBudget } from '../src/core/context.ts';
 import {
+  formatWebAppConsoleErrorsBlock,
   parsePreviewWebAppArgs,
   PREVIEW_WEBAPP_TOOL_NAME,
   selectOptInLocalAndMcpTools,
@@ -45,6 +46,20 @@ const projectTools = require('../desktop/projectTools.cjs') as {
   stopAllWebAppPreviews: () => Promise<{ ok: boolean; stoppedCount?: number }>;
   getWebAppPreviewStatus: (params: { id: string }) => { ok: boolean; app?: LiveWebAppSession; error?: string };
   listWebAppPreviews: () => { ok: boolean; apps?: LiveWebAppSession[] };
+  recordWebAppConsoleEntry: (params: {
+    id?: string;
+    origin?: string;
+    level?: string;
+    message: string;
+    source?: string;
+    line?: number;
+    timestamp?: number;
+  }) => { ok: boolean; recorded?: boolean; consoleEntries?: LiveWebAppSession['consoleEntries'] };
+  clearWebAppConsoleEntries: (params: { id: string }) => {
+    ok: boolean;
+    consoleEntries?: LiveWebAppSession['consoleEntries'];
+  };
+  normalizeWebAppEntryPath: (rawPath: string, rootDir?: string) => string;
 };
 
 test('parsePreviewWebAppArgs handles defaults, aliases, open=false, and invalid JSON', () => {
@@ -161,6 +176,38 @@ test('projectTools static and backend webapp preview servers start, serve HTTP, 
 
   const staticBody = await fetch(staticStart.app!.url).then((r) => r.text());
   assert.match(staticBody, /Static Game/);
+  assert.ok(staticBody.startsWith('<!doctype html>'));
+  assert.match(staticBody, /__lowconPreviewHooked/);
+
+  // Console telemetry POST endpoint records errors, deduplicates duplicates, and clears cleanly
+  const logRes = await fetch(`${staticStart.app!.baseUrl}/__lowcon_preview_log`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      level: 'error',
+      message: 'Shader compile error: invalid mat4 * vec3',
+      source: 'http://127.0.0.1/game.js',
+      line: 61,
+    }),
+  });
+  assert.equal(logRes.status, 204);
+  await fetch(`${staticStart.app!.baseUrl}/__lowcon_preview_log`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      level: 'error',
+      message: 'Shader compile error: invalid mat4 * vec3',
+      source: 'http://127.0.0.1/game.js',
+      line: 61,
+    }),
+  });
+  const afterLog = projectTools.getWebAppPreviewStatus({ id: staticStart.app!.id });
+  assert.equal(afterLog.app?.consoleEntries?.length, 1);
+  assert.match(afterLog.app?.consoleEntries?.[0]?.message || '', /Shader compile error/);
+  assert.equal(afterLog.app?.consoleEntries?.[0]?.line, 61);
+  const cleared = projectTools.clearWebAppConsoleEntries({ id: staticStart.app!.id });
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.consoleEntries?.length, 0);
 
   const stopStatic = await projectTools.stopWebAppPreview({ id: staticStart.app!.id });
   assert.equal(stopStatic.ok, true);
@@ -501,4 +548,68 @@ test('WebAppSidebarPanel renders Chrome-style tabs, close button, iframe, and Ri
     }),
   );
   assert.ok(filePreviewHtml.includes('data-testid="file-preview-open-localhost"'));
+});
+
+test('normalizeWebAppEntryPath collapses dot segments and strips rootDir prefix', () => {
+  assert.equal(projectTools.normalizeWebAppEntryPath(''), '/');
+  assert.equal(projectTools.normalizeWebAppEntryPath('.'), '/');
+  assert.equal(projectTools.normalizeWebAppEntryPath('/.'), '/');
+  assert.equal(projectTools.normalizeWebAppEntryPath('./index.html'), '/index.html');
+  assert.equal(projectTools.normalizeWebAppEntryPath('/./index.html'), '/index.html');
+  assert.equal(projectTools.normalizeWebAppEntryPath('/a/./b/../c.html?x=1#y'), '/a/c.html?x=1#y');
+  assert.equal(
+    projectTools.normalizeWebAppEntryPath('http://127.0.0.1:8080/./game.html?v=2'),
+    '/game.html?v=2',
+  );
+  const sampleRoot = path.join(os.tmpdir(), 'lowcon-norm-root');
+  const absInside = path.join(sampleRoot, 'index.html');
+  assert.equal(projectTools.normalizeWebAppEntryPath(absInside, sampleRoot), '/index.html');
+  assert.equal(
+    projectTools.normalizeWebAppEntryPath(`/${absInside.replace(/\\/g, '/')}`, sampleRoot),
+    '/index.html',
+  );
+});
+
+test('WebAppPreviewPanel surfaces runtime console errors badge, strip, and prompt block', () => {
+  const errApp: LiveWebAppSession = {
+    id: 'webapp_err',
+    title: '3D Game',
+    command: 'static-server',
+    rootDir: 'C:\\Projects\\game',
+    port: 41234,
+    host: '127.0.0.1',
+    entryPath: '/index.html',
+    baseUrl: 'http://127.0.0.1:41234',
+    url: 'http://127.0.0.1:41234/index.html',
+    status: 'running',
+    startedAt: Date.now(),
+    logs: ['Listening at http://127.0.0.1:41234/index.html'],
+    consoleEntries: [
+      {
+        level: 'error',
+        message: 'Shader compile error: mat4 * vec3',
+        source: 'http://127.0.0.1:41234/game.js',
+        line: 61,
+        timestamp: Date.now(),
+      },
+    ],
+    sessionId: 'sess_1',
+  };
+
+  const errHtml = renderToStaticMarkup(
+    React.createElement(WebAppPreviewPanel, {
+      app: errApp,
+      onClose: () => {},
+      onClearConsole: () => {},
+    }),
+  );
+  assert.ok(errHtml.includes('data-testid="webapp-preview-error-badge"'));
+  assert.ok(errHtml.includes('data-testid="webapp-preview-error-strip"'));
+  assert.ok(errHtml.includes('Shader compile error: mat4 * vec3'));
+
+  const block = formatWebAppConsoleErrorsBlock([errApp], 'sess_1');
+  assert.match(block, /\[Active Web Preview Console Errors\]/);
+  assert.match(block, /Shader compile error: mat4 \* vec3/);
+  assert.match(block, /game\.js:61/);
+  assert.equal(formatWebAppConsoleErrorsBlock([errApp], 'other_session', 'C:\\Other'), '');
 });

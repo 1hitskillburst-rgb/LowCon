@@ -746,7 +746,12 @@ test('desktop/main.cjs configures loopback-only media/audioCapture permission ha
   assert.match(mainSource, /setPermissionCheckHandler/);
   assert.match(mainSource, /setPermissionRequestHandler/);
   assert.match(mainSource, /audioCapture/);
+  assert.match(mainSource, /pointerLock/);
+  assert.match(mainSource, /fullscreen/);
+  assert.match(mainSource, /lowcon:webapp-console/);
   assert.match(mainSource, /isLoopbackPermissionOrigin/);
+  const preloadSource = fs.readFileSync(path.join(process.cwd(), 'desktop', 'preload.cjs'), 'utf8');
+  assert.match(preloadSource, /onWebAppConsole/);
 });
 
 test('desktop/workspaceSync.cjs refuses empty/starter overwrite of populated workspace and writes rolling backups', () => {

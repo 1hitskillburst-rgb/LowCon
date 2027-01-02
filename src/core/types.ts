@@ -231,6 +231,14 @@ export interface AgentActionEntry {
   status?: 'running' | 'ok' | 'failed' | 'denied';
 }
 
+export interface WebAppConsoleEntry {
+  level: 'error' | 'warning';
+  message: string;
+  source?: string;
+  line?: number;
+  timestamp: number;
+}
+
 export interface LiveWebAppSession {
   id: string;
   title: string;
@@ -246,6 +254,7 @@ export interface LiveWebAppSession {
   exitCode?: number | null;
   error?: string | null;
   logs: string[];
+  consoleEntries?: WebAppConsoleEntry[];
   sessionId?: string;
 }
 
@@ -724,6 +733,16 @@ declare global {
       pickDirectory?: (options?: { title?: string }) => Promise<string | null>;
       setTitleBarTheme?: (theme: { symbolColor: string; backgroundColor: string }) => Promise<void>;
       writeClipboard?: (text: string) => Promise<boolean>;
+      onWebAppConsole?: (
+        cb: (entry: {
+          origin: string;
+          level: 'error' | 'warning';
+          message: string;
+          source?: string;
+          line?: number;
+          timestamp: number;
+        }) => void,
+      ) => () => void;
     };
   }
 }

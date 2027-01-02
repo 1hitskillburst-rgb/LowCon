@@ -18,6 +18,7 @@ import type {
   McpToolDescriptor,
   ProjectToolsSettings,
   ToolDefinition,
+  WebAppConsoleEntry,
 } from './types';
 
 export const LIST_FILES_TOOL_NAME = 'list_files';
@@ -1046,9 +1047,10 @@ Root folder: ${projectTools.rootDir.trim()}
   if (hasPreviewWebApp) {
     sections.push(
       compact
-        ? `[WebApp] preview_webapp: launch/serve localhost app/game (external CDNs blocked; use vanilla JS/local files).`
+        ? `[WebApp] preview_webapp: launch/serve localhost app/game (external CDNs blocked; use vanilla JS/local files; fix any returned console_errors).`
         : `[Live Localhost Web App Preview]
 - \`preview_webapp\`: Launch a web app or game server (e.g. \`node server.js\`, \`python app.py\`, \`npm run dev\`) or omit \`command\` to serve static HTML/CSS/JS files directly (never run \`python3 -m http.server\` manually for static HTML). \`PORT\` is injected automatically—bind \`process.env.PORT\` or \`os.environ.get("PORT")\` on \`127.0.0.1\`. Use \`preview_webapp\` instead of \`run_check\` when launching interactive web apps or games so the server stays running until the user closes the tab.
+- Runtime verification: \`preview_webapp\` captures iframe runtime \`console_errors\` (JS exceptions, failed script loads, GLSL shader compile errors) shortly after opening—always inspect and fix any reported \`console_errors\` (\`node --check\` does NOT catch GLSL or runtime DOM/WebGL errors).
 - Offline privacy note: LowCon's desktop preview blocks all external CDN URLs (e.g. \`cdnjs.cloudflare.com\`, \`cdn.jsdelivr.net\`, \`unpkg.com\`). External \`<script>\` / \`<link>\` libraries will fail to load and cause a blank screen—use self-contained vanilla JS/Canvas/WebGL or local bundled files instead.`,
     );
   }
@@ -2905,6 +2907,57 @@ export async function listWebAppPreviewsApi() {
     apps?: LiveWebAppSession[];
     error?: string;
   }>('/api/project/webapp/list', {});
+}
+
+export async function getWebAppPreviewStatusApi(id: string) {
+  return postJsonApi<{
+    ok: boolean;
+    app?: LiveWebAppSession;
+    error?: string;
+  }>('/api/project/webapp/status', { id });
+}
+
+export async function clearWebAppConsoleApi(id: string) {
+  return postJsonApi<{
+    ok: boolean;
+    id?: string;
+    consoleEntries?: WebAppConsoleEntry[];
+    error?: string;
+  }>('/api/project/webapp/console-clear', { id });
+}
+
+export function formatWebAppConsoleErrorsBlock(
+  webApps: LiveWebAppSession[],
+  sessionId?: string,
+  projectRootDir?: string,
+): string {
+  if (!Array.isArray(webApps) || webApps.length === 0) return '';
+  const cleanRoot = (projectRootDir || '').trim().toLowerCase().replace(/[\\/]+$/, '');
+  const matches = webApps.filter((app) => {
+    if (sessionId && app.sessionId === sessionId) return true;
+    if (
+      cleanRoot &&
+      app.rootDir &&
+      app.rootDir.trim().toLowerCase().replace(/[\\/]+$/, '') === cleanRoot
+    ) {
+      return true;
+    }
+    return false;
+  });
+  const candidateApps = matches.length > 0 ? matches : [];
+  const lines: string[] = [];
+  for (const app of candidateApps) {
+    const errors = (app.consoleEntries ?? []).filter((e) => e.level === 'error');
+    if (errors.length === 0) continue;
+    for (const err of errors.slice(-8)) {
+      const loc = err.source
+        ? ` (${err.source.split(/[\\/]/).pop()}${err.line ? `:${err.line}` : ''})`
+        : '';
+      lines.push(`- [${app.title}] ${err.message.slice(0, 300)}${loc}`);
+    }
+  }
+  if (lines.length === 0) return '';
+  return `[Active Web Preview Console Errors]\nThe live preview iframe reported these browser runtime errors:\n${lines.slice(-8).join('\n')}`;
 }
 
 export async function discoverMcpToolsApi(endpoint: string): Promise<{

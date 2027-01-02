@@ -20,7 +20,9 @@ function isAllowedLoopbackMediaPermission(permission, details, originUrl) {
   if (
     permission === 'audioCapture' ||
     permission === 'clipboard-sanitized-write' ||
-    permission === 'clipboard-read'
+    permission === 'clipboard-read' ||
+    permission === 'pointerLock' ||
+    permission === 'fullscreen'
   ) {
     return true;
   }
@@ -307,6 +309,51 @@ async function createMainWindow() {
     } catch {
       event.preventDefault();
     }
+  });
+
+  // Forward console errors/warnings from loopback preview iframes back to the renderer UI
+  mainWindow.webContents.on('console-message', (detailsOrEvent, legacyLevel, legacyMessage, legacyLine, legacySourceId) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    let level = '';
+    let message = '';
+    let lineNumber = 0;
+    let sourceId = '';
+    let frameUrl = '';
+    if (detailsOrEvent && typeof detailsOrEvent.message === 'string') {
+      level = String(detailsOrEvent.level || '').toLowerCase();
+      message = detailsOrEvent.message;
+      lineNumber = Number(detailsOrEvent.lineNumber) || 0;
+      sourceId = typeof detailsOrEvent.sourceId === 'string' ? detailsOrEvent.sourceId : '';
+      frameUrl =
+        detailsOrEvent.frame && typeof detailsOrEvent.frame.url === 'string'
+          ? detailsOrEvent.frame.url
+          : '';
+    } else {
+      level = legacyLevel === 3 ? 'error' : legacyLevel === 2 ? 'warning' : 'info';
+      message = typeof legacyMessage === 'string' ? legacyMessage : String(legacyMessage || '');
+      lineNumber = Number(legacyLine) || 0;
+      sourceId = typeof legacySourceId === 'string' ? legacySourceId : '';
+    }
+    if (level !== 'error' && level !== 'warning') return;
+    const candidateHref = frameUrl || sourceId;
+    if (!candidateHref || !isLoopbackPermissionOrigin(candidateHref)) return;
+    let previewOrigin = '';
+    try {
+      previewOrigin = new URL(candidateHref).origin;
+    } catch {
+      return;
+    }
+    if (!previewOrigin || previewOrigin === allowedOrigin) return;
+    const trimmedMsg = message.trim();
+    if (!trimmedMsg) return;
+    mainWindow.webContents.send('lowcon:webapp-console', {
+      origin: previewOrigin,
+      level,
+      message: trimmedMsg.slice(0, 600),
+      source: sourceId.slice(0, 240),
+      line: lineNumber > 0 ? lineNumber : undefined,
+      timestamp: Date.now(),
+    });
   });
 
   mainWindow.on('closed', () => {

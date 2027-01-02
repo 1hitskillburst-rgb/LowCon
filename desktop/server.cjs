@@ -2491,6 +2491,22 @@ async function handleProjectToolsRoute(req, res, urlPath) {
       case '/api/project/webapp/list':
         result = projectTools.listWebAppPreviews();
         break;
+      case '/api/project/webapp/console':
+        result = projectTools.recordWebAppConsoleEntry({
+          id: typeof body.id === 'string' ? body.id : undefined,
+          origin: typeof body.origin === 'string' ? body.origin : undefined,
+          level: typeof body.level === 'string' ? body.level : 'error',
+          message: typeof body.message === 'string' ? body.message : '',
+          source: typeof body.source === 'string' ? body.source : undefined,
+          line: typeof body.line === 'number' ? body.line : undefined,
+          timestamp: typeof body.timestamp === 'number' ? body.timestamp : undefined,
+        });
+        break;
+      case '/api/project/webapp/console-clear':
+        result = projectTools.clearWebAppConsoleEntries({
+          id: typeof body.id === 'string' ? body.id : '',
+        });
+        break;
       default:
         sendJson(res, 404, { error: `API route not found: POST ${urlPath}` });
         return;

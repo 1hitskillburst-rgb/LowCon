@@ -14,7 +14,7 @@ import {
   FILE_PREVIEW_MAX_WIDTH,
   FILE_PREVIEW_MIN_WIDTH,
 } from '../../core/sidebarLayout';
-import type { LiveWebAppSession } from '../../core/types';
+import type { LiveWebAppSession, WebAppConsoleEntry } from '../../core/types';
 import { SidebarResizeHandle } from '../layout/SidebarToggleIcons';
 
 export const WEBAPP_PANEL_DEFAULT_WIDTH = FILE_PREVIEW_DEFAULT_WIDTH;
@@ -25,6 +25,8 @@ interface WebAppPreviewPanelProps {
   app: LiveWebAppSession;
   onRestart?: (app: LiveWebAppSession) => void;
   onClose?: (id: string) => void;
+  onConsoleEntry?: (id: string, entry: WebAppConsoleEntry) => void;
+  onClearConsole?: (id: string) => void;
 }
 
 function normalizePathInput(raw: string, baseUrl?: string): string {
@@ -55,6 +57,8 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
   app,
   onRestart,
   onClose,
+  onConsoleEntry,
+  onClearConsole,
 }) => {
   const initialPath = app.entryPath || '/';
   const [pathDraft, setPathDraft] = useState(initialPath);
@@ -63,7 +67,13 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [isFrameLoading, setIsFrameLoading] = useState(true);
   const [showLogs, setShowLogs] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const logsEndRef = useRef<HTMLDivElement | null>(null);
+  const consoleEntries = app.consoleEntries ?? [];
+  const errorEntries = consoleEntries.filter((e) => e.level === 'error');
+  const warningCount = consoleEntries.length - errorEntries.length;
+  const errorCount = errorEntries.length;
+  const latestError = errorEntries[errorEntries.length - 1];
 
   useEffect(() => {
     const nextEntry = app.entryPath || '/';
@@ -75,10 +85,41 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
   }, [app.id, app.entryPath, app.url]);
 
   useEffect(() => {
+    if (!onConsoleEntry) return;
+    const handleMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      if (event.origin !== app.baseUrl) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object' || data.source !== 'lowcon-preview-console') return;
+      const message = typeof data.message === 'string' ? data.message.trim() : '';
+      if (!message) return;
+      const level = data.level === 'warning' ? 'warning' : 'error';
+      const source = typeof data.sourceFile === 'string' ? data.sourceFile : undefined;
+      const line =
+        typeof data.line === 'number' && Number.isFinite(data.line) && data.line > 0
+          ? Math.floor(data.line)
+          : undefined;
+      const timestamp =
+        typeof data.timestamp === 'number' && Number.isFinite(data.timestamp)
+          ? data.timestamp
+          : Date.now();
+      onConsoleEntry(app.id, {
+        level,
+        message: message.slice(0, 600),
+        ...(source ? { source: source.slice(0, 240) } : {}),
+        ...(line !== undefined ? { line } : {}),
+        timestamp,
+      });
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [app.baseUrl, app.id, onConsoleEntry]);
+
+  useEffect(() => {
     if (showLogs) {
       logsEndRef.current?.scrollIntoView({ block: 'end' });
     }
-  }, [showLogs, app.logs.length]);
+  }, [showLogs, app.logs.length, consoleEntries.length]);
 
   const activePath = history[historyIndex] ?? initialPath;
   const displayOrigin = getDisplayOrigin(app);
@@ -87,6 +128,7 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
   const canGoForward = historyIndex < history.length - 1;
 
   const triggerReload = () => {
+    onClearConsole?.(app.id);
     setIsFrameLoading(true);
     setReloadNonce((n) => n + 1);
   };
@@ -94,8 +136,10 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
   const navigateTo = (nextPath: string) => {
     const normalized = normalizePathInput(nextPath, app.baseUrl);
     setPathDraft(normalized);
+    onClearConsole?.(app.id);
     if (normalized === activePath) {
-      triggerReload();
+      setIsFrameLoading(true);
+      setReloadNonce((n) => n + 1);
       return;
     }
     const nextHistory = history.slice(0, historyIndex + 1);
@@ -109,6 +153,7 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
   const handleBack = () => {
     if (!canGoBack) return;
     const nextIndex = historyIndex - 1;
+    onClearConsole?.(app.id);
     setHistoryIndex(nextIndex);
     setPathDraft(history[nextIndex] ?? '/');
     setIsFrameLoading(true);
@@ -118,6 +163,7 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
   const handleForward = () => {
     if (!canGoForward) return;
     const nextIndex = historyIndex + 1;
+    onClearConsole?.(app.id);
     setHistoryIndex(nextIndex);
     setPathDraft(history[nextIndex] ?? '/');
     setIsFrameLoading(true);
@@ -210,15 +256,37 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
             data-testid="webapp-preview-logs-toggle"
             aria-pressed={showLogs}
             onClick={() => setShowLogs((prev) => !prev)}
-            title={showLogs ? 'Hide server logs' : 'Show server logs'}
-            aria-label={showLogs ? 'Hide server logs' : 'Show server logs'}
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+            title={
+              errorCount > 0
+                ? `${showLogs ? 'Hide' : 'Show'} console & server logs (${errorCount} error${errorCount === 1 ? '' : 's'})`
+                : showLogs
+                  ? 'Hide console & server logs'
+                  : 'Show console & server logs'
+            }
+            aria-label={
+              errorCount > 0
+                ? `${showLogs ? 'Hide' : 'Show'} console & server logs (${errorCount} error${errorCount === 1 ? '' : 's'})`
+                : showLogs
+                  ? 'Hide console & server logs'
+                  : 'Show console & server logs'
+            }
+            className={`relative inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
               showLogs
                 ? 'bg-[var(--lc-accent)]/15 text-[var(--lc-accent)]'
-                : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]'
+                : errorCount > 0
+                  ? 'text-[var(--lc-danger)] hover:bg-[var(--lc-danger)]/10'
+                  : 'text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]'
             }`}
           >
             <Terminal className="h-[14px] w-[14px]" strokeWidth={1.9} />
+            {errorCount > 0 && (
+              <span
+                data-testid="webapp-preview-error-badge"
+                className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-[var(--lc-danger)] px-1 text-[9px] font-bold leading-none tabular-nums text-white"
+              >
+                {errorCount > 9 ? '9+' : errorCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -279,6 +347,7 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
         )}
 
         <iframe
+          ref={iframeRef}
           key={`${app.id}-${reloadNonce}`}
           data-testid={`webapp-preview-iframe-${app.id}`}
           title={app.title}
@@ -290,22 +359,103 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
         />
       </div>
 
-      {/* Collapsible Server Output Drawer */}
+      {/* Slim Runtime Error Strip when Console Drawer is collapsed */}
+      {errorCount > 0 && !showLogs && latestError && (
+        <button
+          type="button"
+          data-testid="webapp-preview-error-strip"
+          onClick={() => setShowLogs(true)}
+          className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--lc-danger)]/30 bg-[var(--lc-danger)]/10 px-3 py-1.5 text-left text-[11.5px] text-[var(--lc-danger)] transition-colors hover:bg-[var(--lc-danger)]/15"
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="shrink-0 font-semibold">
+              {errorCount} console error{errorCount === 1 ? '' : 's'}:
+            </span>
+            <span className="truncate font-mono text-[11px] opacity-90">
+              {latestError.message}
+            </span>
+          </span>
+          <span className="shrink-0 text-[11px] font-semibold underline underline-offset-2">
+            Show
+          </span>
+        </button>
+      )}
+
+      {/* Collapsible Console & Server Output Drawer */}
       {showLogs && (
         <div
           data-testid="webapp-preview-logs"
-          className="max-h-40 shrink-0 overflow-y-auto border-t border-[var(--lc-panel-line)] bg-[var(--lc-code-bg)] px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--lc-code-text)]"
+          className="flex max-h-48 shrink-0 flex-col border-t border-[var(--lc-panel-line)] bg-[var(--lc-code-bg)] text-[var(--lc-code-text)]"
         >
-          {app.logs.length === 0 ? (
-            <div className="text-[var(--lc-code-mute)]">(no server output yet)</div>
-          ) : (
-            app.logs.map((line, idx) => (
-              <div key={idx} className="break-words whitespace-pre-wrap">
-                {line}
-              </div>
-            ))
-          )}
-          <div ref={logsEndRef} />
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--lc-panel-line)]/60 px-3 py-1 text-[10.5px] text-[var(--lc-code-mute)]">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold uppercase tracking-wide">Console &amp; Server</span>
+              {errorCount > 0 && (
+                <span className="font-semibold text-[var(--lc-danger)]">
+                  {errorCount} error{errorCount === 1 ? '' : 's'}
+                </span>
+              )}
+              {warningCount > 0 && (
+                <span className="font-medium text-[var(--lc-warn)]">
+                  {warningCount} warning{warningCount === 1 ? '' : 's'}
+                </span>
+              )}
+            </div>
+            {consoleEntries.length > 0 && onClearConsole && (
+              <button
+                type="button"
+                data-testid="webapp-preview-console-clear"
+                onClick={() => onClearConsole(app.id)}
+                className="rounded-[4px] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-code-mute)] transition-colors hover:bg-[var(--lc-hover)]/20 hover:text-[var(--lc-code-text)]"
+              >
+                Clear console
+              </button>
+            )}
+          </div>
+          <div className="overflow-y-auto px-3 py-2 font-mono text-[11px] leading-relaxed">
+            {consoleEntries.map((entry, idx) => {
+              const sourceName = entry.source
+                ? entry.source.split(/[\\/]/).pop()
+                : '';
+              const locLabel = sourceName
+                ? `${sourceName}${entry.line ? `:${entry.line}` : ''}`
+                : '';
+              return (
+                <div
+                  key={`c-${idx}`}
+                  className={`mb-1 flex items-start gap-1.5 break-words whitespace-pre-wrap ${
+                    entry.level === 'error'
+                      ? 'text-[var(--lc-danger)]'
+                      : 'text-[var(--lc-warn)]'
+                  }`}
+                >
+                  <span className="shrink-0 font-semibold uppercase">
+                    [{entry.level === 'error' ? 'err' : 'warn'}]
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    {entry.message}
+                    {locLabel && (
+                      <span className="ml-1.5 text-[var(--lc-code-mute)]">({locLabel})</span>
+                    )}
+                  </span>
+                </div>
+              );
+            })}
+            {consoleEntries.length > 0 && app.logs.length > 0 && (
+              <div className="my-1.5 border-t border-[var(--lc-panel-line)]/50" />
+            )}
+            {app.logs.length === 0 && consoleEntries.length === 0 ? (
+              <div className="text-[var(--lc-code-mute)]">(no console or server output yet)</div>
+            ) : (
+              app.logs.map((line, idx) => (
+                <div key={`s-${idx}`} className="break-words whitespace-pre-wrap">
+                  {line}
+                </div>
+              ))
+            )}
+            <div ref={logsEndRef} />
+          </div>
         </div>
       )}
     </div>
@@ -318,6 +468,8 @@ interface WebAppSidebarPanelProps {
   onSelectWebApp: (id: string) => void;
   onCloseWebApp: (id: string) => void;
   onRestartWebApp?: (app: LiveWebAppSession) => void;
+  onConsoleEntry?: (id: string, entry: WebAppConsoleEntry) => void;
+  onClearConsole?: (id: string) => void;
   width?: number;
   onResizeWidth?: (width: number) => void;
   fullWidth?: boolean;
@@ -330,6 +482,8 @@ export const WebAppSidebarPanel: React.FC<WebAppSidebarPanelProps> = ({
   onSelectWebApp,
   onCloseWebApp,
   onRestartWebApp,
+  onConsoleEntry,
+  onClearConsole,
   width = WEBAPP_PANEL_DEFAULT_WIDTH,
   onResizeWidth,
   fullWidth = false,
@@ -476,6 +630,8 @@ export const WebAppSidebarPanel: React.FC<WebAppSidebarPanelProps> = ({
                 app={app}
                 onRestart={onRestartWebApp}
                 onClose={onCloseWebApp}
+                onConsoleEntry={onConsoleEntry}
+                onClearConsole={onClearConsole}
               />
             </div>
           );

@@ -150,6 +150,16 @@ const projectTools = require('../desktop/projectTools.cjs') as {
   stopAllWebAppPreviews: () => Promise<Record<string, unknown>>;
   getWebAppPreviewStatus: (params: { id: string }) => Record<string, unknown>;
   listWebAppPreviews: () => Record<string, unknown>;
+  recordWebAppConsoleEntry: (params: {
+    id?: string;
+    origin?: string;
+    level?: string;
+    message: string;
+    source?: string;
+    line?: number;
+    timestamp?: number;
+  }) => Record<string, unknown>;
+  clearWebAppConsoleEntries: (params: { id: string }) => Record<string, unknown>;
 };
 
 function requireSameOriginJson(req: Request, res: Response): boolean {
@@ -772,6 +782,34 @@ export function createProjectToolsRouter(): Router {
 
   router.post('/webapp/list', (_req: Request, res: Response) => {
     res.status(200).json(projectTools.listWebAppPreviews());
+  });
+
+  router.post('/webapp/console', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.message !== 'string') {
+      res.status(400).json({ ok: false, error: 'message string is required.' });
+      return;
+    }
+    const result = projectTools.recordWebAppConsoleEntry({
+      id: typeof body.id === 'string' ? body.id : undefined,
+      origin: typeof body.origin === 'string' ? body.origin : undefined,
+      level: typeof body.level === 'string' ? body.level : 'error',
+      message: body.message,
+      source: typeof body.source === 'string' ? body.source : undefined,
+      line: typeof body.line === 'number' ? body.line : undefined,
+      timestamp: typeof body.timestamp === 'number' ? body.timestamp : undefined,
+    });
+    res.status(result.ok ? 200 : 404).json(result);
+  });
+
+  router.post('/webapp/console-clear', (req: Request, res: Response) => {
+    const body = getBodyObject(req.body);
+    if (!body || typeof body.id !== 'string') {
+      res.status(400).json({ ok: false, error: 'id string is required.' });
+      return;
+    }
+    const result = projectTools.clearWebAppConsoleEntries({ id: body.id });
+    res.status(result.ok ? 200 : 404).json(result);
   });
 
   return router;

@@ -256,6 +256,7 @@ import {
   buildLocalToolsPolicySection,
   buildMcpToolRegistry,
   callMcpToolApi,
+  clearWebAppConsoleApi,
   COPY_PROJECT_FILE_TOOL_NAME,
   buildIncompletePlanNudge,
   copyProjectFileApi,
@@ -272,7 +273,9 @@ import {
   finalizeCompletedPlanSteps,
   FIND_FILES_TOOL_NAME,
   findProjectFilesApi,
+  formatWebAppConsoleErrorsBlock,
   getIncompletePlanSteps,
+  getWebAppPreviewStatusApi,
   GIT_DIFF_TOOL_NAME,
   GIT_LOG_TOOL_NAME,
   GIT_STATUS_TOOL_NAME,
@@ -401,6 +404,7 @@ import {
   type SwarmRunSubtaskRecord,
   type ToolCallRecord,
   type ToolDefinition,
+  type WebAppConsoleEntry,
   type WorkerStatus,
   type WorkspaceFile,
 } from './core/types';
@@ -410,6 +414,36 @@ const MAX_TOOL_ROUNDS = 8;
 const CORE_SYSTEM_INSTRUCTION =
   'You are LowCon, a private, deterministic assistant running on this device. Respect all pinned project rules, cite local memory when relevant, and keep responses accurate and concise.';
 
+function mergeWebAppConsoleEntries(
+  existing: WebAppConsoleEntry[] | undefined,
+  incoming: WebAppConsoleEntry[],
+): WebAppConsoleEntry[] {
+  const merged: WebAppConsoleEntry[] = Array.isArray(existing) ? [...existing] : [];
+  for (const raw of incoming) {
+    if (!raw || !raw.message) continue;
+    const level: 'error' | 'warning' = raw.level === 'warning' ? 'warning' : 'error';
+    const message = raw.message.trim().slice(0, 600);
+    if (!message) continue;
+    const timestamp = Number.isFinite(raw.timestamp) ? raw.timestamp : Date.now();
+    const recent = merged.slice(-5);
+    const isDup = recent.some(
+      (item) =>
+        item.level === level &&
+        item.message === message &&
+        Math.abs(timestamp - item.timestamp) < 1500,
+    );
+    if (isDup) continue;
+    merged.push({
+      level,
+      message,
+      ...(raw.source ? { source: raw.source.slice(0, 240) } : {}),
+      ...(raw.line && raw.line > 0 ? { line: Math.floor(raw.line) } : {}),
+      timestamp,
+    });
+  }
+  return merged.slice(-60);
+}
+
 export function buildEffectiveCoreInstruction(
   settings: AppSettings,
   activeTools: ToolDefinition[],
@@ -417,6 +451,7 @@ export function buildEffectiveCoreInstruction(
   sessionKind: SessionKind = 'chat',
   agentProfile?: AgentExecutionProfile,
   extraPromptToolsBlock?: string,
+  extraRuntimeNotes?: string,
 ): string {
   const activeToolNames = new Set(activeTools.map((t) => t.function.name));
   const hasScopedFolder = Boolean(settings.projectTools?.rootDir?.trim());
@@ -463,6 +498,9 @@ export function buildEffectiveCoreInstruction(
   if (localPolicy) parts.push(localPolicy);
   if (extraPromptToolsBlock) {
     parts.push(extraPromptToolsBlock);
+  }
+  if (extraRuntimeNotes) {
+    parts.push(extraRuntimeNotes);
   }
   const filesCatalog =
     sessionKind === 'agent' && hasScopedFolder
@@ -1341,6 +1379,47 @@ export const App: React.FC = () => {
     [openWebAppInSidebar, previewFile],
   );
 
+  const handleWebAppConsoleEntry = useCallback((id: string, entry: WebAppConsoleEntry) => {
+    const updateList = (prev: LiveWebAppSession[]) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              consoleEntries: mergeWebAppConsoleEntries(item.consoleEntries, [entry]),
+            }
+          : item,
+      );
+    liveWebAppsRef.current = updateList(liveWebAppsRef.current);
+    setLiveWebApps(updateList);
+  }, []);
+
+  const handleClearWebAppConsole = useCallback((id: string) => {
+    const clearList = (prev: LiveWebAppSession[]) =>
+      prev.map((item) => (item.id === id ? { ...item, consoleEntries: [] } : item));
+    liveWebAppsRef.current = clearList(liveWebAppsRef.current);
+    setLiveWebApps(clearList);
+    void clearWebAppConsoleApi(id).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const subscribe = window.lowconDesktop?.onWebAppConsole;
+    if (typeof subscribe !== 'function') return;
+    return subscribe((payload) => {
+      if (!payload || typeof payload.origin !== 'string' || typeof payload.message !== 'string') {
+        return;
+      }
+      const match = liveWebAppsRef.current.find((app) => app.baseUrl === payload.origin);
+      if (!match) return;
+      handleWebAppConsoleEntry(match.id, {
+        level: payload.level === 'warning' ? 'warning' : 'error',
+        message: payload.message,
+        source: payload.source,
+        line: payload.line,
+        timestamp: payload.timestamp,
+      });
+    });
+  }, [handleWebAppConsoleEntry]);
+
   const hasRunningWebApp = liveWebApps.some(
     (app) => app.status === 'running' || app.status === 'starting',
   );
@@ -1361,12 +1440,17 @@ export const App: React.FC = () => {
                 ? { ...item, status: 'stopped' }
                 : item;
             }
+            const nextConsole =
+              Array.isArray(live.consoleEntries) && live.consoleEntries.length > 0
+                ? mergeWebAppConsoleEntries(item.consoleEntries, live.consoleEntries)
+                : item.consoleEntries;
             return {
               ...item,
               status: live.status,
               exitCode: live.exitCode,
               error: live.error,
               logs: live.logs,
+              consoleEntries: nextConsole,
             };
           }),
         );
@@ -3183,12 +3267,19 @@ function isStaleAutoGeneratedGgufName(
       let activePlanSteps: AgentPlanStep[] = initialTaskPlan ? [...initialTaskPlan] : [];
       const workingState = createEmptyWorkingState();
 
+      const turnWebAppNotes = formatWebAppConsoleErrorsBlock(
+        liveWebAppsRef.current,
+        targetSessionId,
+        currentWs.settings.projectTools?.rootDir,
+      );
       const turnCoreInstruction = buildEffectiveCoreInstruction(
         currentWs.settings,
         selectedTools,
         turnWorkspaceFiles,
         sessionKind,
         sessionKind === 'agent' ? agentProfile : undefined,
+        undefined,
+        turnWebAppNotes || undefined,
       );
       const turnBudgetPartition = calculateBudgetPartition(
         effectiveLimit,
@@ -4302,6 +4393,7 @@ function isStaleAutoGeneratedGgufName(
             sessionKind,
             sessionKind === 'agent' ? agentProfile : undefined,
             promptToolsBlock,
+            turnWebAppNotes || undefined,
           );
           delete baseAssemblyCandidates.tools;
           const fallbackAssembly = assembleWithCompaction(inTurnToolTurns);
@@ -6166,6 +6258,7 @@ function isStaleAutoGeneratedGgufName(
                   usePromptToolFallback
                     ? buildPromptBasedToolsInstruction(selectedTools, agentProfile.useCompactToolSchemas)
                     : undefined,
+                  turnWebAppNotes || undefined,
                 );
                 pushActionEntry({
                   id: `act_${tc.id}`,
@@ -6354,6 +6447,7 @@ function isStaleAutoGeneratedGgufName(
                 usePromptToolFallback
                   ? buildPromptBasedToolsInstruction(selectedTools, agentProfile.useCompactToolSchemas)
                   : undefined,
+                turnWebAppNotes || undefined,
               );
             }
 
@@ -7347,6 +7441,7 @@ function isStaleAutoGeneratedGgufName(
               usePromptToolFallback
                 ? buildPromptBasedToolsInstruction(selectedTools, agentProfile.useCompactToolSchemas)
                 : undefined,
+              turnWebAppNotes || undefined,
             );
             pushActionEntry({
               id: `act_${tc.id}`,
@@ -10287,6 +10382,47 @@ function isStaleAutoGeneratedGgufName(
                     sessionId: targetSessionId,
                   };
                   openWebAppInSidebarRef.current(launchedApp, parsedPreview.open);
+                  let runtimeEntries: WebAppConsoleEntry[] = launchedApp.consoleEntries ?? [];
+                  if (parsedPreview.open) {
+                    // Brief pause after mounting iframe so startup JS/WebGL errors can report back
+                    await new Promise<void>((resolve) => {
+                      const timer = setTimeout(resolve, 900);
+                      const onAbort = () => {
+                        clearTimeout(timer);
+                        resolve();
+                      };
+                      if (checkAbortController.signal.aborted) {
+                        clearTimeout(timer);
+                        resolve();
+                        return;
+                      }
+                      checkAbortController.signal.addEventListener('abort', onAbort, { once: true });
+                    });
+                    if (!checkAbortController.signal.aborted) {
+                      const statusRes = await getWebAppPreviewStatusApi(launchedApp.id).catch(
+                        () => null,
+                      );
+                      const fromServer = statusRes?.ok ? statusRes.app?.consoleEntries ?? [] : [];
+                      const fromLive =
+                        liveWebAppsRef.current.find((w) => w.id === launchedApp.id)
+                          ?.consoleEntries ?? [];
+                      runtimeEntries = mergeWebAppConsoleEntries(
+                        mergeWebAppConsoleEntries(runtimeEntries, fromServer),
+                        fromLive,
+                      );
+                    }
+                  }
+                  const runtimeErrorMsgs = runtimeEntries
+                    .filter((e) => e.level === 'error')
+                    .map((e) => {
+                      const loc = e.source
+                        ? ` (${e.source.split(/[\\/]/).pop()}${e.line ? `:${e.line}` : ''})`
+                        : '';
+                      return `${e.message}${loc}`;
+                    });
+                  const runtimeWarningMsgs = runtimeEntries
+                    .filter((e) => e.level === 'warning')
+                    .map((e) => e.message);
                   toolJson = JSON.stringify({
                     status: 'running',
                     id: launchedApp.id,
@@ -10294,17 +10430,27 @@ function isStaleAutoGeneratedGgufName(
                     url: launchedApp.url,
                     port: launchedApp.port,
                     opened_in_sidebar: parsedPreview.open,
-                    note: 'Localhost server is running in the right sidebar mini-tab until the user clicks X on the tab.',
+                    ...(runtimeErrorMsgs.length > 0 ? { console_errors: runtimeErrorMsgs } : {}),
+                    ...(runtimeWarningMsgs.length > 0
+                      ? { console_warnings: runtimeWarningMsgs }
+                      : {}),
+                    note:
+                      runtimeErrorMsgs.length > 0
+                        ? `Runtime console errors detected on page load (${runtimeErrorMsgs.length})! Fix these errors (node --check does not catch GLSL shader or DOM/WebGL runtime errors) and call preview_webapp again.`
+                        : 'Localhost server is running in the right sidebar mini-tab until the user clicks X on the tab.',
                   });
                   pushActionEntry({
                     id: `act_${tc.id}`,
                     kind: 'webapp',
-                    verb: 'Launched',
-                    label: `${launchedApp.title} (:${launchedApp.port})`,
+                    verb: runtimeErrorMsgs.length > 0 ? 'Launched with errors' : 'Launched',
+                    label:
+                      runtimeErrorMsgs.length > 0
+                        ? `${launchedApp.title} (:${launchedApp.port} · ${runtimeErrorMsgs.length} error${runtimeErrorMsgs.length === 1 ? '' : 's'})`
+                        : `${launchedApp.title} (:${launchedApp.port})`,
                     command: launchedApp.command,
                     webappId: launchedApp.id,
                     webappUrl: launchedApp.url,
-                    status: 'ok',
+                    status: runtimeErrorMsgs.length > 0 ? 'failed' : 'ok',
                   });
                   toolActivityLabels.push(
                     `Live preview: ${launchedApp.title} (${launchedApp.url})`,
@@ -12650,6 +12796,8 @@ function isStaleAutoGeneratedGgufName(
                       }}
                       onCloseWebApp={handleCloseWebApp}
                       onRestartWebApp={(app) => void handleRestartWebApp(app)}
+                      onConsoleEntry={handleWebAppConsoleEntry}
+                      onClearConsole={handleClearWebAppConsole}
                       width={isCompactViewport ? undefined : effectiveDesktopWebAppWidth}
                       onResizeWidth={isCompactViewport ? undefined : handleResizeWebAppPanel}
                       fullWidth={isCompactViewport}
