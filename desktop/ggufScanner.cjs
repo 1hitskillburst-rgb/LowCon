@@ -471,10 +471,19 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
   const rawFileType = kvMap.get('general.file_type');
   let quantization =
     typeof rawFileType === 'number' ? fileTypeToQuantization(rawFileType) : 'Unknown';
+  const filenameQuant = detectQuantizationFromFilename(defaultName);
   if (quantization === 'Unknown') {
-    quantization = detectQuantizationFromFilename(defaultName) || 'Unknown';
+    quantization = filenameQuant || 'Unknown';
   } else if (quantization === 'TQ1_0' && /ptq1[_-]?0/i.test(defaultName)) {
     quantization = 'PTQ1_0';
+  } else if (
+    (quantization === 'BF16' || quantization === 'F16') &&
+    filenameQuant &&
+    filenameQuant !== 'BF16' &&
+    filenameQuant !== 'F16'
+  ) {
+    // Dynamic/mixed quants (e.g. Unsloth UD-IQ4_XS) sometimes stamp BF16/F16 as general.file_type.
+    quantization = filenameQuant;
   }
 
   const chatTemplate =
@@ -631,7 +640,10 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
   const expertCount = Math.floor(getArchNum('expert_count'));
   const expertUsedCount = Math.floor(getArchNum('expert_used_count'));
   const splitCount = Number(kvMap.get('split.count') || 0);
-  let hasPleKey = archLower === 'qwen4' || /qwen[-_\s]*4/i.test(String(name || ''));
+  let hasPleKey =
+    archLower === 'qwen4' ||
+    archLower === 'qwen4exp' ||
+    /qwen[-_\s]*4/i.test(String(name || ''));
   if (!hasPleKey) {
     for (const k of kvMap.keys()) {
       if (/per_layer_token_embd|\bengram\b|\bple\./i.test(k)) {
@@ -640,7 +652,12 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
       }
     }
   }
-  const hasPleTable = hasPleKey && (splitCount >= 2 || archLower === 'qwen4' || kvMap.has('qwen4.per_layer_token_embd'));
+  const hasPleTable =
+    hasPleKey &&
+    (splitCount >= 2 ||
+      archLower === 'qwen4' ||
+      archLower === 'qwen4exp' ||
+      kvMap.has('qwen4.per_layer_token_embd'));
   const moeInfo =
     expertCount > 1 || hasPleTable
       ? {

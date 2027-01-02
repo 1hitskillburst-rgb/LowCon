@@ -1701,8 +1701,18 @@ test('localGgufRunner supports multi-runtime families (standard, prism, dory, lo
 test('computeAutoMoePlan and resolveAutoContextLimit auto-tune oversized MoE and Qwen4 PLE models', async () => {
   const { resolveAutoContextLimit } = await import('../src/core/localGgufConfig.ts');
   const qwen4Moe = { isMoe: true, expertCount: 128, expertUsedCount: 8, hasPleTable: true };
-  const capsModern = { supportsMoeCache: true, supportsLazyMode: true, supportsPle: true };
-  const capsLegacy = { supportsMoeCache: false, supportsLazyMode: false, supportsPle: false };
+  const capsModern = {
+    supportsMoeCache: true,
+    supportsMoeCacheCpuShare: true,
+    supportsLazyMode: true,
+    supportsPle: true,
+  };
+  const capsLegacy = {
+    supportsMoeCache: false,
+    supportsMoeCacheCpuShare: false,
+    supportsLazyMode: false,
+    supportsPle: false,
+  };
 
   // 12 GB RTX 5070 (~11.4 GiB free), 30 GiB Qwen4-35B-A3B + 858 MiB mmproj at 32K ctx
   const plan = localGgufRunner.computeAutoMoePlan({
@@ -1721,6 +1731,7 @@ test('computeAutoMoePlan and resolveAutoContextLimit auto-tune oversized MoE and
   assert.ok(plan.autoExtraArgsTokens.includes('--lazy-mode'));
   assert.ok(plan.autoExtraArgsTokens.includes('-cmoe'));
   assert.ok(plan.autoExtraArgsTokens.includes('--moe-cache-mib'));
+  assert.ok(plan.autoExtraArgsTokens.includes('--moe-cache-cpu-share'));
   assert.ok(plan.cacheMiB >= 4096 && plan.cacheMiB <= 8192, `Expected sensible cacheMiB, got ${plan.cacheMiB}`);
 
   // Older runtime without --moe-cache-mib / --lazy-mode falls back cleanly to -ot + -cmoe

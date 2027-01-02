@@ -1265,7 +1265,7 @@ const runtimeCapsCache = new Map();
 function probeRuntimeMoeCapabilities(binaryPath, envPathDirs) {
   const key = normalizeBinaryPathKey(binaryPath);
   if (!key) {
-    return { supportsMoeCache: false, supportsLazyMode: false, supportsPle: false };
+    return { supportsMoeCache: false, supportsMoeCacheCpuShare: false, supportsLazyMode: false, supportsPle: false };
   }
   if (runtimeCapsCache.has(key)) {
     return runtimeCapsCache.get(key);
@@ -1280,6 +1280,7 @@ function probeRuntimeMoeCapabilities(binaryPath, envPathDirs) {
         const text = `${stdout || ''}\n${stderr || ''}`;
         const caps = {
           supportsMoeCache: /--moe-cache-mib\b/.test(text),
+          supportsMoeCacheCpuShare: /--moe-cache-cpu-share\b/.test(text),
           supportsLazyMode: /--lazy-mode\b/.test(text),
           supportsPle: /--ple\b/.test(text),
         };
@@ -1333,7 +1334,8 @@ function computeAutoMoePlan({
   const kvAndDenseOverheadMiB = Math.max(2048, Math.round((ctxSize / 32768) * 1024) + 1536);
   const safetyCushionMiB = 600;
   const rawCacheMiB = availableMiB - mmprojMiB - kvAndDenseOverheadMiB - safetyCushionMiB;
-  const maxCacheMiB = Math.floor(availableMiB * 0.72);
+  // Cap at 70% of free VRAM to stay safely below the Windows shared-VRAM spillover cliff.
+  const maxCacheMiB = Math.floor(availableMiB * 0.7);
   const cacheMiB = Math.max(0, Math.min(maxCacheMiB, Math.floor(rawCacheMiB / 512) * 512));
 
   const autoTokens = [];
@@ -1347,6 +1349,9 @@ function computeAutoMoePlan({
     autoTokens.push('-cmoe');
     if (runtimeCaps && runtimeCaps.supportsMoeCache && cacheMiB >= 1024) {
       autoTokens.push('--moe-cache-mib', String(cacheMiB));
+      if (runtimeCaps.supportsMoeCacheCpuShare) {
+        autoTokens.push('--moe-cache-cpu-share', '0.5');
+      }
     }
   }
 
@@ -1634,12 +1639,19 @@ async function ensureModelLoadedInternal({
     if (Array.isArray(launchPlan.autoExtraArgsTokens) && launchPlan.autoExtraArgsTokens.length > 0) {
       // Preserve CPU/lazy MoE offload flags on OOM retry, halving (or dropping) --moe-cache-mib
       const src = launchPlan.autoExtraArgsTokens;
+      let keptMoeCache = false;
       for (let i = 0; i < src.length; i += 1) {
         if (src[i] === '--moe-cache-mib') {
           const prevMiB = Number(src[i + 1]) || 0;
           const halved = Math.floor(prevMiB / 2 / 512) * 512;
           if (halved >= 1024) {
             fallbackAutoTokens.push('--moe-cache-mib', String(halved));
+            keptMoeCache = true;
+          }
+          i += 1;
+        } else if (src[i] === '--moe-cache-cpu-share') {
+          if (keptMoeCache) {
+            fallbackAutoTokens.push(src[i], src[i + 1]);
           }
           i += 1;
         } else {
