@@ -305,9 +305,11 @@ test('SettingsView renders internal category sidebar and isolates panels per cat
   assert.equal(securityHtml.includes('data-testid="settings-mcp-section"'), false);
 });
 
-test('inlineContextBarEnabled setting defaults true, toggles in SettingsView, and controls ChatView strip', () => {
+test('removed appearance settings stay cleaned up with right alignment and merged tools/thinking defaults', () => {
   const ws = createDefaultWorkspace();
-  assert.equal(ws.settings.inlineContextBarEnabled, true);
+  assert.equal(ws.settings.chatMessageAlignment, 'right');
+  assert.equal(ws.settings.mergeToolUseAndThinking, true);
+  assert.equal('inlineContextBarEnabled' in ws.settings, false);
 
   const settingsBaseProps = {
     activeModel: ws.models[0],
@@ -322,26 +324,14 @@ test('inlineContextBarEnabled setting defaults true, toggles in SettingsView, an
     onClearDiagnostics: () => {},
   };
 
-  const enabledSettingsHtml = renderToStaticMarkup(
+  const settingsHtml = renderToStaticMarkup(
     React.createElement(SettingsView, { ...settingsBaseProps, settings: ws.settings }),
   );
-  assert.match(enabledSettingsHtml, /aria-checked="true"[^>]*data-testid="toggle-inline-context-bar"/);
-  assert.match(enabledSettingsHtml, /aria-checked="false"[^>]*data-testid="toggle-merge-tool-thinking"/);
-  assert.equal(enabledSettingsHtml.includes('data-testid="toggle-floating-right-sidebar"'), false);
-
-  const disabledSettingsHtml = renderToStaticMarkup(
-    React.createElement(SettingsView, {
-      ...settingsBaseProps,
-      settings: {
-        ...ws.settings,
-        inlineContextBarEnabled: false,
-        mergeToolUseAndThinking: true,
-      },
-    }),
-  );
-  assert.match(disabledSettingsHtml, /aria-checked="false"[^>]*data-testid="toggle-inline-context-bar"/);
-  assert.match(disabledSettingsHtml, /aria-checked="true"[^>]*data-testid="toggle-merge-tool-thinking"/);
-  assert.equal(disabledSettingsHtml.includes('data-testid="toggle-floating-right-sidebar"'), false);
+  assert.equal(settingsHtml.includes('data-testid="toggle-inline-context-bar"'), false);
+  assert.equal(settingsHtml.includes('data-testid="toggle-merge-tool-thinking"'), false);
+  assert.equal(settingsHtml.includes('data-testid="chat-alignment-left"'), false);
+  assert.equal(settingsHtml.includes('data-testid="chat-alignment-right"'), false);
+  assert.equal(settingsHtml.includes('data-testid="toggle-floating-right-sidebar"'), false);
 
   const sessionWithBudget = {
     ...ws.sessions[0],
@@ -420,19 +410,13 @@ test('inlineContextBarEnabled setting defaults true, toggles in SettingsView, an
     onOpenFilePreview: () => {},
   };
 
-  const chatWithBarHtml = renderToStaticMarkup(
-    React.createElement(ChatView, { ...baseChatProps, inlineContextBarEnabled: true }),
+  const chatHtml = renderToStaticMarkup(
+    React.createElement(ChatView, baseChatProps),
   );
-  assert.match(chatWithBarHtml, /data-testid="inline-context-bar"/);
-  assert.match(chatWithBarHtml, /Context used for this reply/);
-
-  const chatWithoutBarHtml = renderToStaticMarkup(
-    React.createElement(ChatView, { ...baseChatProps, inlineContextBarEnabled: false }),
-  );
-  assert.equal(chatWithoutBarHtml.includes('data-testid="inline-context-bar"'), false);
-  assert.equal(chatWithoutBarHtml.includes('Context used for this reply'), false);
-  assert.match(chatWithoutBarHtml, /Hi there!/);
-  assert.match(chatWithoutBarHtml, /data-testid="export-session-md-button"/);
+  assert.equal(chatHtml.includes('data-testid="inline-context-bar"'), false);
+  assert.equal(chatHtml.includes('Context used for this reply'), false);
+  assert.match(chatHtml, /Hi there!/);
+  assert.match(chatHtml, /data-testid="export-session-md-button"/);
 
   // Markdown export formats user/assistant turns and safe filenames
   const md = formatSessionAsMarkdown(sessionWithBudget);
@@ -555,10 +539,10 @@ test('chatRetentionPeriod prunes inactive sessions cleanly and SettingsView rend
     assert.ok(securityHtml.includes(opt.label));
   }
 
-  // Appearance SettingsView renders Classic vs Texting Style alignment controls
+  // Appearance SettingsView no longer renders Message Alignment controls
   const appearanceHtml = renderToStaticMarkup(
     React.createElement(SettingsView, {
-      settings: { ...ws.settings, chatMessageAlignment: 'right' },
+      settings: ws.settings,
       models: ws.models,
       activeModel: ws.models[0],
       diagnosticEntries: [],
@@ -572,8 +556,8 @@ test('chatRetentionPeriod prunes inactive sessions cleanly and SettingsView rend
       initialCategory: 'appearance',
     }),
   );
-  assert.ok(appearanceHtml.includes('data-testid="chat-alignment-left"'));
-  assert.ok(appearanceHtml.includes('data-testid="chat-alignment-right"'));
+  assert.equal(appearanceHtml.includes('data-testid="chat-alignment-left"'), false);
+  assert.equal(appearanceHtml.includes('data-testid="chat-alignment-right"'), false);
 
   // ChatView renders right-side texting bubble for user messages when chatMessageAlignment='right'
   const rightChatHtml = renderToStaticMarkup(

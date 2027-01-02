@@ -129,7 +129,6 @@ import {
   resolveAgentActionEntries,
 } from './AgentActionsDropdown';
 import { CompareFilesModal, type CompareFileCandidate } from './CompareFilesModal';
-import { ContextStrip } from './ContextBudgetViz';
 import { DiffReviewBar } from './DiffReviewBar';
 import { FileTypeIcon } from './FileTypeIcon';
 import {
@@ -811,7 +810,6 @@ interface ChatViewProps {
   chatWidth?: ChatWidthPreset;
   chatMessageAlignment?: ChatMessageAlignment;
   latexEnabled?: boolean;
-  inlineContextBarEnabled?: boolean;
   mergeToolUseAndThinking?: boolean;
   compressedChatBar?: boolean;
   voiceDictationSettings?: VoiceDictationSettings;
@@ -905,10 +903,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   effortLevel,
   modelEffortOverrides: _modelEffortOverrides,
   chatWidth = 'default',
-  chatMessageAlignment = 'left',
+  chatMessageAlignment = 'right',
   latexEnabled = true,
-  inlineContextBarEnabled = true,
-  mergeToolUseAndThinking = false,
+  mergeToolUseAndThinking = true,
   compressedChatBar = false,
   voiceDictationSettings,
   onChangeEffortLevel,
@@ -929,8 +926,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   localPermissionMode = 'default',
   onChangeLocalPermissionMode,
   isGenerating,
-  hoveredSegment,
-  onHoverSegment,
+  hoveredSegment: _hoveredSegment,
+  onHoverSegment: _onHoverSegment,
   onSendMessage,
   onStopGeneration,
   onSummarizeSession,
@@ -2760,26 +2757,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 <NotebookPen className="h-3.5 w-3.5" />
                               )}
                             </button>
-                          </div>
-                        )}
-
-                        {/* Per-Turn Context Strip */}
-                        {inlineContextBarEnabled && msg.turnBudget && (
-                          <div className="pt-2" data-testid="inline-context-bar">
-                            <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                              <span className="font-semibold text-[var(--lc-ink)]">
-                                Context used for this reply
-                              </span>
-                              <span className="text-[var(--lc-mute)] tabular-nums">
-                                {formatNumber(getPackedTokens(msg.turnBudget))} of{' '}
-                                {formatNumber(msg.turnBudget.totalLimit)} tokens
-                              </span>
-                            </div>
-                            <ContextStrip
-                              budget={msg.turnBudget}
-                              hoveredKey={hoveredSegment}
-                              onHoverChange={onHoverSegment}
-                            />
                           </div>
                         )}
                       </div>

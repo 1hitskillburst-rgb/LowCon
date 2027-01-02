@@ -687,7 +687,6 @@ export interface AppSettings {
   chatMessageAlignment?: ChatMessageAlignment;
   chatRetentionPeriod?: ChatRetentionPeriod;
   latexRenderingEnabled?: boolean;
-  inlineContextBarEnabled?: boolean;
   mergeToolUseAndThinking?: boolean;
   floatingRightSidebar?: boolean;
   compactSidebarPosition?: CompactSidebarPosition;

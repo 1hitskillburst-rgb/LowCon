@@ -349,6 +349,7 @@ test('ChatView renders tools only in the dropdown and shows Continue notice when
       selectedLmModel: '',
       onSelectLmModel: () => {},
       effortLevel: 'medium',
+      mergeToolUseAndThinking: false,
       onChangeEffortLevel: () => {},
       backendLabel: 'Offline Mock',
       workerStatus: {
@@ -414,6 +415,7 @@ test('ChatView displays live think timer while actively thinking and h/m/s durat
         selectedLmModel: '',
         onSelectLmModel: () => {},
         effortLevel: 'medium',
+        mergeToolUseAndThinking: false,
         onChangeEffortLevel: () => {},
         backendLabel: 'Offline Mock',
         workerStatus: {
@@ -592,6 +594,7 @@ test('ChatView displays total chat tokens next to "by model" on every assistant 
       selectedLmModel: '',
       onSelectLmModel: () => {},
       effortLevel: 'medium',
+      mergeToolUseAndThinking: false,
       onChangeEffortLevel: () => {},
       backendLabel: 'Offline Mock',
       workerStatus: {
@@ -751,6 +754,7 @@ test('SidebarNav and ChatView support unified titlebar mode via hideBrandHeader 
       selectedLmModel: '',
       onSelectLmModel: () => {},
       effortLevel: 'medium',
+      mergeToolUseAndThinking: false,
       onChangeEffortLevel: () => {},
       backendLabel: 'Offline Mock',
       workerStatus: {
@@ -860,6 +864,7 @@ test('resolveOrCreateEmptySession prevents duplicate empty sessions and UI remov
       selectedLmModel: '',
       onSelectLmModel: () => {},
       effortLevel: 'medium',
+      mergeToolUseAndThinking: false,
       onChangeEffortLevel: () => {},
       backendLabel: 'Offline Mock',
       workerStatus: {
@@ -1159,6 +1164,7 @@ test('ChatView renders microphone voice dictation button next to Send and Profil
       selectedLmModel: '',
       onSelectLmModel: () => {},
       effortLevel: 'medium',
+      mergeToolUseAndThinking: false,
       onChangeEffortLevel: () => {},
       backendLabel: 'Offline Mock',
       workerStatus: {

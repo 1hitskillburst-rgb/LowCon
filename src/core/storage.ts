@@ -325,7 +325,7 @@ export function resolveChatRetentionPeriod(raw?: unknown): ChatRetentionPeriod {
 }
 
 export function resolveChatMessageAlignment(raw?: unknown): ChatMessageAlignment {
-  return raw === 'right' ? 'right' : 'left';
+  return raw === 'left' ? 'left' : 'right';
 }
 
 export function resolveCompactSidebarPosition(raw?: unknown): CompactSidebarPosition {
@@ -467,11 +467,10 @@ export function createDefaultSettings(): AppSettings {
     fontFamily: DEFAULT_FONT_FAMILY,
     fontSize: DEFAULT_FONT_SIZE_PX,
     chatWidth: 'default',
-    chatMessageAlignment: 'left',
+    chatMessageAlignment: 'right',
     chatRetentionPeriod: 'forever',
     latexRenderingEnabled: true,
-    inlineContextBarEnabled: true,
-    mergeToolUseAndThinking: false,
+    mergeToolUseAndThinking: true,
     floatingRightSidebar: true,
     compactSidebarPosition: 'top-right',
     compressedChatBar: false,
@@ -639,9 +638,9 @@ function sanitizeLoadedSettings(
     theme: mergedTheme,
     fontFamily: resolveFontFamilyPreset(rawSettings?.fontFamily),
     fontSize: clampFontSizePx(rawSettings?.fontSize),
-    chatMessageAlignment: resolveChatMessageAlignment(rawSettings?.chatMessageAlignment),
+    chatMessageAlignment: 'right',
     chatRetentionPeriod: resolveChatRetentionPeriod(rawSettings?.chatRetentionPeriod),
-    mergeToolUseAndThinking: rawSettings?.mergeToolUseAndThinking === true,
+    mergeToolUseAndThinking: true,
     floatingRightSidebar: true,
     compactSidebarPosition: resolveCompactSidebarPosition(rawSettings?.compactSidebarPosition),
     compressedChatBar: rawSettings?.compressedChatBar === true,

@@ -62,7 +62,6 @@ import {
   countExpiredSessions,
   createUuid,
   DEFAULT_PROMPT_EFFORT_PROMPTS,
-  resolveChatMessageAlignment,
   resolveChatRetentionPeriod,
   resolveCompactSidebarPosition,
 } from '../../core/storage';
@@ -93,7 +92,6 @@ import {
   getEffectiveContextLimit,
   type AppSettings,
   type BackendType,
-  type ChatMessageAlignment,
   type ChatRetentionPeriod,
   type ChatWidthPreset,
   type CompactSidebarPosition,
@@ -207,15 +205,6 @@ const CHAT_WIDTH_OPTIONS: Array<{ id: ChatWidthPreset; label: string; hint: stri
   { id: 'medium', label: 'Medium', hint: '840px' },
   { id: 'wide', label: 'Wide', hint: '1060px' },
   { id: 'fill', label: 'Fill', hint: 'Full' },
-];
-
-const CHAT_ALIGNMENT_OPTIONS: Array<{
-  id: ChatMessageAlignment;
-  label: string;
-  hint: string;
-}> = [
-  { id: 'left', label: 'Classic (Left)', hint: 'Document flow' },
-  { id: 'right', label: 'Texting (Right)', hint: 'Right bubbles' },
 ];
 
 const COMPACT_SIDEBAR_POSITION_OPTIONS: Array<{
@@ -1145,41 +1134,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       />
 
                       <SettingRow
-                        title="Message Alignment"
-                        description="Document-style left flow or right-aligned user bubbles."
-                        control={
-                          <div
-                            className="inline-flex items-center gap-1 rounded-[9px] bg-[var(--lc-surface)] p-1"
-                            role="group"
-                            aria-label="User message alignment"
-                          >
-                            {CHAT_ALIGNMENT_OPTIONS.map((opt) => {
-                              const activeAlignment = resolveChatMessageAlignment(
-                                settings.chatMessageAlignment,
-                              );
-                              const isActive = activeAlignment === opt.id;
-                              return (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  data-testid={`chat-alignment-${opt.id}`}
-                                  aria-pressed={isActive}
-                                  onClick={() => onUpdateSettings({ chatMessageAlignment: opt.id })}
-                                  className={`rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                                    isActive
-                                      ? 'bg-[var(--lc-active-pill-bg)] text-[var(--lc-active-pill-fg)] shadow-xs'
-                                      : 'text-[var(--lc-surf-ink2)] hover:text-[var(--lc-surf-ink)]'
-                                  }`}
-                                >
-                                  {opt.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        }
-                      />
-
-                      <SettingRow
                         title="LaTeX Math Rendering"
                         description="Render inline and display math formulas ($...$, $$...$$, \\(...\\)) with KaTeX."
                         control={
@@ -1190,40 +1144,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             onToggle={() =>
                               onUpdateSettings({
                                 latexRenderingEnabled: !(settings.latexRenderingEnabled ?? true),
-                              })
-                            }
-                          />
-                        }
-                      />
-
-                      <SettingRow
-                        title="Inline Chat Token Bar"
-                        description="Show the prompt context strip beneath assistant replies. Full breakdown stays in the right Context sidebar."
-                        control={
-                          <SettingSwitch
-                            checked={settings.inlineContextBarEnabled !== false}
-                            testId="toggle-inline-context-bar"
-                            ariaLabel="Toggle inline chat token context bar"
-                            onToggle={() =>
-                              onUpdateSettings({
-                                inlineContextBarEnabled: !(settings.inlineContextBarEnabled !== false),
-                              })
-                            }
-                          />
-                        }
-                      />
-
-                      <SettingRow
-                        title="Merge Tool Use & Thinking"
-                        description="Combine reasoning and tool actions into a single collapsible 'Worked for...' summary line."
-                        control={
-                          <SettingSwitch
-                            checked={settings.mergeToolUseAndThinking === true}
-                            testId="toggle-merge-tool-thinking"
-                            ariaLabel="Toggle merging tool use and thinking"
-                            onToggle={() =>
-                              onUpdateSettings({
-                                mergeToolUseAndThinking: !(settings.mergeToolUseAndThinking === true),
                               })
                             }
                           />

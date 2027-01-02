@@ -409,6 +409,7 @@ test('ChatView renders rich artifact card badges, edit badges, tool activity pil
       selectedLmModel: '',
       onSelectLmModel: () => {},
       effortLevel: 'medium',
+      mergeToolUseAndThinking: false,
       onChangeEffortLevel: () => {},
       backendLabel: 'Offline Mock',
       workerStatus: { state: 'loaded', modelId: models[0].id, modelName: models[0].name, backend: 'mock', contextLimit: 8192 },
