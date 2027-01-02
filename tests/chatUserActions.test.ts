@@ -9,6 +9,7 @@ import {
   getTimeOfDayGreeting,
 } from '../src/components/chat/ChatView.tsx';
 import { parseSseLine } from '../src/core/inference.ts';
+import { isBriefStatusAnnouncement } from '../src/core/localTools.ts';
 import { ContextPanel } from '../src/components/chat/ContextPanel.tsx';
 import { RightSidebarPanel } from '../src/components/chat/RightSidebarPanel.tsx';
 import { SidebarNav } from '../src/components/layout/SidebarNav.tsx';
@@ -1455,4 +1456,34 @@ test('Agent empty state removes subtitle and fill-in buttons; compressedChatBar 
   );
   assert.ok(ctxHtml.includes('3,210'));
   assert.ok(ctxHtml.includes('(actual)'));
+});
+
+test('isBriefStatusAnnouncement keeps short pre-tool updates visible and folds scratchpad reasoning', () => {
+  assert.equal(isBriefStatusAnnouncement('Let me inspect game.js.'), true);
+  assert.equal(isBriefStatusAnnouncement('I see something here — let me check game.js.'), true);
+  assert.equal(isBriefStatusAnnouncement('Now let me verify and relaunch:'), true);
+  assert.equal(
+    isBriefStatusAnnouncement(
+      'Found it! The console shows a **shader compilation error** — that is why the game is stuck. Let me fix it:',
+    ),
+    true,
+  );
+  assert.equal(
+    isBriefStatusAnnouncement('Wait — the mat4Multiply is doing row-major multiplication.'),
+    false,
+  );
+  assert.equal(
+    isBriefStatusAnnouncement('Actually, I think I found the real bug in game.js.'),
+    false,
+  );
+  assert.equal(
+    isBriefStatusAnnouncement('First line.\n\nSecond paragraph explaining details.'),
+    false,
+  );
+  assert.equal(
+    isBriefStatusAnnouncement('Look at:\n```js\nconst x = 1;\n```'),
+    false,
+  );
+  assert.equal(isBriefStatusAnnouncement('x'.repeat(300)), false);
+  assert.equal(isBriefStatusAnnouncement(''), false);
 });

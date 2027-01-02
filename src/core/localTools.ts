@@ -2960,6 +2960,32 @@ export function formatWebAppConsoleErrorsBlock(
   return `[Active Web Preview Console Errors]\nThe live preview iframe reported these browser runtime errors:\n${lines.slice(-8).join('\n')}`;
 }
 
+/**
+ * Classifies pre-tool regular-content text as either a brief, user-facing
+ * status announcement (keep visible outside "Worked for Xs") or long/scratchpad
+ * thinking-out-loud (fold inside the collapsible "Worked for Xs" timeline).
+ */
+export function isBriefStatusAnnouncement(rawText: string): boolean {
+  const text = rawText.trim();
+  if (!text) return false;
+  if (text.includes('```') || text.includes('\n\n')) return false;
+  if (text.length > 260) return false;
+  const sentences = text
+    .replace(/\b\w+\.\w+/g, 'file')
+    .split(/[.!?]+(?:\s|$)/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length > 3) return false;
+  if (
+    /^(?:wait\s*[—–-]|hmm\b|actually,\s*i\s+(?:need|think|should)|let me re-read|let me rethink)/i.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export async function discoverMcpToolsApi(endpoint: string): Promise<{
   ok: boolean;
   endpoint?: string;
