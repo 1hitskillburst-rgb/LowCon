@@ -443,8 +443,18 @@ test('WebAppSidebarPanel renders Chrome-style tabs, close button, iframe, and Ri
   assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-reload"'));
   assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-omnibox"'));
   assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-origin"'));
-  assert.ok(bigPanelHtml.includes('127.0.0.1:41234'));
+  assert.ok(bigPanelHtml.includes('http://127.0.0.1:41234'));
   assert.equal(bigPanelHtml.includes('border-[var(--lc-success)]/30'), false);
+  const omniboxStart = bigPanelHtml.indexOf('data-testid="webapp-preview-omnibox"');
+  const omniboxEnd = bigPanelHtml.indexOf('</form>', omniboxStart);
+  assert.ok(omniboxStart >= 0 && omniboxEnd > omniboxStart);
+  const omniboxSlice = bigPanelHtml.slice(omniboxStart, omniboxEnd);
+  assert.equal(omniboxSlice.includes('bg-[var(--lc-success)]'), false);
+  assert.ok(
+    omniboxSlice.includes('data-testid="webapp-preview-origin"') &&
+      omniboxSlice.includes('select-all text-[var(--lc-surf-ink)]'),
+  );
+  assert.equal(omniboxSlice.includes('select-all text-[var(--lc-surf-mute)]'), false);
   assert.ok(bigPanelHtml.includes('data-testid="webapp-preview-iframe-webapp_1"'));
   assert.ok(bigPanelHtml.includes('data-testid="right-sidebar-resizer"'));
   assert.ok(bigPanelHtml.includes('Snake Game'));

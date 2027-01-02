@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
   ArrowUp,
   BookmarkPlus,
   Brain,
@@ -871,6 +872,7 @@ interface ChatViewProps {
   hasQueuedRequestAnywhere?: boolean;
   onCancelQueuedRequest?: () => void;
   onSendQueuedNow?: () => void;
+  onEditQueuedRequest?: () => void;
   hideTopHeader?: boolean;
 }
 
@@ -957,6 +959,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   hasQueuedRequestAnywhere = false,
   onCancelQueuedRequest,
   onSendQueuedNow,
+  onEditQueuedRequest,
   hideTopHeader = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -992,6 +995,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const activeVoiceStopPromiseRef = useRef<Promise<string | null> | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [isComposerExpanded, setIsComposerExpanded] = useState(false);
+  const [isQueueCollapsed, setIsQueueCollapsed] = useState(false);
   const compressedExpandThresholdRef = useRef<number | null>(null);
   const composerTextRef = useRef(composerText);
   composerTextRef.current = composerText;
@@ -1022,7 +1026,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     compressedChatBar && (isComposerExpanded || isVoiceListening || isVoiceTranscribing);
   const isCompressedInline = compressedChatBar && !isCompressedStacked;
   const hasComposerTopContent =
-    Boolean(queuedRequest) ||
     (attachedFiles?.length ?? 0) > 0 ||
     Boolean(attachedFile) ||
     attachedImages.length > 0 ||
@@ -2898,6 +2901,124 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         )}
 
+        {queuedRequest && (() => {
+          const queuedFiles =
+            queuedRequest.attachedFiles ??
+            (queuedRequest.attachedFile ? [queuedRequest.attachedFile] : []);
+          const queuedLabel =
+            queuedRequest.rawInput ||
+            (queuedFiles.length > 0 ? queuedFiles.map((f) => f.name).join(', ') : '') ||
+            (queuedRequest.attachedImages?.length
+              ? `${queuedRequest.attachedImages.length} image(s)`
+              : '');
+          return (
+            <div
+              data-testid="queued-request-banner"
+              className={`relative z-20 mx-auto mb-2 w-full ${widthLayout.innerMax} rounded-[14px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-4 py-2.5 text-[var(--lc-surf-ink)] shadow-sm`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="shrink-0 text-[12.5px] font-semibold text-[var(--lc-surf-ink)]">
+                    Queued Messages
+                  </span>
+                  <span
+                    data-testid="queued-messages-count"
+                    className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--lc-surf-hover)] px-1.5 text-[11px] font-semibold tabular-nums text-[var(--lc-surf-ink2)]"
+                  >
+                    1
+                  </span>
+                  <span className="min-w-0 truncate text-[12px] text-[var(--lc-surf-mute)]">
+                    {isGenerating ? 'Waiting for current response...' : 'Paused'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="queued-messages-toggle"
+                  onClick={() => setIsQueueCollapsed((prev) => !prev)}
+                  aria-expanded={!isQueueCollapsed}
+                  aria-label={
+                    isQueueCollapsed ? 'Expand queued messages' : 'Collapse queued messages'
+                  }
+                  title={isQueueCollapsed ? 'Expand' : 'Collapse'}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                >
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                      isQueueCollapsed ? '-rotate-90' : ''
+                    }`}
+                  />
+                </button>
+              </div>
+              {!isQueueCollapsed && (
+                <div className="mt-1.5 flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="min-w-0 truncate text-[13px] font-medium text-[var(--lc-surf-ink)]">
+                      {queuedLabel}
+                    </span>
+                    {queuedFiles.length > 0 && queuedRequest.rawInput && (
+                      <span className="shrink-0 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-surf-ink2)]">
+                        {queuedFiles.length === 1
+                          ? `+${queuedFiles[0].name}`
+                          : `+${queuedFiles.length} files`}
+                      </span>
+                    )}
+                    {queuedRequest.attachedImages && queuedRequest.attachedImages.length > 0 && (
+                      <span className="shrink-0 rounded-[6px] border border-[var(--lc-surf-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-surf-ink2)]">
+                        +{queuedRequest.attachedImages.length} image
+                        {queuedRequest.attachedImages.length === 1 ? '' : 's'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {onSendQueuedNow && (
+                      <button
+                        type="button"
+                        data-testid="send-queued-now"
+                        onClick={onSendQueuedNow}
+                        disabled={isGenerating}
+                        title={
+                          isGenerating ? 'Wait for current response to finish' : 'Send now'
+                        }
+                        aria-label="Send queued message now"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--lc-surf-mute)]"
+                      >
+                        <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      </button>
+                    )}
+                    {onEditQueuedRequest && (
+                      <button
+                        type="button"
+                        data-testid="edit-queued-request"
+                        onClick={() => {
+                          onEditQueuedRequest();
+                          requestAnimationFrame(() => composerInputRef.current?.focus());
+                        }}
+                        title="Edit queued message"
+                        aria-label="Edit queued message"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-surf-ink)]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      </button>
+                    )}
+                    {onCancelQueuedRequest && (
+                      <button
+                        type="button"
+                        data-testid="cancel-queued-request"
+                        onClick={onCancelQueuedRequest}
+                        title="Delete queued message"
+                        aria-label="Delete queued message"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--lc-surf-mute)] transition-colors hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         <div
           data-testid="chat-composer-card"
           onPaste={handleComposerPaste}
@@ -2929,71 +3050,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
             isComposerDragOver ? 'border-[var(--lc-accent)] ring-2 ring-[var(--lc-accent)]/20' : 'border-[var(--lc-surf-line)]'
           }`}
         >
-          {queuedRequest && (() => {
-            const queuedFiles =
-              queuedRequest.attachedFiles ??
-              (queuedRequest.attachedFile ? [queuedRequest.attachedFile] : []);
-            return (
-              <div
-                data-testid="queued-request-banner"
-                className="mb-2 flex items-center justify-between gap-2 rounded-[7px] border border-[var(--lc-accent)]/30 bg-[var(--lc-accent)]/8 px-3 py-1.5 text-[12px] text-[var(--lc-surf-ink)]"
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--lc-accent)]" />
-                  <span className="shrink-0 font-semibold text-[var(--lc-accent)]">
-                    {isGenerating ? 'Queued (runs next):' : 'Queued (paused):'}
-                  </span>
-                  <span className="truncate text-[var(--lc-surf-ink2)]">
-                    {queuedRequest.rawInput ||
-                      (queuedFiles.length > 0
-                        ? queuedFiles.map((f) => f.name).join(', ')
-                        : '') ||
-                      (queuedRequest.attachedImages?.length
-                        ? `${queuedRequest.attachedImages.length} image(s)`
-                        : '')}
-                  </span>
-                  {queuedFiles.length > 0 && queuedRequest.rawInput && (
-                    <span className="shrink-0 rounded border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-panel-ink2)]">
-                      {queuedFiles.length === 1
-                        ? `+${queuedFiles[0].name}`
-                        : `+${queuedFiles.length} files`}
-                    </span>
-                  )}
-                  {queuedRequest.attachedImages && queuedRequest.attachedImages.length > 0 && (
-                    <span className="shrink-0 rounded border border-[var(--lc-panel-line)] bg-[var(--lc-panel)] px-1.5 py-0.5 text-[10.5px] text-[var(--lc-panel-ink2)]">
-                      +{queuedRequest.attachedImages.length} image
-                      {queuedRequest.attachedImages.length === 1 ? '' : 's'}
-                    </span>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {!isGenerating && onSendQueuedNow && (
-                    <button
-                      type="button"
-                      data-testid="send-queued-now"
-                      onClick={onSendQueuedNow}
-                      className="rounded-[5px] bg-[var(--lc-accent)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--lc-accent-contrast)] hover:bg-[var(--lc-accent-hover)]"
-                    >
-                      Send now
-                    </button>
-                  )}
-                  {onCancelQueuedRequest && (
-                    <button
-                      type="button"
-                      data-testid="cancel-queued-request"
-                      onClick={onCancelQueuedRequest}
-                      aria-label="Cancel queued request"
-                      className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--lc-surf-ink2)] hover:bg-[var(--lc-surf-hover)] hover:text-[var(--lc-danger)]"
-                    >
-                      <X className="h-3 w-3" />
-                      <span>Cancel</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
-
           <UploadPreviewStrip
             variant="composer"
             files={resolvedAttachedFiles}

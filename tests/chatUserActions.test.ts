@@ -139,6 +139,8 @@ test('ChatView renders Queue button while generating and queued banner with Canc
     onOpenSources: () => {},
     onSaveAsNote: () => {},
     onOpenFilePreview: () => {},
+    onSendQueuedNow: () => {},
+    onEditQueuedRequest: () => {},
     onCancelQueuedRequest: () => {},
   };
 
@@ -154,7 +156,7 @@ test('ChatView renders Queue button while generating and queued banner with Canc
   assert.ok(readyToQueueHtml.includes('data-testid="composer-stop-button"'));
   assert.equal(readyToQueueHtml.includes('data-testid="queued-request-banner"'), false);
 
-  // With 1 queued request: Banner shows queued prompt + Cancel button (no queue button in chat bar)
+  // With 1 queued request: Standalone card sits above composer with heading, count, status, toggle, and send/edit/delete icons
   const queuedHtml = renderToStaticMarkup(
     React.createElement(ChatView, {
       ...baseProps,
@@ -167,9 +169,18 @@ test('ChatView renders Queue button while generating and queued banner with Canc
     }),
   );
   assert.ok(queuedHtml.includes('data-testid="queued-request-banner"'));
-  assert.ok(queuedHtml.includes('Queued (runs next):'));
+  assert.ok(queuedHtml.includes('Queued Messages'));
+  assert.ok(queuedHtml.includes('data-testid="queued-messages-count"'));
+  assert.ok(queuedHtml.includes('Waiting for current response...'));
+  assert.ok(queuedHtml.includes('data-testid="queued-messages-toggle"'));
   assert.ok(queuedHtml.includes('Follow up question'));
+  assert.ok(queuedHtml.includes('data-testid="send-queued-now"'));
+  assert.ok(queuedHtml.includes('data-testid="edit-queued-request"'));
   assert.ok(queuedHtml.includes('data-testid="cancel-queued-request"'));
+  assert.ok(
+    queuedHtml.indexOf('data-testid="queued-request-banner"') <
+      queuedHtml.indexOf('data-testid="chat-composer-card"'),
+  );
   assert.equal(queuedHtml.includes('data-testid="queue-message-button"'), false);
 });
 

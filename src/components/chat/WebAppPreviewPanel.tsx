@@ -45,9 +45,9 @@ function normalizePathInput(raw: string, baseUrl?: string): string {
 function getDisplayOrigin(app: LiveWebAppSession): string {
   try {
     const parsed = new URL(app.baseUrl);
-    return parsed.host;
+    return `${parsed.protocol}//${parsed.host}`;
   } catch {
-    return `${app.host}:${app.port}`;
+    return `http://${app.host}:${app.port}`;
   }
 }
 
@@ -181,41 +181,13 @@ export const WebAppPreviewPanel: React.FC<WebAppPreviewPanelProps> = ({
         <form
           onSubmit={handleNavigateSubmit}
           data-testid="webapp-preview-omnibox"
-          className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-full border border-[var(--lc-surf-line)]/55 bg-[var(--lc-panel)] pl-2.5 pr-3 transition-[border-color,box-shadow,background-color] duration-150 focus-within:border-[var(--lc-accent)]/60 focus-within:ring-2 focus-within:ring-[var(--lc-accent)]/20"
+          className="flex h-[30px] min-w-0 flex-1 items-center rounded-full border border-[var(--lc-surf-line)]/55 bg-[var(--lc-panel)] px-3 transition-[border-color,box-shadow,background-color] duration-150 focus-within:border-[var(--lc-accent)]/60 focus-within:ring-2 focus-within:ring-[var(--lc-accent)]/20"
         >
-          <span
-            title={
-              app.status === 'starting'
-                ? `Starting server on ${app.baseUrl}`
-                : isRunning
-                  ? `Running on ${app.baseUrl}`
-                  : app.error || 'Server stopped'
-            }
-            aria-label={
-              app.status === 'starting'
-                ? 'Server starting'
-                : isRunning
-                  ? 'Server running'
-                  : 'Server stopped'
-            }
-            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--lc-surf-hover)]/75"
-          >
-            <span
-              className={`h-[6px] w-[6px] rounded-full ${
-                app.status === 'starting'
-                  ? 'bg-[var(--lc-warn)] animate-pulse'
-                  : isRunning
-                    ? 'bg-[var(--lc-success)]'
-                    : 'bg-[var(--lc-danger)]'
-              }`}
-            />
-          </span>
-
           <div className="flex min-w-0 flex-1 items-center text-[12.5px] leading-none tracking-[-0.005em] tabular-nums">
             <span
               data-testid="webapp-preview-origin"
               title={targetUrl}
-              className="shrink-0 select-all text-[var(--lc-surf-mute)]"
+              className="shrink-0 select-all text-[var(--lc-surf-ink)]"
             >
               {displayOrigin}
             </span>
