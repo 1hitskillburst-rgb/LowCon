@@ -100,8 +100,10 @@ const voiceTranscribe = require('./desktop/voiceTranscribe.cjs') as {
       whisperModelPath?: string;
       selectedLocalModel?: string;
       whisperOnly?: boolean;
+      partial?: boolean;
+      signal?: AbortSignal;
     },
-  ) => Promise<{ ok: boolean; text?: string; engine?: string; modelLabel?: string; error?: string }>;
+  ) => Promise<{ ok: boolean; aborted?: boolean; text?: string; engine?: string; modelLabel?: string; error?: string }>;
 };
 const webSearch = require('./desktop/webSearch.cjs') as {
   performWebSearch: (params?: {
@@ -317,6 +319,13 @@ export function createApiApp(): express.Express {
       limit: '20mb',
     }),
     async (req, res) => {
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) {
+          controller.abort();
+        }
+      };
+      res.on('close', onClose);
       try {
         let wavBuffer: Buffer | null = null;
         let language =
@@ -339,6 +348,8 @@ export function createApiApp(): express.Express {
             : undefined;
         const whisperOnly =
           req.headers['x-voice-whisper-only'] === '1' || req.query.whisperOnly === '1';
+        const partial =
+          req.headers['x-voice-partial'] === '1' || req.query.partial === '1';
 
         if (Buffer.isBuffer(req.body)) {
           wavBuffer = req.body;
@@ -371,7 +382,12 @@ export function createApiApp(): express.Express {
           whisperModelPath,
           selectedLocalModel,
           whisperOnly,
+          partial,
+          signal: controller.signal,
         });
+        if (result.aborted || controller.signal.aborted || res.destroyed || res.writableEnded) {
+          return;
+        }
         if (!result.ok) {
           res.status(500).json({ ok: false, error: result.error || 'Offline transcription failed.' });
           return;
@@ -383,10 +399,14 @@ export function createApiApp(): express.Express {
           modelLabel: result.modelLabel,
         });
       } catch (err) {
-        res.status(500).json({
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        if (!res.headersSent && !res.destroyed) {
+          res.status(500).json({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        res.off('close', onClose);
       }
     },
   );

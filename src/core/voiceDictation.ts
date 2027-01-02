@@ -959,6 +959,9 @@ export async function transcribeOfflineWav(
   if (options?.whisperOnly) {
     headers['x-voice-whisper-only'] = '1';
   }
+  if (options?.partial) {
+    headers['x-voice-partial'] = '1';
+  }
 
   const response = await fetchFn(`/api/voice/transcribe${query}`, {
     method: 'POST',
@@ -1049,7 +1052,7 @@ export async function createLiveVoiceSession(
   const targetWin =
     options.win !== undefined ? options.win : typeof window !== 'undefined' ? window : undefined;
   const barCount = options.barCount ?? VOICE_WAVEFORM_BAR_COUNT;
-  const pollIntervalMs = options.livePollIntervalMs ?? 1500;
+  const pollIntervalMs = options.livePollIntervalMs ?? 2200;
   const createRecorderFn = options.createRecorder ?? createOfflineVoiceRecorder;
   const voiceSettings = options.voiceSettings;
   const language =

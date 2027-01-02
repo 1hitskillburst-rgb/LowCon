@@ -911,4 +911,43 @@ test('computeVoiceSampleAmplitude and pushVoiceTimelineSample maintain fixed scr
   assert.deepEqual(padded, [0, 0, 0, 0.3, 0.7]);
 });
 
+test('whisper-cli uses fast greedy flags and respects abort signal without falling back', async () => {
+  const voiceTranscribe = require('../desktop/voiceTranscribe.cjs') as {
+    buildWhisperCliArgs: (params: {
+      binModelPath: string;
+      wavPath: string;
+      language?: string;
+      fast?: boolean;
+    }) => string[];
+    transcribeWavBuffer: (
+      wavBuffer: Buffer,
+      options?: { partial?: boolean; signal?: AbortSignal; whisperOnly?: boolean },
+    ) => Promise<{ ok: boolean; aborted?: boolean; error?: string }>;
+  };
+
+  const fastArgs = voiceTranscribe.buildWhisperCliArgs({
+    binModelPath: 'ggml-large-v3-turbo-q5_0.bin',
+    wavPath: 'clip.wav',
+    language: 'en-US',
+    fast: true,
+  });
+  assert.ok(fastArgs.includes('-bo') && fastArgs[fastArgs.indexOf('-bo') + 1] === '1');
+  assert.ok(fastArgs.includes('-bs') && fastArgs[fastArgs.indexOf('-bs') + 1] === '1');
+  assert.ok(fastArgs.includes('-nf'));
+  assert.ok(fastArgs.includes('-sns'));
+  assert.ok(fastArgs.includes('-t'));
+  assert.ok(fastArgs.includes('-l') && fastArgs[fastArgs.indexOf('-l') + 1] === 'en');
+
+  const controller = new AbortController();
+  controller.abort();
+  const wavBytes = Buffer.from(encodeWavPcm16(new Float32Array(1600), 16000));
+  const abortedRes = await voiceTranscribe.transcribeWavBuffer(wavBytes, {
+    partial: true,
+    signal: controller.signal,
+  });
+  assert.equal(abortedRes.ok, false);
+  assert.equal(abortedRes.aborted, true);
+});
+
+
 

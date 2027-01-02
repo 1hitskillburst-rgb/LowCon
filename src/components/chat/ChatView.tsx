@@ -836,7 +836,7 @@ interface ChatViewProps {
   liveTokensPerSecond?: number | null;
   hoveredSegment: ContextSegmentKey | null;
   onHoverSegment: (key: ContextSegmentKey | null) => void;
-  onSendMessage: () => void;
+  onSendMessage: (overrideText?: string) => void;
   onStopGeneration: () => void;
   onNewSession?: () => void;
   onSummarizeSession: () => boolean;
@@ -988,6 +988,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [agentGreetingIdx, setAgentGreetingIdx] = useState(0);
   const voiceSessionRef = useRef<LiveVoiceSession | null>(null);
   const voiceBaseTextRef = useRef<string>('');
+  const pendingVoiceSendRef = useRef(false);
+  const activeVoiceStopPromiseRef = useRef<Promise<string | null> | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [isComposerExpanded, setIsComposerExpanded] = useState(false);
   const compressedExpandThresholdRef = useRef<number | null>(null);
@@ -1202,6 +1204,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [onComposerTextChange]);
 
   const cancelVoiceDictation = useCallback(async (restoreBaseText = false) => {
+    pendingVoiceSendRef.current = false;
+    activeVoiceStopPromiseRef.current = null;
     const session = voiceSessionRef.current;
     voiceSessionRef.current = null;
     if (session) {
@@ -1217,7 +1221,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
   }, []);
 
-  const stopAndTranscribeVoiceDictation = async () => {
+  const stopAndTranscribeVoiceDictation = async (): Promise<string | null> => {
     const session = voiceSessionRef.current;
     voiceSessionRef.current = null;
     setIsVoiceListening(false);
@@ -1225,26 +1229,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
     voiceTimelinePeakRef.current = 0;
     if (!session) {
       setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
-      return;
+      return composerTextRef.current;
     }
 
-    try {
-      const result = await session.stop();
-      if (!result.spokenText) {
-        onComposerTextChange(voiceBaseTextRef.current);
-      } else {
+    const stopPromise = (async (): Promise<string | null> => {
+      try {
+        const result = await session.stop();
+        if (!result.spokenText) {
+          onComposerTextChange(voiceBaseTextRef.current);
+          return voiceBaseTextRef.current;
+        }
         scrollComposerToEnd();
+        composerInputRef.current?.focus();
+        return result.text;
+      } catch (err) {
+        const msg = formatVoiceDictationError(err);
+        if (msg) {
+          setVoiceError(msg);
+        }
+        return null;
+      } finally {
+        activeVoiceStopPromiseRef.current = null;
+        setIsVoiceTranscribing(false);
+        setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
       }
-      composerInputRef.current?.focus();
-    } catch (err) {
-      const msg = formatVoiceDictationError(err);
-      if (msg) {
-        setVoiceError(msg);
-      }
-    } finally {
-      setIsVoiceTranscribing(false);
-      setVoiceWaveformBars(new Array<number>(VOICE_TIMELINE_BAR_COUNT).fill(0));
-    }
+    })();
+
+    activeVoiceStopPromiseRef.current = stopPromise;
+    return stopPromise;
   };
 
   const handleCopyText = async (key: string, text: string) => {
@@ -1395,9 +1407,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleTriggerSend = () => {
-    if (isVoiceListening) {
-      // Preserve live dictated text already shown in the type bar when sending
-      void cancelVoiceDictation(false);
+    if (isVoiceListening || (isVoiceTranscribing && activeVoiceStopPromiseRef.current)) {
+      if (pendingVoiceSendRef.current) return;
+      pendingVoiceSendRef.current = true;
+      const finalizePromise = isVoiceListening
+        ? stopAndTranscribeVoiceDictation()
+        : (activeVoiceStopPromiseRef.current ?? Promise.resolve(composerTextRef.current));
+      void finalizePromise.then((finalText) => {
+        if (!pendingVoiceSendRef.current) return;
+        pendingVoiceSendRef.current = false;
+        const resolvedText = finalText !== null ? finalText : composerTextRef.current;
+        if (
+          resolvedText.trim() ||
+          resolvedAttachedFiles.length > 0 ||
+          attachedImages.length > 0
+        ) {
+          onSendMessage(resolvedText);
+        }
+      });
+      return;
     }
     onSendMessage();
   };
@@ -1762,7 +1790,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (
-        (composerText.trim() || resolvedAttachedFiles.length > 0 || attachedImages.length > 0) &&
+        (isVoiceListening ||
+          composerText.trim() ||
+          resolvedAttachedFiles.length > 0 ||
+          attachedImages.length > 0) &&
         (!isGenerating || !hasQueuedRequestAnywhere)
       ) {
         handleTriggerSend();
@@ -3557,40 +3588,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
 
               {isGenerating ? (
-                <>
-                  <button
-                    type="button"
-                    data-testid="queue-message-button"
-                    tabIndex={isVoiceListening || isVoiceTranscribing ? -1 : undefined}
-                    onClick={handleTriggerSend}
-                    disabled={
-                      hasQueuedRequestAnywhere ||
-                      (!composerText.trim() &&
-                        resolvedAttachedFiles.length === 0 &&
-                        attachedImages.length === 0)
-                    }
-                    title={
-                      hasQueuedRequestAnywhere
-                        ? '1 request is already queued'
-                        : 'Queue this message to run right after the current response'
-                    }
-                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--lc-surf-line)] bg-[var(--lc-surface)] px-3 text-[12.5px] font-semibold text-[var(--lc-surf-ink)] transition-colors hover:bg-[var(--lc-surf-hover)] disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    <Clock className="h-3.5 w-3.5" />
-                    <span>{hasQueuedRequestAnywhere ? 'Queued (1/1)' : 'Queue'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid={isVoiceListening || isVoiceTranscribing ? undefined : 'composer-stop-button'}
-                    tabIndex={isVoiceListening || isVoiceTranscribing ? -1 : undefined}
-                    onClick={onStopGeneration}
-                    aria-label="Stop generating"
-                    title="Stop generating"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--lc-danger)] text-[var(--lc-danger-contrast)] transition-opacity hover:opacity-90"
-                  >
-                    <Square className="h-3 w-3 fill-current" />
-                  </button>
-                </>
+                <button
+                  type="button"
+                  data-testid={isVoiceListening || isVoiceTranscribing ? undefined : 'composer-stop-button'}
+                  tabIndex={isVoiceListening || isVoiceTranscribing ? -1 : undefined}
+                  onClick={onStopGeneration}
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--lc-danger)] text-[var(--lc-danger-contrast)] transition-opacity hover:opacity-90"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                </button>
               ) : (
                 <button
                   type="button"
@@ -3715,12 +3723,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       data-testid="composer-voice-send-button"
                       onClick={handleTriggerSend}
                       aria-label="Send dictated message"
-                      title="Send message"
+                      title={
+                        isVoiceListening
+                          ? 'Finish transcription and send message'
+                          : isVoiceTranscribing
+                            ? 'Finalizing transcription and sending...'
+                            : 'Send message'
+                      }
                       disabled={
-                        isVoiceTranscribing ||
-                        (!composerText.trim() &&
-                          resolvedAttachedFiles.length === 0 &&
-                          attachedImages.length === 0)
+                        isVoiceTranscribing && !activeVoiceStopPromiseRef.current
                       }
                       className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--lc-accent)] text-[var(--lc-accent-contrast)] transition-all hover:bg-[var(--lc-accent-hover)] disabled:cursor-not-allowed disabled:bg-[var(--lc-surf-hover)] disabled:text-[var(--lc-surf-mute)] disabled:opacity-70"
                     >

@@ -142,7 +142,7 @@ test('ChatView renders Queue button while generating and queued banner with Canc
     onCancelQueuedRequest: () => {},
   };
 
-  // Before queuing: Queue button is active next to Stop
+  // Before queuing: Queue button is intentionally removed from chat bar (queueing is implied via Enter)
   const readyToQueueHtml = renderToStaticMarkup(
     React.createElement(ChatView, {
       ...baseProps,
@@ -150,11 +150,11 @@ test('ChatView renders Queue button while generating and queued banner with Canc
       hasQueuedRequestAnywhere: false,
     }),
   );
-  assert.ok(readyToQueueHtml.includes('data-testid="queue-message-button"'));
-  assert.ok(readyToQueueHtml.includes('>Queue<'));
+  assert.equal(readyToQueueHtml.includes('data-testid="queue-message-button"'), false);
+  assert.ok(readyToQueueHtml.includes('data-testid="composer-stop-button"'));
   assert.equal(readyToQueueHtml.includes('data-testid="queued-request-banner"'), false);
 
-  // With 1 queued request: Banner shows queued prompt + Cancel button, and Queue button caps at 1/1
+  // With 1 queued request: Banner shows queued prompt + Cancel button (no queue button in chat bar)
   const queuedHtml = renderToStaticMarkup(
     React.createElement(ChatView, {
       ...baseProps,
@@ -170,7 +170,7 @@ test('ChatView renders Queue button while generating and queued banner with Canc
   assert.ok(queuedHtml.includes('Queued (runs next):'));
   assert.ok(queuedHtml.includes('Follow up question'));
   assert.ok(queuedHtml.includes('data-testid="cancel-queued-request"'));
-  assert.ok(queuedHtml.includes('Queued (1/1)'));
+  assert.equal(queuedHtml.includes('data-testid="queue-message-button"'), false);
 });
 
 test('ChatView header renders sidebar toggle icons and omits legacy Worker/LM/Model dropdown', () => {

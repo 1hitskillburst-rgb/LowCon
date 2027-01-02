@@ -474,6 +474,13 @@ function readRawBody(req, maxBytes = 20 * 1024 * 1024) {
 }
 
 async function handleVoiceTranscribe(req, res, parsedReqUrl) {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) {
+      controller.abort();
+    }
+  };
+  res.on('close', onClose);
   try {
     const contentType = String(req.headers['content-type'] || '').trim().toLowerCase();
     let wavBuffer = null;
@@ -521,6 +528,9 @@ async function handleVoiceTranscribe(req, res, parsedReqUrl) {
     const whisperOnly =
       req.headers['x-voice-whisper-only'] === '1' ||
       parsedReqUrl.searchParams.get('whisperOnly') === '1';
+    const partial =
+      req.headers['x-voice-partial'] === '1' ||
+      parsedReqUrl.searchParams.get('partial') === '1';
 
     const result = await voiceTranscribe.transcribeWavBuffer(wavBuffer, {
       language,
@@ -528,7 +538,12 @@ async function handleVoiceTranscribe(req, res, parsedReqUrl) {
       whisperModelPath,
       selectedLocalModel,
       whisperOnly,
+      partial,
+      signal: controller.signal,
     });
+    if (result.aborted || controller.signal.aborted || res.destroyed || res.writableEnded) {
+      return;
+    }
     if (!result.ok) {
       sendJson(res, 500, { ok: false, error: result.error || 'Offline transcription failed.' });
       return;
@@ -540,11 +555,15 @@ async function handleVoiceTranscribe(req, res, parsedReqUrl) {
       modelLabel: result.modelLabel,
     });
   } catch (err) {
-    const status = err instanceof HttpError ? err.statusCode : 500;
-    sendJson(res, status, {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    });
+    if (!res.headersSent && !res.destroyed) {
+      const status = err instanceof HttpError ? err.statusCode : 500;
+      sendJson(res, status, {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  } finally {
+    res.off('close', onClose);
   }
 }
 
