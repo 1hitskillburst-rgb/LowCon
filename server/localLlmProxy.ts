@@ -1740,7 +1740,15 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
     } catch (err) {
       if (!res.headersSent) {
         if (!res.destroyed) {
-          res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+          let errMsg = err instanceof Error ? err.message : String(err);
+          if (/fetch failed|econnreset|socket hang up/i.test(errMsg)) {
+            const snap = localGgufRunner.getRuntimeStatus();
+            if (snap.status !== 'ready' || snap.lastError) {
+              const tail = Array.isArray(snap.logs) ? snap.logs.slice(-4).join(' | ') : '';
+              errMsg = `Local llama-server exited unexpectedly during generation${snap.lastError ? ` (${snap.lastError})` : ''}${tail ? `: ${tail}` : ' — free up GPU VRAM or lower context/cache size and retry.'}`;
+            }
+          }
+          res.status(502).json({ error: errMsg });
         }
       } else if (!res.writableEnded) {
         res.end();

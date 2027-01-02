@@ -1049,19 +1049,25 @@ async function spawnAndWaitReady({
   extraArgs = '',
   extraArgsTokens = [],
   autoExtraArgsTokens = [],
+  autoCacheTypeK = null,
+  autoCacheTypeV = null,
+  autoFlashAttention = null,
   startupTimeoutMs,
   signal,
 }) {
   const port = await getFreeLoopbackPort();
+  const launchCacheK = autoCacheTypeK || cacheTypeK;
+  const launchCacheV = autoCacheTypeV || cacheTypeV;
+  const launchFlashAttn = autoFlashAttention || flashAttention;
   const args = buildLlamaServerArgs({
     port,
     modelPath,
     mmprojPath,
     ctxSize,
     gpuLayers,
-    flashAttention,
-    cacheTypeK,
-    cacheTypeV,
+    flashAttention: launchFlashAttn,
+    cacheTypeK: launchCacheK,
+    cacheTypeV: launchCacheV,
     threads,
     batchSize,
     ubatchSize,
@@ -1075,7 +1081,11 @@ async function spawnAndWaitReady({
 
   runnerState.logs = [];
   if (Array.isArray(autoExtraArgsTokens) && autoExtraArgsTokens.length > 0) {
-    appendRunnerLog(`[LowCon Auto-MoE] Applied: ${autoExtraArgsTokens.join(' ')}`);
+    const kvNote =
+      autoCacheTypeK || autoCacheTypeV || autoFlashAttention
+        ? ` | kv=${launchCacheK}/${launchCacheV} fa=${launchFlashAttn}`
+        : '';
+    appendRunnerLog(`[LowCon Auto-MoE] Applied: ${autoExtraArgsTokens.join(' ')}${kvNote}`);
   }
   runnerState.lastError = '';
   runnerState.status = 'starting';
@@ -1310,6 +1320,9 @@ function computeAutoMoePlan({
   availableVramBytes,
   mmprojSizeBytes = 0,
   ctxSize = 16384,
+  cacheTypeK = 'f16',
+  cacheTypeV = 'f16',
+  flashAttention = 'auto',
   moeInfo,
   runtimeCaps,
   userExtraArgsTokens = [],
@@ -1328,14 +1341,22 @@ function computeAutoMoePlan({
     return { applied: false, autoExtraArgsTokens: [], gpuLayersOverride: undefined };
   }
 
+  // Upgrade default f16 KV / auto FA to q8_0 KV + FA on oversized MoE models to save VRAM
+  // and speed up long-context Agent prefill (never overriding explicit user choices).
+  const autoUpgradeKv =
+    cacheTypeK === 'f16' && cacheTypeV === 'f16' && flashAttention === 'auto';
+  const effKvQuantized = autoUpgradeKv || (cacheTypeK !== 'f16' && cacheTypeV !== 'f16');
+
   const availableMiB = Math.floor(availableVramBytes / (1024 * 1024));
   const mmprojMiB = mmprojSizeBytes > 0 ? Math.ceil(mmprojSizeBytes / (1024 * 1024)) : 0;
-  // Reserve headroom for dense/attention/router weights, KV cache, compute buffers, and driver cushion.
-  const kvAndDenseOverheadMiB = Math.max(2048, Math.round((ctxSize / 32768) * 1024) + 1536);
-  const safetyCushionMiB = 600;
-  const rawCacheMiB = availableMiB - mmprojMiB - kvAndDenseOverheadMiB - safetyCushionMiB;
-  // Cap at 70% of free VRAM to stay safely below the Windows shared-VRAM spillover cliff.
-  const maxCacheMiB = Math.floor(availableMiB * 0.7);
+  // Measured on Qwen4-35B-A3B (UD-IQ4_XS + mmproj-F16 + 32K ctx): non-cache VRAM is ~2,900 MiB
+  // dense/CUDA/compute + mmproj + KV cache, plus ~170-220 MiB spike during 13K+ Agent prefill.
+  const denseAndComputeMiB = 2944;
+  const kvMiB = Math.round((Math.max(4096, ctxSize) / 32768) * (effKvQuantized ? 448 : 832));
+  // Keep ~1 GiB free headroom for Windows desktop GPU apps (Overlay/Wallpaper/Electron) & spikes.
+  const safetyCushionMiB = 1024;
+  const rawCacheMiB = availableMiB - mmprojMiB - denseAndComputeMiB - kvMiB - safetyCushionMiB;
+  const maxCacheMiB = Math.floor(availableMiB * 0.65);
   const cacheMiB = Math.max(0, Math.min(maxCacheMiB, Math.floor(rawCacheMiB / 512) * 512));
 
   const autoTokens = [];
@@ -1363,6 +1384,9 @@ function computeAutoMoePlan({
     autoExtraArgsTokens: autoTokens,
     gpuLayersOverride: 999,
     cacheMiB: runtimeCaps && runtimeCaps.supportsMoeCache && cacheMiB >= 1024 ? cacheMiB : 0,
+    ...(autoUpgradeKv
+      ? { autoCacheTypeK: 'q8_0', autoCacheTypeV: 'q8_0', autoFlashAttention: 'on' }
+      : {}),
   };
 }
 
@@ -1372,6 +1396,9 @@ async function computeSafeLaunchPlan({
   targetContextLength,
   minRequiredContextLength,
   gpuLayers,
+  cacheTypeK = 'f16',
+  cacheTypeV = 'f16',
+  flashAttention = 'auto',
   extraArgsTokens = [],
   runtime = null,
 }) {
@@ -1423,6 +1450,9 @@ async function computeSafeLaunchPlan({
       availableVramBytes,
       mmprojSizeBytes,
       ctxSize: desired,
+      cacheTypeK,
+      cacheTypeV,
+      flashAttention,
       moeInfo,
       runtimeCaps,
       userExtraArgsTokens: extraArgsTokens,
@@ -1432,6 +1462,9 @@ async function computeSafeLaunchPlan({
         ctxSize: desired,
         gpuLayers: autoMoe.gpuLayersOverride ?? 999,
         autoExtraArgsTokens: autoMoe.autoExtraArgsTokens,
+        autoCacheTypeK: autoMoe.autoCacheTypeK || null,
+        autoCacheTypeV: autoMoe.autoCacheTypeV || null,
+        autoFlashAttention: autoMoe.autoFlashAttention || null,
       };
     }
   }
@@ -1594,6 +1627,8 @@ async function ensureModelLoadedInternal({
 
   if (runnerState.child || runnerState.pid) {
     await stopRunnerInternal();
+    lmStudioContext.invalidateVramCache();
+    await new Promise((r) => setTimeout(r, 250));
   }
 
   const launchPlan = await computeSafeLaunchPlan({
@@ -1602,6 +1637,9 @@ async function ensureModelLoadedInternal({
     targetContextLength: requestedCtx,
     minRequiredContextLength,
     gpuLayers: opts.requestedGpuLayers,
+    cacheTypeK: opts.cacheTypeK,
+    cacheTypeV: opts.cacheTypeV,
+    flashAttention: opts.flashAttention,
     extraArgsTokens: extraCheck.tokens,
     runtime,
   });
@@ -1623,6 +1661,9 @@ async function ensureModelLoadedInternal({
     extraArgs: extraCheck.canonical,
     extraArgsTokens: extraCheck.tokens,
     autoExtraArgsTokens: launchPlan.autoExtraArgsTokens || [],
+    autoCacheTypeK: launchPlan.autoCacheTypeK || null,
+    autoCacheTypeV: launchPlan.autoCacheTypeV || null,
+    autoFlashAttention: launchPlan.autoFlashAttention || null,
     startupTimeoutMs,
     signal,
   });
@@ -1676,6 +1717,9 @@ async function ensureModelLoadedInternal({
       extraArgs: extraCheck.canonical,
       extraArgsTokens: extraCheck.tokens,
       autoExtraArgsTokens: fallbackAutoTokens,
+      autoCacheTypeK: launchPlan.autoCacheTypeK || null,
+      autoCacheTypeV: launchPlan.autoCacheTypeV || null,
+      autoFlashAttention: launchPlan.autoFlashAttention || null,
       startupTimeoutMs,
       signal,
     });

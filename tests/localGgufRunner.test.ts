@@ -1714,25 +1714,47 @@ test('computeAutoMoePlan and resolveAutoContextLimit auto-tune oversized MoE and
     supportsPle: false,
   };
 
-  // 12 GB RTX 5070 (~11.4 GiB free), 30 GiB Qwen4-35B-A3B + 858 MiB mmproj at 32K ctx
+  // 12 GB RTX 5070 (~11.0 GiB free), 30 GiB Qwen4-35B-A3B + 858 MiB mmproj at 32K ctx
   const plan = localGgufRunner.computeAutoMoePlan({
     modelSizeBytes: 30 * 1024 ** 3,
-    availableVramBytes: 11.4 * 1024 ** 3,
+    availableVramBytes: 11.0 * 1024 ** 3,
     mmprojSizeBytes: 858 * 1024 ** 2,
     ctxSize: 32768,
+    cacheTypeK: 'f16',
+    cacheTypeV: 'f16',
+    flashAttention: 'auto',
     moeInfo: qwen4Moe,
     runtimeCaps: capsModern,
     userExtraArgsTokens: [],
   });
   assert.equal(plan.applied, true);
   assert.equal(plan.gpuLayersOverride, 999);
+  assert.equal(plan.autoCacheTypeK, 'q8_0');
+  assert.equal(plan.autoCacheTypeV, 'q8_0');
+  assert.equal(plan.autoFlashAttention, 'on');
   assert.ok(plan.autoExtraArgsTokens.includes('-ot'));
   assert.ok(plan.autoExtraArgsTokens.includes('per_layer_token_embd=CPU'));
   assert.ok(plan.autoExtraArgsTokens.includes('--lazy-mode'));
   assert.ok(plan.autoExtraArgsTokens.includes('-cmoe'));
   assert.ok(plan.autoExtraArgsTokens.includes('--moe-cache-mib'));
   assert.ok(plan.autoExtraArgsTokens.includes('--moe-cache-cpu-share'));
-  assert.ok(plan.cacheMiB >= 4096 && plan.cacheMiB <= 8192, `Expected sensible cacheMiB, got ${plan.cacheMiB}`);
+  assert.ok(plan.cacheMiB >= 4608 && plan.cacheMiB <= 6144, `Expected safe cacheMiB with >=1 GiB cushion, got ${plan.cacheMiB}`);
+
+  // Explicit KV cache / FA choice is respected without auto-upgrading
+  const explicitKvPlan = localGgufRunner.computeAutoMoePlan({
+    modelSizeBytes: 30 * 1024 ** 3,
+    availableVramBytes: 11.0 * 1024 ** 3,
+    mmprojSizeBytes: 858 * 1024 ** 2,
+    ctxSize: 32768,
+    cacheTypeK: 'q4_0',
+    cacheTypeV: 'q4_0',
+    flashAttention: 'on',
+    moeInfo: qwen4Moe,
+    runtimeCaps: capsModern,
+    userExtraArgsTokens: [],
+  });
+  assert.equal(explicitKvPlan.autoCacheTypeK, undefined);
+  assert.equal(explicitKvPlan.autoFlashAttention, undefined);
 
   // Older runtime without --moe-cache-mib / --lazy-mode falls back cleanly to -ot + -cmoe
   const legacyPlan = localGgufRunner.computeAutoMoePlan({
