@@ -49,6 +49,7 @@ import type {
   EffortLevel,
   GgufFlashAttentionMode,
   GgufKvCacheType,
+  GgufEffortSupport,
   GgufKvGeometry,
   GgufRuntimeFamily,
   GpuLayersSetting,
@@ -75,6 +76,7 @@ export interface DiscoveredGgufModel {
   tensorCount?: number;
   kvGeometry?: GgufKvGeometry;
   chatTemplate?: string;
+  effortSupport?: GgufEffortSupport;
   inferredTemplateType: ChatTemplateType;
   shardCount: number;
 }

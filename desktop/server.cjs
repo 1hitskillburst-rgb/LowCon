@@ -7,6 +7,7 @@ const projectTools = require('./projectTools.cjs');
 const mcpBridge = require('./mcpBridge.cjs');
 const lmStudioContext = require('./lmStudioContext.cjs');
 const ggufScanner = require('./ggufScanner.cjs');
+const localEffortControl = require('./localEffortControl.cjs');
 const localGgufRunner = require('./localGgufRunner.cjs');
 const localImageRunner = require('./localImageRunner.cjs');
 const workspaceSync = require('./workspaceSync.cjs');
@@ -982,9 +983,11 @@ async function handleChatProxy(req, res) {
     let origin = base ? new URL(base).origin : 'http://127.0.0.1';
     let effectiveModel = modelName;
     let loadedCpuKv = false;
+    let resolvedGgufModelPath = '';
 
     if (isManagedLowconLocal) {
       const targetModelPath = localFilePath || runnerSnapshot.modelPath;
+      resolvedGgufModelPath = targetModelPath;
       const loadRes = await localGgufRunner.ensureModelLoaded({
         modelPath: targetModelPath,
         mmprojPath: mmprojPath || (localFilePath ? '' : runnerSnapshot.mmprojPath),
@@ -1060,13 +1063,44 @@ async function handleChatProxy(req, res) {
         ? Math.min(2, Math.max(0.5, body.repeat_penalty))
         : undefined;
 
+    const maxTokens =
+      typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
+        ? Math.min(131072, Math.max(16, Math.floor(body.max_tokens)))
+        : 512;
+
+    const effortParams =
+      isManagedLowconLocal && reasoningEffort
+        ? localEffortControl.buildLlamaServerEffortParams({
+            effortLevel: reasoningEffort,
+            maxTokens,
+            effortSupport: localEffortControl.inspectModelEffortSupport(
+              resolvedGgufModelPath,
+              ggufScanner,
+            ),
+          })
+        : reasoningEffort
+          ? { reasoningEffort }
+          : {};
+
     let activeOverrides = {};
     const dispatchUpstream = (requestModel, overrides = {}, attemptSignal = controller.signal) => {
       activeOverrides = overrides;
       const hasTools = Boolean(tools && tools.length > 0);
       const safeMessages = lmStudioContext.sanitizeMessagesForUpstream(messages, { hasTools });
       const effStop = !overrides.omitStop && stop && stop.length > 0 ? stop : undefined;
-      const effReasoningEffort = !overrides.omitReasoningEffort ? reasoningEffort : undefined;
+      const effReasoningEffort = !overrides.omitReasoningEffort
+        ? effortParams.reasoningEffort
+        : undefined;
+      const effReasoningBudget = !overrides.omitReasoningBudget
+        ? effortParams.reasoningBudgetTokens
+        : undefined;
+      const effReasoningBudgetMessage =
+        !overrides.omitReasoningBudget && effReasoningBudget !== undefined && effReasoningBudget > 0
+          ? effortParams.reasoningBudgetMessage
+          : undefined;
+      const effChatTemplateKwargs = !overrides.omitChatTemplateKwargs
+        ? effortParams.chatTemplateKwargs
+        : undefined;
       const effToolChoice = !overrides.omitToolChoice ? toolChoice : undefined;
       const includePenalties = !overrides.omitRepetitionPenalties;
       return fetch(url, {
@@ -1092,13 +1126,15 @@ async function handleChatProxy(req, res) {
           ...(includePenalties && repeatPenalty !== undefined
             ? { repeat_penalty: repeatPenalty }
             : {}),
-          max_tokens:
-            typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
-              ? Math.min(131072, Math.max(16, Math.floor(body.max_tokens)))
-              : 512,
+          max_tokens: maxTokens,
           stream,
           ...(effStop ? { stop: effStop } : {}),
           ...(effReasoningEffort ? { reasoning_effort: effReasoningEffort } : {}),
+          ...(effReasoningBudget !== undefined ? { reasoning_budget_tokens: effReasoningBudget } : {}),
+          ...(effReasoningBudgetMessage
+            ? { reasoning_budget_message: effReasoningBudgetMessage }
+            : {}),
+          ...(effChatTemplateKwargs ? { chat_template_kwargs: effChatTemplateKwargs } : {}),
           ...(hasTools ? { tools } : {}),
           ...(effToolChoice !== undefined ? { tool_choice: effToolChoice } : {}),
         }),
@@ -1163,28 +1199,53 @@ async function handleChatProxy(req, res) {
 
         if (
           (!candidate.ok || !candidate.body) &&
-          (candidate.status === 400 || candidate.status === 422) &&
+          (candidate.status === 400 || candidate.status === 422 || candidate.status === 500) &&
           !lmStudioContext.parseExceedContextError(text).isContextError
         ) {
           const lowerErr = text.toLowerCase();
           const hasOptionalExt = Boolean(
-            reasoningEffort ||
+            effortParams.reasoningEffort ||
+              effortParams.reasoningBudgetTokens !== undefined ||
+              effortParams.chatTemplateKwargs ||
               (stop && stop.length > 0) ||
               toolChoice !== undefined ||
               frequencyPenalty !== undefined ||
               presencePenalty !== undefined ||
               repeatPenalty !== undefined,
           );
-          const mentionsOptionalParam =
-            /reasoning[_ -]?effort|tool_choice|\bstop\b|repeat[_ -]?penalty|frequency[_ -]?penalty|presence[_ -]?penalty|extra_forbidden|unrecognized|unknown field|invalid value|unexpected keyword/i.test(
+          const mentionsEffortOrBudget =
+            /reasoning[_ -]?effort|unexpected reasoning effort|unsupported reasoning_effort|reasoning_effort_rejected|reasoning[_ -]?budget|thinking[_ -]?budget|chat[_ -]?template[_ -]?kwargs/i.test(
               lowerErr,
             );
-          if (hasOptionalExt && (mentionsOptionalParam || candidate.status === 422)) {
+          const mentionsOptionalParam =
+            mentionsEffortOrBudget ||
+            /tool_choice|\bstop\b|repeat[_ -]?penalty|frequency[_ -]?penalty|presence[_ -]?penalty|extra_forbidden|unrecognized|unknown field|invalid value|unexpected keyword/i.test(
+              lowerErr,
+            );
+          const shouldRetry =
+            hasOptionalExt &&
+            (candidate.status === 500
+              ? mentionsEffortOrBudget
+              : mentionsOptionalParam || candidate.status === 422);
+          if (shouldRetry) {
             candidate = await dispatchUpstream(
               effectiveModel,
               {
-                omitReasoningEffort: true,
-                omitStop: true,
+                omitReasoningEffort:
+                  candidate.status === 500
+                    ? /reasoning[_ -]?effort|unexpected reasoning effort|unsupported reasoning_effort|reasoning_effort_rejected/i.test(
+                        lowerErr,
+                      )
+                    : true,
+                omitReasoningBudget:
+                  /reasoning[_ -]?budget|thinking[_ -]?budget|extra_forbidden|unrecognized|unknown field|unexpected keyword/i.test(
+                    lowerErr,
+                  ) || candidate.status === 422,
+                omitChatTemplateKwargs:
+                  /chat[_ -]?template[_ -]?kwargs|extra_forbidden|unrecognized|unknown field|unexpected keyword/i.test(
+                    lowerErr,
+                  ) || candidate.status === 422,
+                omitStop: candidate.status !== 500,
                 omitToolChoice: /tool_choice/i.test(lowerErr) || candidate.status === 422,
                 omitRepetitionPenalties:
                   /repeat[_ -]?penalty|frequency[_ -]?penalty|presence[_ -]?penalty|extra_forbidden|unrecognized|unknown field|unexpected keyword/i.test(

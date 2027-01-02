@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { detectEffortSupportFromTemplate } = require('./localEffortControl.cjs');
 
 const GGUF_MAGIC = Buffer.from([0x47, 0x47, 0x55, 0x46]); // "GGUF"
 const DEFAULT_MAX_SCAN_DEPTH = 6;
@@ -480,6 +481,7 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
     typeof kvMap.get('tokenizer.chat_template') === 'string'
       ? kvMap.get('tokenizer.chat_template')
       : undefined;
+  const effortSupport = detectEffortSupportFromTemplate(chatTemplate);
 
   const getArchVal = (suffix) => {
     let val = kvMap.get(`${architecture}.${suffix}`);
@@ -652,6 +654,7 @@ function parseGgufHeaderFromBuffer(buffer, totalFileSize, defaultName) {
     fileSizeBytes: totalFileSize,
     tensorCount,
     chatTemplate,
+    effortSupport,
     inferredTemplateType: inferChatTemplateFromArchitecture(architecture, chatTemplate),
     version,
     isProjector,
@@ -1144,6 +1147,7 @@ function scanGgufFolder(rootDir, options = {}) {
       tensorCount: parsed ? parsed.tensorCount : undefined,
       kvGeometry: parsed ? parsed.kvGeometry : undefined,
       chatTemplate: parsed ? parsed.chatTemplate : undefined,
+      effortSupport: parsed ? parsed.effortSupport : undefined,
       inferredTemplateType: parsed
         ? parsed.inferredTemplateType
         : inferChatTemplateFromArchitecture('unknown'),

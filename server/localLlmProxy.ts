@@ -109,11 +109,60 @@ const ggufScanner = require('../desktop/ggufScanner.cjs') as {
       fileSizeBytes: number;
       tensorCount?: number;
       chatTemplate?: string;
+      effortSupport?: {
+        supportsThinking: boolean;
+        supportsReasoningEffort: boolean;
+        allowedReasoningEfforts?: string[];
+        supportsEnableThinking: boolean;
+        enableThinkingDefault?: boolean;
+        supportsMediumEffort: boolean;
+      };
       inferredTemplateType: string;
       shardCount: number;
     }>;
     mmprojFiles: Array<{ path: string; relativePath: string; filename: string; sizeBytes: number }>;
     excludedCount: number;
+  };
+  parseGgufHeaderFromFile: (filePath: string) => {
+    chatTemplate?: string;
+    effortSupport?: {
+      supportsThinking: boolean;
+      supportsReasoningEffort: boolean;
+      allowedReasoningEfforts?: string[];
+      supportsEnableThinking: boolean;
+      enableThinkingDefault?: boolean;
+      supportsMediumEffort: boolean;
+    };
+  } | null;
+};
+const localEffortControl = require('../desktop/localEffortControl.cjs') as {
+  inspectModelEffortSupport: (
+    modelPath: string,
+    scanner: typeof ggufScanner,
+  ) => {
+    supportsThinking: boolean;
+    supportsReasoningEffort: boolean;
+    allowedReasoningEfforts?: string[];
+    supportsEnableThinking: boolean;
+    enableThinkingDefault?: boolean;
+    supportsMediumEffort: boolean;
+  } | null;
+  buildLlamaServerEffortParams: (params: {
+    effortLevel: string;
+    maxTokens: number;
+    effortSupport: {
+      supportsThinking: boolean;
+      supportsReasoningEffort: boolean;
+      allowedReasoningEfforts?: string[];
+      supportsEnableThinking: boolean;
+      enableThinkingDefault?: boolean;
+      supportsMediumEffort: boolean;
+    } | null;
+  }) => {
+    reasoningEffort?: string;
+    reasoningBudgetTokens?: number;
+    reasoningBudgetMessage?: string;
+    chatTemplateKwargs?: Record<string, unknown>;
   };
 };
 const localGgufRunner = require('../desktop/localGgufRunner.cjs') as {
@@ -1140,8 +1189,10 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
       );
       let effectiveModel = model;
       let loadedCpuKv = false;
+      let resolvedGgufModelPath = '';
       if (isManagedLowconLocal) {
         const targetModelPath = localFilePath || runnerSnapshot.modelPath;
+        resolvedGgufModelPath = targetModelPath;
         const loadRes = await localGgufRunner.ensureModelLoaded({
           modelPath: targetModelPath,
           mmprojPath: mmprojPath || (localFilePath ? '' : runnerSnapshot.mmprojPath),
@@ -1201,8 +1252,24 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
       const parsedTarget = new URL(url);
       const transport = parsedTarget.protocol === 'https:' ? https : http;
 
+      const effortParams =
+        isManagedLowconLocal && reasoningEffort
+          ? localEffortControl.buildLlamaServerEffortParams({
+              effortLevel: reasoningEffort,
+              maxTokens,
+              effortSupport: localEffortControl.inspectModelEffortSupport(
+                resolvedGgufModelPath,
+                ggufScanner,
+              ),
+            })
+          : reasoningEffort
+            ? { reasoningEffort }
+            : {};
+
       type ChatDispatchOverrides = {
         omitReasoningEffort?: boolean;
+        omitReasoningBudget?: boolean;
+        omitChatTemplateKwargs?: boolean;
         omitStop?: boolean;
         omitToolChoice?: boolean;
         omitRepetitionPenalties?: boolean;
@@ -1217,7 +1284,19 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
         const hasTools = Boolean(tools && tools.length > 0);
         const safeMessages = lmStudioContext.sanitizeMessagesForUpstream(messages, { hasTools });
         const effStop = !overrides?.omitStop && stop && stop.length > 0 ? stop : undefined;
-        const effReasoningEffort = !overrides?.omitReasoningEffort ? reasoningEffort : undefined;
+        const effReasoningEffort = !overrides?.omitReasoningEffort
+          ? effortParams.reasoningEffort
+          : undefined;
+        const effReasoningBudget = !overrides?.omitReasoningBudget
+          ? effortParams.reasoningBudgetTokens
+          : undefined;
+        const effReasoningBudgetMessage =
+          !overrides?.omitReasoningBudget && effReasoningBudget !== undefined && effReasoningBudget > 0
+            ? effortParams.reasoningBudgetMessage
+            : undefined;
+        const effChatTemplateKwargs = !overrides?.omitChatTemplateKwargs
+          ? effortParams.chatTemplateKwargs
+          : undefined;
         const effToolChoice = !overrides?.omitToolChoice ? toolChoice : undefined;
         const includePenalties = !overrides?.omitRepetitionPenalties;
         const requestBody = JSON.stringify({
@@ -1238,6 +1317,11 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
           stream,
           ...(effStop ? { stop: effStop } : {}),
           ...(effReasoningEffort ? { reasoning_effort: effReasoningEffort } : {}),
+          ...(effReasoningBudget !== undefined ? { reasoning_budget_tokens: effReasoningBudget } : {}),
+          ...(effReasoningBudgetMessage
+            ? { reasoning_budget_message: effReasoningBudgetMessage }
+            : {}),
+          ...(effChatTemplateKwargs ? { chat_template_kwargs: effChatTemplateKwargs } : {}),
           ...(hasTools ? { tools } : {}),
           ...(effToolChoice !== undefined ? { tool_choice: effToolChoice } : {}),
         });
@@ -1357,28 +1441,54 @@ export function createLocalLlmProxyRouter(options: LocalLlmProxyOptions = {}): R
         }
 
         // Compatibility retry: some local servers / LM Studio builds reject `reasoning_effort`,
-        // `stop`, or `tool_choice` with HTTP 400/422. Retry cleanly without optional extensions.
+        // `reasoning_budget_tokens`, `chat_template_kwargs`, `stop`, or `tool_choice` (HTTP 400/422,
+        // or HTTP 500 when a Jinja template raises on an unsupported reasoning_effort).
         if (
-          (upstreamStatus === 400 || upstreamStatus === 422) &&
+          (upstreamStatus === 400 || upstreamStatus === 422 || upstreamStatus === 500) &&
           !lmStudioContext.parseExceedContextError(errText).isContextError
         ) {
           const lowerErr = errText.toLowerCase();
           const hasOptionalExt = Boolean(
-            reasoningEffort ||
+            effortParams.reasoningEffort ||
+              effortParams.reasoningBudgetTokens !== undefined ||
+              effortParams.chatTemplateKwargs ||
               (stop && stop.length > 0) ||
               toolChoice !== undefined ||
               frequencyPenalty !== undefined ||
               presencePenalty !== undefined ||
               repeatPenalty !== undefined,
           );
-          const mentionsOptionalParam =
-            /reasoning[_ -]?effort|tool_choice|\bstop\b|repeat[_ -]?penalty|frequency[_ -]?penalty|presence[_ -]?penalty|extra_forbidden|unrecognized|unknown field|invalid value|unexpected keyword/i.test(
+          const mentionsEffortOrBudget =
+            /reasoning[_ -]?effort|unexpected reasoning effort|unsupported reasoning_effort|reasoning_effort_rejected|reasoning[_ -]?budget|thinking[_ -]?budget|chat[_ -]?template[_ -]?kwargs/i.test(
               lowerErr,
             );
-          if (hasOptionalExt && (mentionsOptionalParam || upstreamStatus === 422)) {
+          const mentionsOptionalParam =
+            mentionsEffortOrBudget ||
+            /tool_choice|\bstop\b|repeat[_ -]?penalty|frequency[_ -]?penalty|presence[_ -]?penalty|extra_forbidden|unrecognized|unknown field|invalid value|unexpected keyword/i.test(
+              lowerErr,
+            );
+          const shouldRetry =
+            hasOptionalExt &&
+            (upstreamStatus === 500
+              ? mentionsEffortOrBudget
+              : mentionsOptionalParam || upstreamStatus === 422);
+          if (shouldRetry) {
             candidateRes = await dispatchUpstreamChat(effectiveModel, {
-              omitReasoningEffort: true,
-              omitStop: true,
+              omitReasoningEffort:
+                upstreamStatus === 500
+                  ? /reasoning[_ -]?effort|unexpected reasoning effort|unsupported reasoning_effort|reasoning_effort_rejected/i.test(
+                      lowerErr,
+                    )
+                  : true,
+              omitReasoningBudget:
+                /reasoning[_ -]?budget|thinking[_ -]?budget|extra_forbidden|unrecognized|unknown field|unexpected keyword/i.test(
+                  lowerErr,
+                ) || upstreamStatus === 422,
+              omitChatTemplateKwargs:
+                /chat[_ -]?template[_ -]?kwargs|extra_forbidden|unrecognized|unknown field|unexpected keyword/i.test(
+                  lowerErr,
+                ) || upstreamStatus === 422,
+              omitStop: upstreamStatus !== 500,
               omitToolChoice: /tool_choice/i.test(lowerErr) || upstreamStatus === 422,
               omitRepetitionPenalties:
                 /repeat[_ -]?penalty|frequency[_ -]?penalty|presence[_ -]?penalty|extra_forbidden|unrecognized|unknown field|unexpected keyword/i.test(

@@ -377,6 +377,15 @@ export interface MemoryNote {
   updatedAt: number;
 }
 
+export interface GgufEffortSupport {
+  supportsThinking: boolean;
+  supportsReasoningEffort: boolean;
+  allowedReasoningEfforts?: string[];
+  supportsEnableThinking: boolean;
+  enableThinkingDefault?: boolean;
+  supportsMediumEffort: boolean;
+}
+
 export interface GgufKvGeometry {
   blockCount: number;
   headCountKv: number;
@@ -400,6 +409,7 @@ export interface ModelProfile {
   mmprojPath?: string;
   mmprojSizeBytes?: number;
   kvGeometry?: GgufKvGeometry;
+  effortSupport?: GgufEffortSupport;
   backendType: BackendType;
   architecture: string;
   quantization: string;
