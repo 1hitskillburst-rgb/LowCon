@@ -67,6 +67,7 @@ const ALLOWED_BOOL_FLAGS = new Set([
   '-sp',
   '--cpu-moe',
   '-cmoe',
+  '--moe-cache-fit',
   '--check-tensors',
 ]);
 
@@ -96,6 +97,25 @@ const ALLOWED_VALUE_FLAGS = new Set([
   '-ts',
   '--n-cpu-moe',
   '-ncmoe',
+  '--n-cpu-ffn',
+  '-ncffn',
+  '--moe-cache-mib',
+  '--moe-cache-host-mib',
+  '--moe-cache-cpu-share',
+  '--load-mode',
+  '-lm',
+  '--lazy-mode',
+  '-lzm',
+  '--ple',
+  '--shard',
+  '--fit',
+  '-fit',
+  '--fit-target',
+  '-fitt',
+  '--fit-ctx',
+  '-fitc',
+  '--fit-device-limit',
+  '--fit-unified-limit',
   '--defrag-thold',
   '-dt',
   '--cache-reuse',
@@ -436,6 +456,20 @@ export function validateExtraArgsClient(
       if (inlineVal === undefined) idx += 1;
       if (val === undefined || val === '' || (val.startsWith('--') && !/^-\d/.test(val))) {
         return { ok: false, error: `Flag '${flag}' requires a value.` };
+      }
+      if (flag === '--ple' || flag === '--shard') {
+        const shardPaths = val
+          .split(',')
+          .map((p) => p.trim())
+          .filter(Boolean);
+        if (shardPaths.length === 0) {
+          return { ok: false, error: `Flag '${flag}' requires at least one .gguf file path.` };
+        }
+        for (const sp of shardPaths) {
+          if (!/\.gguf$/i.test(sp)) {
+            return { ok: false, error: `Flag '${flag}' path must end in .gguf: ${sp}` };
+          }
+        }
       }
       normalized.push(flag, val);
       continue;

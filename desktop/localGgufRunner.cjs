@@ -56,6 +56,7 @@ const ALLOWED_EXTRA_BOOL_FLAGS = new Set([
   '-sp',
   '--cpu-moe',
   '-cmoe',
+  '--moe-cache-fit',
   '--check-tensors',
 ]);
 
@@ -85,6 +86,25 @@ const ALLOWED_EXTRA_VALUE_FLAGS = new Set([
   '-ts',
   '--n-cpu-moe',
   '-ncmoe',
+  '--n-cpu-ffn',
+  '-ncffn',
+  '--moe-cache-mib',
+  '--moe-cache-host-mib',
+  '--moe-cache-cpu-share',
+  '--load-mode',
+  '-lm',
+  '--lazy-mode',
+  '-lzm',
+  '--ple',
+  '--shard',
+  '--fit',
+  '-fit',
+  '--fit-target',
+  '-fitt',
+  '--fit-ctx',
+  '-fitc',
+  '--fit-device-limit',
+  '--fit-unified-limit',
   '--defrag-thold',
   '-dt',
   '--cache-reuse',
@@ -817,6 +837,20 @@ function parseAndValidateExtraArgs(rawExtraArgs) {
       if (val === undefined || val === '' || (val.startsWith('--') && !/^-\d/.test(val))) {
         return { ok: false, error: `Flag '${flag}' requires a value.` };
       }
+      if (flag === '--ple' || flag === '--shard') {
+        const shardPaths = val
+          .split(',')
+          .map((p) => p.trim())
+          .filter(Boolean);
+        if (shardPaths.length === 0) {
+          return { ok: false, error: `Flag '${flag}' requires at least one .gguf file path.` };
+        }
+        for (const sp of shardPaths) {
+          if (!/\.gguf$/i.test(sp)) {
+            return { ok: false, error: `Flag '${flag}' path must end in .gguf: ${sp}` };
+          }
+        }
+      }
       normalized.push(flag, val);
       continue;
     }
@@ -1163,11 +1197,67 @@ async function spawnAndWaitReady({
   return { ok: false, error: timeoutMsg };
 }
 
+const MOE_OR_OFFLOAD_FLAGS = new Set([
+  '--cpu-moe',
+  '-cmoe',
+  '--n-cpu-moe',
+  '-ncmoe',
+  '--n-cpu-ffn',
+  '-ncffn',
+  '--moe-cache-mib',
+  '--moe-cache-host-mib',
+  '--moe-cache-cpu-share',
+  '--moe-cache-fit',
+  '--override-tensor',
+  '-ot',
+  '--lazy-mode',
+  '-lzm',
+  '--fit',
+  '-fit',
+  '--fit-device-limit',
+  '--fit-unified-limit',
+]);
+
+function hasMoEOrOffloadExtraArgs(extraArgsTokens) {
+  if (!Array.isArray(extraArgsTokens) || extraArgsTokens.length === 0) return false;
+  return extraArgsTokens.some((tok) => MOE_OR_OFFLOAD_FLAGS.has(tok));
+}
+
+function validateExtraShardPaths(extraArgsTokens) {
+  if (!Array.isArray(extraArgsTokens) || extraArgsTokens.length === 0) {
+    return { ok: true };
+  }
+  for (let i = 0; i < extraArgsTokens.length; i += 1) {
+    const tok = extraArgsTokens[i];
+    if (tok !== '--ple' && tok !== '--shard') continue;
+    const rawVal = extraArgsTokens[i + 1] || '';
+    const parts = rawVal
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    for (const part of parts) {
+      const resolved = normalizePathSafe(part);
+      if (!/\.gguf$/i.test(resolved)) {
+        return { ok: false, error: `Shard/PLE file must end in .gguf: ${resolved}` };
+      }
+      try {
+        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+          return { ok: false, error: `Shard/PLE file not found: ${resolved}` };
+        }
+      } catch {
+        return { ok: false, error: `Shard/PLE file cannot be accessed: ${resolved}` };
+      }
+    }
+  }
+  return { ok: true };
+}
+
 async function computeSafeLaunchPlan({
   modelPath,
   targetContextLength,
   minRequiredContextLength,
   gpuLayers,
+  extraArgsTokens = [],
 }) {
   const desired =
     typeof targetContextLength === 'number' && Number.isFinite(targetContextLength) && targetContextLength >= 256
@@ -1178,6 +1268,12 @@ async function computeSafeLaunchPlan({
   if (typeof gpuLayers === 'number' && Number.isFinite(gpuLayers)) {
     const clampedNgl = Math.max(0, Math.min(999, Math.floor(gpuLayers)));
     return { ctxSize: desired, gpuLayers: clampedNgl };
+  }
+
+  // When MoE CPU offload, GPU expert caching, tensor overrides, or lazy PLE loading are set,
+  // total file size on disk does not reflect VRAM usage — preserve the requested context length.
+  if (hasMoEOrOffloadExtraArgs(extraArgsTokens)) {
+    return { ctxSize: desired, gpuLayers: 'auto' };
   }
 
   const nvidiaVram = await lmStudioContext.queryNvidiaFreeVramBytes().catch(() => null);
@@ -1264,6 +1360,10 @@ async function ensureModelLoadedInternal({
   if (!extraCheck.ok) {
     return { ok: false, error: extraCheck.error };
   }
+  const shardCheck = validateExtraShardPaths(extraCheck.tokens);
+  if (!shardCheck.ok) {
+    return { ok: false, error: shardCheck.error };
+  }
 
   const preferredFamily =
     llamaServerPath && String(llamaServerPath).trim()
@@ -1349,6 +1449,7 @@ async function ensureModelLoadedInternal({
     targetContextLength: requestedCtx,
     minRequiredContextLength,
     gpuLayers: opts.requestedGpuLayers,
+    extraArgsTokens: extraCheck.tokens,
   });
 
   let attempt = await spawnAndWaitReady({
@@ -1468,6 +1569,7 @@ module.exports = {
   findLlamaServerBinary,
   getManagedRuntimeRootDir,
   getRuntimeStatus,
+  hasMoEOrOffloadExtraArgs,
   inferRequiredRuntimeFamily,
   normalizeLoadOptions,
   parseAndValidateExtraArgs,
@@ -1475,4 +1577,5 @@ module.exports = {
   shouldReloadRunner,
   stopRunner,
   validateDraftModelPath,
+  validateExtraShardPaths,
 };

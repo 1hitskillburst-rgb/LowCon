@@ -978,7 +978,8 @@ test('localGgufRunner buildLlamaServerArgs emits KV cache, FA auto-upgrade, thre
   assert.equal(defArgs.includes('-ctv'), false);
 });
 
-test('localGgufRunner extraArgs blocks host/port/network/shell/managed flags and allows safe tuning flags', () => {
+test('localGgufRunner extraArgs blocks host/port/network/shell/managed flags and allows safe tuning flags', async () => {
+  const { validateExtraArgsClient } = await import('../src/core/localGgufConfig.ts');
   for (const bad of [
     '--host 0.0.0.0',
     '-H 0.0.0.0',
@@ -1005,6 +1006,20 @@ test('localGgufRunner extraArgs blocks host/port/network/shell/managed flags and
   if (good.ok) {
     assert.deepEqual(good.tokens, ['--mlock', '--cache-ram', '2048', '--spec-draft-n-max', '4']);
   }
+
+  // Qwen4 / MoE caching & lazy PLE flags pass both server and client allowlists
+  const moeArgs =
+    '-cmoe --moe-cache-mib 8192 --moe-cache-host-mib 4096 --moe-cache-cpu-share 0.25 --moe-cache-fit -ot per_layer_token_embd=CPU --load-mode mmap --lazy-mode on --ple C:\\models\\qwen4-engram.gguf --fit on --fit-ctx 32768';
+  const moeServer = localGgufRunner.parseAndValidateExtraArgs(moeArgs);
+  assert.equal(moeServer.ok, true, moeServer.error);
+  const moeClient = validateExtraArgsClient(moeArgs);
+  assert.equal(moeClient.ok, true);
+  assert.equal(localGgufRunner.hasMoEOrOffloadExtraArgs(moeServer.tokens), true);
+  assert.equal(localGgufRunner.hasMoEOrOffloadExtraArgs(['--mlock']), false);
+
+  // --ple / --shard reject non-.gguf paths
+  assert.equal(localGgufRunner.parseAndValidateExtraArgs('--ple C:\\models\\not-a-model.txt').ok, false);
+  assert.equal(validateExtraArgsClient('--shard C:\\models\\bad.bin').ok, false);
 
   assert.throws(() =>
     localGgufRunner.buildLlamaServerArgs({
